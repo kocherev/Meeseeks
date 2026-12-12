@@ -9,7 +9,7 @@ Terminal ────────────┘         │
                         Jobs & history
 ```
 
-**v0.0.4 private pilot** · One owner · One conversation · Read-only tools
+**v0.0.5 private pilot** · One owner · Chad and Sales · Read-only tools
 
 ## Try the terminal
 
@@ -22,7 +22,7 @@ target/debug/meeseeks start
 target/debug/meeseeks
 ```
 
-Use `/jobs` for recent work, `/show N` for a result and `/exit` to disconnect.
+Use `/jobs` for recent work, `/show N` for a result and `/exit` to disconnect. Open Sales with `target/debug/meeseeks chat --agent sales`.
 
 The [Apple app](docs/app.md) requires access to a private UI dependency. The terminal and server build independently.
 

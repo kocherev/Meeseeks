@@ -47,16 +47,15 @@ impl Chat {
         });
         #[cfg(target_os = "macos")]
         let staged = chat::StagedInvitation::find(&home);
-        let appearance = std::fs::read_to_string(&preferences)
-            .map(|v| settings::Appearance::load(&v))
-            .unwrap_or_default();
+        let looks = settings::load_appearances(&preferences);
         let session = Session::start(home, move |snapshot| {
             handle.update(move |s, tx| {
-                let push = snapshot.paired && snapshot.notifications;
-                if (s.latest.paired && s.latest.notifications) != push {
+                let previous = s.latest.paired && s.latest.notifications;
+                s.update(snapshot, tx);
+                let push = s.latest.paired && s.latest.notifications;
+                if previous != push {
                     notifications::set_enabled(push);
                 }
-                s.update(snapshot, tx);
             })
         });
         Self {
@@ -66,7 +65,7 @@ impl Chat {
             invite: TextEdit::default().secure(),
             staged,
             preferences: Some(preferences),
-            appearance,
+            looks,
             ..Self::default()
         }
     }
@@ -97,7 +96,7 @@ impl Chat {
                     return;
                 }
                 self.reveal = Some(link);
-                self.reveal_message(tx);
+                self.reveal_message(tx, false);
                 if self.latest.paired && self.session.is_some() {
                     self.dispatch(Command::Retry);
                 }
@@ -122,7 +121,7 @@ impl Chat {
     }
 
     fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.signing_out {
+        if self.blocked() {
             return true;
         }
         match ev.key {
@@ -176,8 +175,7 @@ fn main() {
             clicks.update(move |s, tx| s.notification(event, tx));
         });
         // Disable Rune's command-line recording and replay in the private client.
-        return app
-            .args([])
+        app.args([])
             .init(move || {
                 let mut state = Chat::start(handle);
                 if let Err(error) = installed {
@@ -186,8 +184,8 @@ fn main() {
                 state
             })
             .run();
+    } else {
+        #[cfg(feature = "preview")]
+        app.init(preview::init).run();
     }
-
-    #[cfg(feature = "preview")]
-    app.init(preview::init).run();
 }

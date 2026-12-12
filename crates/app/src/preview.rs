@@ -1,5 +1,6 @@
 //! Local fixtures only. A named scene never opens the profile or starts a client.
 use super::*;
+use meeseeks_device::Agent;
 use session::{Message, Snapshot};
 type Scene = (&'static str, fn(&mut Chat));
 
@@ -79,13 +80,13 @@ pub const SCENES: &[Scene] = &[
     }),
     ("glass", |s| {
         chat(s);
-        s.appearance.material = 2;
         s.page = Page::Settings;
+        s.change_appearance(|look| look.material = 2);
     }),
     ("flat", |s| {
         chat(s);
-        s.appearance.material = 1;
         s.page = Page::Settings;
+        s.change_appearance(|look| look.material = 1);
     }),
     ("notes", |s| {
         chat(s);
@@ -131,6 +132,28 @@ pub fn poll(s: &mut Chat, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn chat(s: &mut Chat) {
+    s.apply(conversation(Agent::Chad));
+}
+
+pub fn conversation(agent: Agent) -> Snapshot {
+    if agent == Agent::Sales {
+        return Snapshot {
+            paired: true,
+            connected: true,
+            agents: Agent::ALL.to_vec(),
+            agent,
+            jobs: vec![Message {
+                id: Some(5),
+                request: "sales-5".into(),
+                prompt: "Which offices should we call first?".into(),
+                output: "Start with Bayside Dental. They open next week and are still hiring for the front desk.".into(),
+                status: "complete".into(),
+                has_image: false,
+                reactions: Default::default(),
+            }],
+            ..Snapshot::default()
+        };
+    }
     let rows = [
         (
             "How did the Florida list turn out?",
@@ -159,10 +182,12 @@ fn chat(s: &mut Chat) {
             reactions: Default::default(),
         })
         .collect();
-    s.apply(Snapshot {
+    Snapshot {
         paired: true,
         connected: true,
+        agents: Agent::ALL.to_vec(),
+        agent,
         jobs,
         ..Snapshot::default()
-    });
+    }
 }

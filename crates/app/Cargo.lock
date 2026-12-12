@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "meeseeks-app"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "dispatch2",
  "meeseeks-device",
@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "meeseeks-device"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

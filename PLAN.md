@@ -44,6 +44,14 @@ One owner pairs a Mac and an iPhone with a dedicated server. Each client saves i
 
 See the [pilot checks](docs/NEXT.md), [app guide](docs/app.md), [notifications](docs/notifications.md) and [operations guide](docs/operations.md).
 
+## Core v0.0.5 · Two conversations
+
+Chad remains the default. Sales reviews supplied evidence in a separate thread. Each agent has one queue, workspace and set of instructions. Both belong to the same owner and share a Codex login. The owner can talk to either agent and use either device. A job has one agent for its entire lifetime.
+
+**Acceptance.** Hold a Sales request open. Complete a Chad request, stop one job without stopping the other and restart. Verify both thread identities, cached histories, drafts, alert destinations and receipts. Restore both workspaces from the same encrypted snapshot. See the [offline checks](docs/local.md#verify-offline) and [device gates](docs/NEXT.md).
+
+**Next business proof.** Ask Chad to qualify a synthetic batch. Sales must cite the supplied evidence for each decision. Chad must verify that every input has one outcome. Keep the original records, rejections, duplicates and reasons. Review the recommendations before any outreach. Direct chat alone does not perform this handoff.
+
 ## Build order
 
 1. **Chief of Staff.** Prove Core v0.0.1 in the terminal. Keep test automation offline and run the live conversation as a separate check.
@@ -57,7 +65,7 @@ See the [pilot checks](docs/NEXT.md), [app guide](docs/app.md), [notifications](
 
 - Hermes, Grok Bot, OpenBot and Rakazo inform the design. Hermes stays outside the execution path. Reuse upstream Codex capabilities before building alternatives. No new agent loop.
 - The owner can use several devices. Another company runs another installation with separate storage, secrets, runtime state and memory. Team invitations, roles, shared hosting and billing are deferred.
-- Introduce specialist bots only when a real assignment needs one. Defer messaging integrations, visual workflow builders and a separate service for each bot.
+- Introduce further specialists only when a real assignment needs one. Defer messaging integrations, visual workflow builders and a separate service for each bot.
 - Keep instructions stable and short. Retrieve details on demand. Pass other bots the goal, constraints, evidence references and open question. Measure total and cached input, output, background calls and review time per accepted result.
 - Company processes stay private. A deployment may use Linear for business decisions, GitHub for versioned workflows and Twenty for relationships. These services are optional for the public application.
 

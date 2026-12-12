@@ -261,7 +261,7 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
         .pb(bottom.max(cx.keyboard_inset()));
     if !s.loaded || s.signing_out {
         let mut status = col().items_center().gap(12.).child(avatar(
-            s.appearance,
+            s.appearance(),
             s.images.as_ref(),
             MascotState::Idle,
             "chad",
@@ -285,9 +285,9 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
     }
     if !roster_only {
         let pane = col()
-            .key("conversation-pane")
+            .key(format!("conversation-{}", s.latest.agent.id()))
             .on_mount(|s: &mut Chat, _| {
-                // The first split view selects Chad. Keep that selection on fold.
+                // Keep the active conversation when the window folds again.
                 if s.page == Page::Roster {
                     s.page = Page::Chat;
                 }
@@ -326,7 +326,8 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
             root = root.child(l.settings().absolute(rail.x, rail.bottom - 44.));
         }
     }
-    root.children(reactions::menu(s, l))
+    let root = root.children(reactions::menu(s, l));
+    if s.blocked() { root.inert() } else { root }
 }
 
 fn agents(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
@@ -449,12 +450,12 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
 fn profile(s: &Chat, _: Layout) -> El {
     let status = if !s.latest.connected {
         "Offline"
-    } else if roster::mood(s) == MascotState::Thinking {
+    } else if roster::mood(s, s.latest.agent) == MascotState::Thinking {
         "Working"
     } else {
         ""
     };
-    crate::ios::title("Chad", status, Chat::show_settings).size(120., 44.)
+    crate::ios::title(s.latest.agent.name(), status, Chat::show_settings).size(120., 44.)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -464,7 +465,7 @@ fn profile(s: &Chat, l: Layout) -> El {
         row()
             .key("profile")
             .role("button")
-            .label("Chad’s appearance")
+            .label(format!("{} settings", s.latest.agent.name()))
             .focusable(true)
             .center()
             .gap(5.)
@@ -475,9 +476,9 @@ fn profile(s: &Chat, l: Layout) -> El {
             .focus_ring(2., 2., t.ring)
             .child(
                 avatar(
-                    s.appearance,
+                    s.appearance(),
                     s.images.as_ref(),
-                    roster::mood(s),
+                    roster::mood(s, s.latest.agent),
                     "avatar",
                     false,
                     t,
@@ -485,7 +486,7 @@ fn profile(s: &Chat, l: Layout) -> El {
                 .size(28., 28.),
             )
             .child(
-                text("Chad")
+                text(s.latest.agent.name())
                     .font(TextStyle {
                         size: 14.,
                         weight: 600.,
@@ -537,7 +538,17 @@ fn search_field(s: &Chat, l: Layout) -> El {
 
 pub fn notice(s: &Chat, l: Layout) -> Option<El> {
     let t = l.t;
-    let message = s.error.as_deref().or(s.latest.notice.as_deref());
+    let unavailable = (s.latest.paired && !s.available(s.latest.agent)).then(|| {
+        format!(
+            "{} is unavailable. Choose another agent to send.",
+            s.latest.agent.name()
+        )
+    });
+    let message = s
+        .error
+        .as_deref()
+        .or(s.latest.notice.as_deref())
+        .or(unavailable.as_deref());
     let offline = s.latest.paired && !s.latest.connected;
     if !offline && message.is_none() {
         return None;

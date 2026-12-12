@@ -1,0 +1,9 @@
+{"events":[
+  {"t":0.4,"type":"tap","key":"message","hold":0.06},
+  {"t":0.7,"type":"type","text":"Keep this for Chad"},
+  {"t":1.3,"type":"tap","key":"agent-sales","hold":0.08},
+  {"t":1.9,"type":"tap","key":"message","hold":0.06},
+  {"t":2.2,"type":"type","text":"Keep this for Sales"},
+  {"t":2.9,"type":"tap","key":"agent-chad","hold":0.08},
+  {"t":3.8,"type":"tap","key":"agent-sales","hold":0.08}
+]}

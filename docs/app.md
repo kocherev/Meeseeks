@@ -1,25 +1,25 @@
-# Chad on Mac and iPhone
+# Meeseeks on Mac and iPhone
 
-One conversation, with a private cache on each device. A message marked **Saved on this device** is waiting to reach Meeseeks. You can close the app after that state appears. Reopen it with a connection to finish sending. A task the server has accepted can continue while both clients are closed.
+Each agent has one conversation. Each device has a private cache. A message marked **Saved on this device** is waiting to reach Meeseeks. You can close the app after that state appears. Reopen it with a connection to finish sending. A task the server has accepted can continue while both clients are closed.
 
 ## Pair and use
 
 1. Set up the [private server](operations.md). On the server, run `meeseeks invite /private/path/phone.meeseeks` in the active profile. Use an existing, owner-only directory for the file.
 2. Transfer the invitation privately. Within five minutes, choose **Open invitation** or paste its JSON in the secure field. A second device needs a fresh invitation. Keep invitations out of chat, tickets and logs.
-3. Select Chad in the agent list. On a wide screen, the list stays beside the conversation. On a narrow screen, use Back to return to the list. Write to Chad. On Mac, Return sends and Shift-Return inserts a line break. On iPhone, Return inserts a line break and the arrow sends.
+3. Select Chad or Sales in the agent list. On a wide screen, the list stays beside the conversation. On a narrow screen, use Back to return to the list. Each conversation keeps its own draft. Unsent image selections last until the app closes. On Mac, Return sends and Shift-Return inserts a line break. On iPhone, Return inserts a line break and the arrow sends.
 4. Use **+** for one PNG or JPEG up to 5 MiB, 20 megapixels and 8192 pixels per side. Text, Markdown, CSV and JSON are inserted into the draft so you can review what will be sent. The combined text import limit is 48 KiB.
 
-Three dots mean Chad is working. **Stop** requests cancellation. Each finished reply appears as one message. The apps keep unfinished text out of chat, search and reactions. Restored messages appear immediately. Reduce Motion keeps new replies in place as they fade in.
+Three dots mean the selected agent is working. **Stop** requests cancellation. Each finished reply appears as one message. The apps keep unfinished text out of chat, search and reactions. Restored messages appear immediately. Reduce Motion keeps new replies in place as they fade in.
 
-Hold a message on iPhone or use a secondary click on Mac. Choose 👍, 👎, ❤️, 😂, 😮 or ❓. Tap the badge to change it. Choose the same reaction again to remove it. You can react to your own message and Chad’s reply separately. Wait for a reply to finish before reacting. Use the copy button in the same menu to copy text.
+Hold a message on iPhone or use a secondary click on Mac. Choose 👍, 👎, ❤️, 😂, 😮 or ❓. Tap the badge to change it. Choose the same reaction again to remove it. You can react to your own message and the agent’s reply separately. Wait for a reply to finish before reacting. Use the copy button in the same menu to copy text.
 
 Reactions sync after reconnecting. If two devices edit the same reaction while offline, the last edit accepted by the server wins. Replaying a request with its original operation ID cannot undo a later edit. Reactions never start a model turn or send an alert.
 
-Open the gear or Chad’s name at the top of the conversation to change the character, material and color on this device. You can also opt in to [notifications](notifications.md). Wait for **Ready on this device** and check one alert on the physical device.
+Open the gear or the agent’s name at the top of the conversation to change the character, material and color for that agent on this device. You can also opt in to [notifications](notifications.md). Wait for **Ready on this device** and check one alert on the physical device.
 
 Open search with the magnifying glass or ⌘F. Results filter as you type. Press Return or choose **Search earlier messages** to include older pages in the local archive. Select **Show in conversation** to return to the exact message. Use ⌘, for settings and Escape to return.
 
-The Mac keeps its device credential, draft and messages under `~/Library/Application Support/Meeseeks/device`. The same relative path is inside the iPhone app container. Protect the containing folder and backups. For an isolated Mac test, set `MEESEEKS_APP_HOME` to a new absolute directory outside the checkout. Sync pending messages and reactions before signing out. A successful sign-out removes this installation’s saved messages, credentials and draft. If the server revokes access, the app keeps a private sibling folder named `unsent-<uuid>` only when there is local work to recover. It may contain a draft, message JSON with an image, or pending reaction edits. Review these files privately before sending anything again. A new pairing does not import them.
+The Mac keeps its device credential, drafts and messages under `~/Library/Application Support/Meeseeks/device`. The same relative path is inside the iPhone app container. Protect the containing folder and backups. For an isolated Mac test, set `MEESEEKS_APP_HOME` to a new absolute directory outside the checkout. Sync pending messages and reactions before signing out. A successful sign-out removes this installation’s saved messages, credentials and drafts. If the server revokes access, the app keeps a private sibling folder named `unsent-<uuid>` only when there is local work to recover. It may contain per-agent drafts, message JSON with an image, or pending reaction edits. Review these files privately before sending anything again. A new pairing does not import them.
 
 For a supervised first launch, an administrator can stage a private copy named `pending.meeseeks` directly in the Mac app home or in `tmp/` inside the iPhone app data container. Use a regular file owned by the container user, with mode `0600`. An already paired client ignores it. The unpaired client removes that staging copy after pairing. The normal file picker always leaves the selected original in place.
 

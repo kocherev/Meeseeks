@@ -2,7 +2,7 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.4** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
+**Core v0.0.5** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
 
 | Path | Authority |
 | --- | --- |
@@ -12,6 +12,10 @@
 | Device directory | The client stores its secret, draft, queued changes, event history and results. Each stream has its own durable cursor. |
 
 The service stores a SHA-256 fingerprint per credential. It checks access while holding the same lock used for revocation and job acceptance. Revocation wakes pending reads so they check again before fetching new data. The local user can still access the owner socket. A remote device has no access to the owner socket. An expired invitation cannot pair a new device. If the response to pairing is lost, the device can check its pending credential on reconnect. Never expose an owner socket or a Codex runtime endpoint to the network.
+
+The profile serves a single owner. Paired devices can read both conversations. Each agent has a separate thread, workspace, queue and draft. They share one account and runtime home. This separation does not protect one customer from another. Use a separate installation for each company.
+
+Clients send `x-meeseeks-agents: 1`. Updates name the available agents. An absent list means Chad only. An older client gets HTTP 426 before a page with a Sales event can enter its history. Its pairing remains valid. The updated app moves the locked credential to `pairing-v2.json` before opening an agent-aware cache. Leave the file name unchanged.
 
 ## What a user can trust
 
@@ -29,7 +33,7 @@ Keep request, job, conversation and runtime thread IDs distinct. A retry reuses 
 
 1. Authenticate the device and authorize the conversation on every send and resume. Never trust a supplied owner ID. Logout clears private local state. A revoked device must fail its next online request.
 2. Generate a unique request ID for each deliberate send. Use the authenticated owner and request ID as the uniqueness key. Compare the immutable request, including conversation, bot and payload, on retries. Reject a changed request under the same key. Identical text sent under a fresh ID is a new request.
-3. Assign each immutable server event a positive, contiguous sequence number within its conversation. Reconnect by sending the last locally committed sequence. A fresh device starts at zero.
+3. Assign each immutable server event a positive, contiguous sequence number within the owner profile. Cache all agents before filtering the display. Reconnect by sending the last locally committed sequence. A fresh device starts at zero.
 4. Ignore duplicates, apply only the next sequence and request replay on a gap. Commit the event's effect and cursor together. Resume from the last durable cursor after a crash. If history has expired, recover a verified snapshot and its matching cursor before resuming.
 5. After a worker interruption, check the last verified checkpoint. A receipt guarantees accepted work can be recovered. It cannot guarantee a third-party write happened only once.
 
