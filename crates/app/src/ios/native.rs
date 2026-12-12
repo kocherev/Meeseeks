@@ -133,7 +133,9 @@ impl Canvas {
         for slot in &mut self.slots {
             let frame = slot.rect.get();
             let clip = match slot.key {
-                "invite" | "open-invite" | "notifications" => viewport,
+                "invite" | "open-invite" | "notifications" | "dismiss" | "save-draft" | "retry" => {
+                    viewport
+                }
                 _ => None,
             };
             if !valid(frame) || clip.is_some_and(|rect| !valid(rect)) {
@@ -348,6 +350,20 @@ pub fn viewport(area: El) -> El {
     // The deferred flush reads that frame once, without requesting a second layout.
     area.drawn_rect_into(&rect)
         .chain_scroll_offset(|_| CANVAS.with_borrow_mut(Canvas::schedule))
+}
+
+pub fn draft_matches(value: &str) -> bool {
+    CANVAS.with_borrow(|canvas| {
+        canvas.generation == MOUNTED.get()
+            && canvas.slots.iter().any(|slot| {
+                slot.visible
+                    && slot.key == "message"
+                    && slot
+                        .control
+                        .as_ref()
+                        .is_some_and(|c| c.draft_matches(value))
+            })
+    })
 }
 
 pub fn focus_draft() {

@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Default, PartialEq, Clone, Copy)]
+#[derive(Debug, Default, PartialEq, Clone, Copy, Hash)]
 pub struct Appearance {
     pub character: usize,
     pub material: usize,
@@ -107,7 +107,10 @@ impl Chat {
                 .and_then(|_| std::fs::rename(&temporary, path))
                 .is_err()
             {
-                self.error = Some("Couldn’t save this appearance.".into());
+                self.error = Some(crate::help::Help::new(
+                    "This look won’t stick",
+                    "Check available storage, then select the look again.",
+                ));
             }
         }
     }

@@ -1,0 +1,5 @@
+{"events":[
+  {"t":0.3,"type":"tap","key":"invite","hold":0.06},
+  {"t":0.6,"type":"type","text":"invalid"},
+  {"t":1.2,"type":"tap","key":"pair","hold":0.08}
+]}

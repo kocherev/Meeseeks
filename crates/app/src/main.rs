@@ -1,5 +1,6 @@
 mod character;
 mod chat;
+mod help;
 #[cfg(any(target_os = "ios", test))]
 mod ios;
 mod notifications;
@@ -14,6 +15,7 @@ mod thread;
 mod view;
 
 use chat::{Chat, Page};
+use help::Help;
 use meeseeks_device::session;
 use notifications::Event;
 use rune::{App, AppHandle, AppSpec, ImageCache, Key, KeyEvent, TextEdit, Tx};
@@ -36,7 +38,14 @@ impl Chat {
         let Some(home) = home() else {
             return Self {
                 loaded: true,
-                error: Some("A private application folder is required.".into()),
+                latest: session::Snapshot {
+                    notice: Some(session::Notice::CannotOpen),
+                    ..Default::default()
+                },
+                error: Some(Help::new(
+                    "Can’t open Meeseeks",
+                    "Check access to your private app folder, then reopen the app.",
+                )),
                 ..Self::default()
             };
         };
@@ -84,10 +93,16 @@ impl Chat {
             Event::Registered(_) => (),
             Event::Denied => {
                 self.set_notifications(false);
-                self.error = Some("Allow notifications for Meeseeks in system settings.".into());
+                self.error = Some(Help::new(
+                    "Notifications are off",
+                    "Allow notifications for Meeseeks in system settings.",
+                ));
             }
             Event::Unavailable => {
-                self.error = Some("Notifications are unavailable. Try again later.".into());
+                self.error = Some(Help::new(
+                    "Alerts aren’t ready",
+                    "Check your connection and try turning notifications on again.",
+                ));
             }
             Event::OpenJob(link) => {
                 if self.signing_out
@@ -178,8 +193,11 @@ fn main() {
         app.args([])
             .init(move || {
                 let mut state = Chat::start(handle);
-                if let Err(error) = installed {
-                    state.error = Some(error.into());
+                if installed.is_err() {
+                    state.error = Some(Help::new(
+                        "Alerts didn’t start",
+                        "Reopen Meeseeks to restart notifications.",
+                    ));
                 }
                 state
             })

@@ -1,4 +1,5 @@
 mod agents;
+mod recovery;
 
 use super::*;
 use crate::session::{Message, Snapshot};
@@ -249,7 +250,7 @@ fn a_reconnect_notice_does_not_unlock_a_pending_send() {
     state.pending = Some(state.draft.text.clone());
     state.apply(Snapshot {
         connected: false,
-        notice: Some("Offline".into()),
+        notice: Some(session::Notice::StopUnconfirmed),
         ..sync()
     });
     assert!(!state.can_send());
@@ -269,7 +270,7 @@ fn pasted_paths_never_trigger_file_access_and_invites_are_cleared() {
     };
     state.pair();
     assert_eq!(
-        state.error.as_deref(),
+        state.error.map(|e| e.detail),
         Some("Paste the invitation text or open its file.")
     );
     assert!(state.invite.text.is_empty());
@@ -391,7 +392,7 @@ fn sign_out_blocks_edits_until_the_device_reports_the_outcome() {
             Snapshot {
                 jobs: vec![job(1)],
                 send_failed: true,
-                notice: Some("Earlier message failed.".into()),
+                notice: Some(session::Notice::SendFailed),
                 ..subscribed()
             },
             tx,
@@ -455,7 +456,7 @@ fn the_picker_inserts_reviewable_text_and_limits_image_preview_size() {
     assert_eq!(rt.state.draft.text, "test.md\nDraft only.");
     std::fs::write(&path, vec![b'a'; 48 * 1024]).unwrap();
     pick(&mut rt, path);
-    assert!(rt.state.error.as_deref().unwrap().contains("48 KiB"));
+    assert!(rt.state.error.unwrap().detail.contains("48 KiB"));
     assert_eq!(rt.state.draft.text, "test.md\nDraft only.");
     pick(
         &mut rt,

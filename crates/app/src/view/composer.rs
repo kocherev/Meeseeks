@@ -63,7 +63,7 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
     });
     if let Some((path, image)) = &s.attachment {
         let name = match (image.is_ready(), image.error()) {
-            (_, Some(_)) => "Can’t preview this image. Choose another.",
+            (_, Some(_)) => "Image unavailable",
             (false, _) => "Preparing image…",
             _ => path.file_name().and_then(|n| n.to_str()).unwrap_or("Image"),
         };
@@ -108,11 +108,7 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
                     .child(
                         text(name)
                             .font(l.label)
-                            .color(if image.error().is_some() {
-                                t.danger
-                            } else {
-                                t.ink
-                            })
+                            .color(t.ink)
                             .w(0.)
                             .grow(1.)
                             .wrap_anywhere(),

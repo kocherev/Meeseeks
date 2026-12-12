@@ -397,8 +397,10 @@ impl SingleLine {
                     return;
                 }
                 if value.len() > meeseeks_device::REQUEST_LIMIT {
-                    chat.error =
-                        Some("That invitation is too large. Check what you pasted.".into());
+                    chat.error = Some(crate::help::Help::new(
+                        "That invite is too long",
+                        "Paste only the invitation text.",
+                    ));
                     return;
                 }
                 chat.invite = TextEdit::new(value).secure();
@@ -557,6 +559,12 @@ impl Control {
         target.connect();
         host.addSubview(target.view());
         Self { key, host, target }
+    }
+
+    pub(super) fn draft_matches(&self, value: &str) -> bool {
+        matches!(self.target.ivars(), Item::Message(editor)
+            if editor.edits.can_restore(editor.text.markedTextRange().is_some())
+            && editor.text.text().isEqualToString(&NSString::from_str(value)))
     }
 
     pub(super) fn focus(&self) {

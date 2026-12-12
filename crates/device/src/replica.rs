@@ -313,13 +313,19 @@ impl Device {
 
     /// Keep only work that originated here and was never acknowledged.
     /// It must not flow into a different account on the next pairing.
-    pub(crate) async fn retire(self) -> Result<bool> {
+    pub(crate) async fn retire(
+        self,
+        mut unsaved: std::collections::HashMap<Agent, String>,
+    ) -> Result<bool> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
         let mut drafts = Vec::new();
         for agent in Agent::ALL {
-            let draft = self.read_draft(agent).await?;
+            let draft = match unsaved.remove(&agent) {
+                Some(text) => text,
+                None => self.read_draft(agent).await?,
+            };
             if !draft.is_empty() {
                 drafts.push((agent, draft));
             }
@@ -923,7 +929,7 @@ mod tests {
             pending,
             json!({"op":"submit","request":request,"prompt":"Review","agent":"sales"})
         );
-        assert!(device.retire().await?);
+        assert!(device.retire(Default::default()).await?);
         let archive = fs::read_dir(home.path())?
             .flatten()
             .find(|entry| entry.file_name().to_string_lossy().starts_with("unsent-"))
@@ -957,7 +963,7 @@ mod tests {
         let pic = temp.path().join("pixel.png");
         fs::write(&pic, STANDARD.decode(pixel)?)?;
         let queued = device.enqueue("Please check", Some(&pic)).await?;
-        assert!(device.retire().await?);
+        assert!(device.retire(Default::default()).await?);
         assert!(!dir.join("cache.db").exists());
         assert!(!dir.join(pairing::CONFIRMED).exists());
         let archive = fs::read_dir(temp.path())?

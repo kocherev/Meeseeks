@@ -94,7 +94,7 @@ fn switching_agents_keeps_drafts_attachments_receipts_and_alerts_in_the_right_ch
     rt.paste("Chad draft");
     settle(&mut rt);
     let mut old = rt.state.latest.clone();
-    old.notice = Some("Unrelated".into());
+    old.notice = Some(session::Notice::AgentUnavailable);
     tap(&mut rt, "agent-sales");
     rt.update(|s, tx| s.update(old.clone(), tx));
     assert!(!rt.state.can_send());
