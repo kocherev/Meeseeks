@@ -168,7 +168,7 @@ fn app_session() {
         !refused.paired,
         "Unreachable servers must never appear paired."
     );
-    assert!(!home.join("invalid/device/pairing.json").exists());
+    assert!(!home.join("invalid/device/pairing-v2.json").exists());
     drop(rejected);
     let (mac, wait_mac) = pair("mac");
     let (phone, wait_phone) = pair("phone");
@@ -217,7 +217,8 @@ fn app_session() {
     );
     drop(phone);
     until(|| {
-        fs::File::open(home.join("phone/device/pairing.json")).is_ok_and(|f| f.try_lock().is_ok())
+        fs::File::open(home.join("phone/device/pairing-v2.json"))
+            .is_ok_and(|f| f.try_lock().is_ok())
     });
     let (phone, watch) = client("phone");
     let cached = watch(|s| s.paired);
@@ -273,7 +274,7 @@ fn app_session() {
         "Revocation must remove the private timeline."
     );
     assert!(!home.join("mac/device/cache.db").exists());
-    assert!(!home.join("mac/device/pairing.json").exists());
+    assert!(!home.join("mac/device/pairing-v2.json").exists());
     let recovery = fs::read_dir(home.join("mac"))
         .unwrap()
         .flatten()
@@ -350,12 +351,12 @@ fn secure_clients() {
     assert!(paired["id"].is_string());
     // Recreate a crash after the server consumed the invitation but before the local rename.
     fs::rename(
-        home.join("phone/pairing.json"),
+        home.join("phone/pairing-v2.json"),
         home.join("phone/pairing.pending"),
     )
     .unwrap();
     assert_eq!(query(home, &["device", &a, "sync"])["cursor"], 0);
-    assert!(home.join("phone/pairing.json").exists());
+    assert!(home.join("phone/pairing-v2.json").exists());
     assert!(!home.join("phone/pairing.pending").exists());
     assert!(
         !cli(home)
@@ -392,7 +393,7 @@ fn secure_clients() {
     until(|| blocked.0.try_wait().unwrap().is_some());
     assert!(!blocked.0.wait().unwrap().success());
     run(home, &["device", &b, "logout"]);
-    assert!(!home.join("mac/pairing.json").exists());
+    assert!(!home.join("mac/pairing-v2.json").exists());
     assert!(!home.join("mac/cache.db").exists());
     assert!(
         query(home, &["devices"])
@@ -424,7 +425,8 @@ fn query(home: &Path, args: &[&str]) -> Value {
 
 fn device_request(home: &Path, device: &str, body: Value, expected: u16) -> Value {
     let pairing: Value =
-        serde_json::from_slice(&fs::read(Path::new(device).join("pairing.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(Path::new(device).join("pairing-v2.json")).unwrap())
+            .unwrap();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -488,7 +490,201 @@ fn reconnect_trials(home: &Path, device: &str) {
     );
 }
 
+fn check_agent_session(home: &Path) {
+    use meeseeks_device::{
+        Agent,
+        session::{Command as Action, Session, Snapshot},
+    };
+    let parent = home.join("mac");
+    fs::create_dir(&parent).unwrap();
+    let path = parent.join("device");
+    let dir = path.to_str().unwrap();
+    run(home, &["pair", dir]);
+    // A legacy client would label every response as Chad's. Preserve its cache for upgrade.
+    device_request(
+        home,
+        dir,
+        json!({"op":"updates","after":0,"follow":false}),
+        426,
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = Session::start(parent, move |s| {
+        let _ = tx.send(s);
+    });
+    let wait = |check: fn(&Snapshot) -> bool| {
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            let s = rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .expect("agent switch timed out");
+            if check(&s) {
+                return s;
+            }
+        }
+    };
+    let chad = wait(|s| s.connected && s.jobs.len() == 2);
+    assert_eq!(chad.agent, Agent::Chad);
+    assert_eq!(chad.agents, Agent::ALL);
+    assert_eq!(chad.jobs[1].id, Some(5));
+    session
+        .send(Action::Draft("Private to Chad".into()))
+        .unwrap();
+    session.send(Action::Select(Agent::Sales)).unwrap();
+    let sales = wait(|s| s.selected == Some(Agent::Sales));
+    assert!(sales.draft.is_empty());
+    assert_eq!(
+        sales.jobs.iter().map(|j| j.id.unwrap()).collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+    session.send(Action::Draft("Sales draft".into())).unwrap();
+    session.send(Action::Locate(3)).unwrap();
+    let returned = wait(|s| s.located == Some(3));
+    assert_eq!(returned.agent, Agent::Chad);
+    assert_eq!(returned.draft, "Private to Chad");
+    session.send(Action::Locate(999)).unwrap();
+    assert_eq!(wait(|s| s.located == Some(999)).agent, Agent::Chad);
+    session.send(Action::Locate(4)).unwrap();
+    let sales = wait(|s| s.located == Some(4));
+    assert_eq!(sales.agent, Agent::Sales);
+    assert_eq!(sales.draft, "Sales draft");
+    session.send(Action::Send("review".into())).unwrap();
+    let delivered = wait(|s| {
+        s.jobs.last().is_some_and(|j| {
+            j.reply()
+                .is_some_and(|r| r.trim() == "sales answered review")
+        })
+    });
+    assert_eq!(delivered.jobs.last().unwrap().id, Some(6));
+    session.send(Action::Logout).unwrap();
+    wait(|s| !s.paired);
+    println!(
+        "Paired client scoped both histories, drafts, alert navigation and a direct Sales reply."
+    );
+}
+
+fn agents() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
+    let mut server = serve(home);
+    let sales =
+        |key: &str, text: &str| query(home, &["submit", "--agent", "sales", "--id", key, text]);
+    let hold = sales("a", "hold");
+    assert_eq!(hold["agent"], "sales");
+    assert_eq!(hold["id"], 1);
+    until(|| home.join("sends-sales").exists());
+    assert_eq!(sales("a", "hold")["id"], 1);
+    assert!(
+        !cli(home)
+            .args(["submit", "--id", "a", "hold"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !cli(home)
+            .args(["submit", "--agent", "unknown", "hello"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(sales("b", "second")["id"], 2);
+    let chad = query(home, &["submit", "--id", "c", "second"]);
+    assert_eq!(chad["agent"], "chad");
+    assert_eq!(chad["id"], 3);
+    until(|| query(home, &["job", "3"])["status"] == "complete");
+    assert_eq!(query(home, &["job", "2"])["status"], "queued");
+    assert_eq!(query(home, &["job", "1"])["status"], "running");
+    assert_eq!(run(home, &["wait", "3"]).trim(), "answered second");
+    assert!(!cli(home).arg("stop").output().unwrap().status.success());
+    fs::write(home.join("release"), b"").unwrap();
+    assert_eq!(run(home, &["wait", "2"]).trim(), "sales answered second");
+    assert_eq!(query(home, &["job", "1"])["agent"], "sales");
+    fs::write(home.join("pause-shutdown"), b"").unwrap();
+    let mut stop = cli(home).arg("stop").stdout(Stdio::null()).spawn().unwrap();
+    until(|| home.join("closing-sales").exists() && home.join("closing-chad").exists());
+    let lock = fs::File::open(home.join("core.lock")).unwrap();
+    let held = lock.try_lock().is_err();
+    drop(lock);
+    fs::remove_file(home.join("pause-shutdown")).unwrap();
+    assert!(stop.wait().unwrap().success());
+    assert!(
+        held,
+        "A restart can replace the sockets during runtime shutdown"
+    );
+    until(|| server.0.try_wait().unwrap().is_some());
+    let mut server = serve(home);
+    assert_eq!(sales("d", "recall")["id"], 4);
+    assert_eq!(query(home, &["submit", "--id", "e", "recall"])["id"], 5);
+    assert_eq!(run(home, &["wait", "4"]).trim(), "sales answered recall");
+    assert_eq!(run(home, &["wait", "5"]).trim(), "answered recall");
+    assert_eq!(
+        fs::read_to_string(home.join("sends-sales")).unwrap(),
+        "hold\nsecond\nrecall\n"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("sends")).unwrap(),
+        "second\nrecall\n"
+    );
+    check_agent_session(home);
+    let sales_chat = |line: &str| {
+        let mut child = cli(home)
+            .args(["chat", "--agent", "sales"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{line}\n/exit").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let other = sales_chat("/show 5");
+    assert!(
+        !other.status.success() && other.stdout.is_empty(),
+        "Chad's response was shown in Sales"
+    );
+    let rows: Value = serde_json::from_slice(&sales_chat("/jobs").stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 4);
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|job| job["agent"] == "sales")
+    );
+    assert_eq!(query(home, &["jobs"]).as_array().unwrap().len(), 6);
+    let controller = home.join("controller");
+    let controller = controller.to_str().unwrap();
+    run(home, &["pair", controller]);
+    assert_eq!(sales("stop-sales", "stream")["id"], 7);
+    assert_eq!(query(home, &["submit", "stream"])["id"], 8);
+    until(|| {
+        ["sends-sales", "sends"].iter().all(|file| {
+            fs::read_to_string(home.join(file))
+                .unwrap()
+                .ends_with("stream\n")
+        })
+    });
+    for id in [7, 8] {
+        assert_eq!(query(home, &["job", &id.to_string()])["status"], "running");
+        device_request(home, controller, json!({"op":"cancel","id":id}), 200);
+        until(|| query(home, &["job", &id.to_string()])["status"] == "failed");
+        assert_eq!(
+            query(home, &["job", &id.to_string()])["output"],
+            "Stopped by you."
+        );
+    }
+    run(home, &["stop"]);
+    until(|| server.0.try_wait().unwrap().is_some());
+    println!(
+        "Sales and Chad ran concurrently. Both resumed their own threads. Retries ran once, stops affected only the selected job and the profile stayed locked through shutdown."
+    );
+}
+
 pub fn check() {
+    agents();
     secure_clients();
     explicit_endpoint_and_offline_reset();
     live_updates();
@@ -715,17 +911,18 @@ pub fn check() {
     until(|| restarted.0.try_wait().unwrap().is_some());
 }
 
-pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>) {
+pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &str, sales: bool) {
     let home = std::path::PathBuf::from(std::env::var_os("MEESEEKS_HOME").unwrap());
     let mut log = fs::File::options()
         .create(true)
         .append(true)
-        .open(home.join("sends"))
+        .open(home.join(if sales { "sends-sales" } else { "sends" }))
         .unwrap();
     while let Some(line) = lines.next() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
         assert_eq!(request["method"], "turn/start");
         let text = request["params"]["input"][0]["text"].as_str().unwrap();
+        assert_eq!(request["params"]["threadId"], thread);
         writeln!(log, "{text}").unwrap();
         println!(
             "{}",
@@ -734,7 +931,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>) {
         if text == "stream" {
             println!(
                 "{}",
-                json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-A","turnId":text,"itemId":"one","delta":"hello 🌊"}})
+                json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":text,"itemId":"one","delta":"hello 🌊"}})
             );
             let cancel: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
             assert_eq!(cancel["method"], "turn/interrupt");
@@ -742,7 +939,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>) {
             println!("{}", json!({"id":cancel["id"],"result":{}}));
             println!(
                 "{}",
-                json!({"method":"turn/completed","params":{"threadId":"thread-A","turn":{"id":text,"status":"interrupted"}}})
+                json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":text,"status":"interrupted"}}})
             );
             continue;
         }
@@ -757,24 +954,36 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>) {
             // Both devices must recover only the final answer, even after progress and a delta.
             println!(
                 "{}",
-                json!({"method":"item/completed","params":{"threadId":"thread-A","turnId":text,
+                json!({"method":"item/completed","params":{"threadId":thread,"turnId":text,
                 "item":{"id":"progress","type":"agentMessage","phase":"commentary","text":"Checking"}}})
             );
             println!(
                 "{}",
-                json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-A",
+                json!({"method":"item/agentMessage/delta","params":{"threadId":thread,
                 "turnId":text,"itemId":"answer","delta":"answered "}})
             );
         }
         println!(
             "{}",
-            json!({"method":"item/completed","params":{"threadId":"thread-A","turnId":text,
-            "item":{"id":"answer","type":"agentMessage","text":format!("answered {text}")}}})
+            json!({"method":"item/completed","params":{"threadId":thread,"turnId":text,
+            "item":{"id":"answer","type":"agentMessage","text":format!("{}answered {text}",if sales {"sales "} else {""})}}})
         );
         println!(
             "{}",
-            json!({"method":"turn/completed","params":{"threadId":"thread-A","turn":{"id":text,"status":"completed"}}})
+            json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":text,"status":"completed"}}})
         );
+    }
+    if home.join("pause-shutdown").exists() {
+        fs::write(
+            home.join(if sales {
+                "closing-sales"
+            } else {
+                "closing-chad"
+            }),
+            b"",
+        )
+        .unwrap();
+        until(|| !home.join("pause-shutdown").exists());
     }
     fs::write(home.join("closed"), b"").unwrap();
 }

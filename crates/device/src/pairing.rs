@@ -31,7 +31,8 @@ pub fn invite(path: &Path, endpoint: Endpoint, key: String) -> Result<()> {
 }
 
 const PENDING: &str = "pairing.pending";
-const CONFIRMED: &str = "pairing.json";
+pub(crate) const CONFIRMED: &str = "pairing-v2.json";
+pub(crate) const LEGACY: &str = "pairing.json";
 
 fn store(dir: &Path, name: &str, pairing: &Pairing) -> Result<()> {
     fs::DirBuilder::new()
@@ -148,7 +149,7 @@ fn discard_pending(dir: &Path) -> Result<()> {
 }
 
 pub(crate) async fn confirmed(dir: &Path) -> Result<bool> {
-    if dir.join(CONFIRMED).try_exists()? {
+    if dir.join(CONFIRMED).try_exists()? || dir.join(LEGACY).try_exists()? {
         return Ok(true);
     }
     if !dir.join(PENDING).try_exists()? {

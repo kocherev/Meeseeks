@@ -166,16 +166,22 @@ fn server() {
     assert_eq!(params["config"]["plugins"]["test"]["enabled"], false);
     assert_eq!(params["sandbox"], "read-only");
     assert_eq!(params["approvalPolicy"], "never");
+    let home = std::path::PathBuf::from(env::var_os("MEESEEKS_HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    let sales =
+        case == "service" && env::current_dir().unwrap() == home.join("agents/sales/workspace");
+    let thread = if sales { "thread-sales" } else { "thread-A" };
     if case == "service" {
-        if env::current_dir()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("sends")
+        if !sales {
+            assert_eq!(env::current_dir().unwrap(), home.join("workspace"));
+        }
+        if home
+            .join(if sales { "sends-sales" } else { "sends" })
             .exists()
         {
             assert_eq!(opening["method"], "thread/resume");
-            assert_eq!(params["threadId"], "thread-A");
+            assert_eq!(params["threadId"], thread);
         } else {
             assert_eq!(opening["method"], "thread/start");
         }
@@ -195,7 +201,11 @@ fn server() {
         params["developerInstructions"]
             .as_str()
             .unwrap()
-            .contains("You are Chad")
+            .contains(if sales {
+                "You are Sales"
+            } else {
+                "You are Chad"
+            })
     );
     if case == "missing" {
         println!(
@@ -207,7 +217,7 @@ fn server() {
     let id = if case == "mismatch" {
         "thread-B"
     } else {
-        "thread-A"
+        thread
     };
     let sandbox = if case == "unsafe" {
         "workspaceWrite"
@@ -240,7 +250,7 @@ fn server() {
     );
     #[cfg(unix)]
     if case == "service" {
-        return service::turns(input);
+        return service::turns(input, thread, sales);
     }
     let turn = next();
     assert_eq!(turn["method"], "turn/start");

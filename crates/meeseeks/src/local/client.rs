@@ -2,6 +2,7 @@ use super::*;
 use crate::state::State;
 use anyhow::bail;
 use meeseeks::ledger::{Event, Job};
+use meeseeks_device::Agent;
 use serde_json::json;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::Stdio;
@@ -12,8 +13,10 @@ async fn device(dir: &Path, args: &[&str]) -> Result<()> {
     let device = Device::open(dir).await?;
     let result = match args {
         ["queue", message] => device.queue(message).await?,
+        ["queue", "--agent", id, message] => device.enqueue_for(id.parse()?, message, None).await?,
         ["sync"] => device.sync(false).await?,
         ["history"] => device.history().await?,
+        ["history", "--agent", id] => device.history_for(id.parse()?).await?,
         ["follow"] => return device.follow().await,
         ["logout"] => {
             device.logout().await?;
@@ -32,20 +35,25 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks invite FILE.meeseeks  Save a single-use invitation for five minutes
   meeseeks join FILE.meeseeks DIR   Pair a new HTTPS client
   meeseeks devices | revoke ID   List or revoke paired devices
-  meeseeks device DIR queue MSG  Save a message offline
-  meeseeks device DIR sync | follow | history
+  meeseeks device DIR queue [--agent NAME] MSG  Save a message offline
+  meeseeks device DIR sync | follow | history [--agent NAME]
   meeseeks device DIR logout     Revoke this device and clear its cache
   meeseeks start | serve [--https PORT]  Enable HTTPS only on 127.0.0.1
   meeseeks serve --listen IP:PORT --host HOST   Serve paired devices at an explicit address
   meeseeks reset-devices         Invalidate all device credentials after an offline restore
   meeseeks status | stop         Inspect the service or stop it while idle
-  meeseeks submit [--id ID] [MESSAGE]   Queue one message (or read stdin)
+  meeseeks chat --agent NAME      Use chad or sales on the running service
+  meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)
   meeseeks jobs                  List the latest 20 receipts
   meeseeks job N | wait N        Read job details or wait for the answer
   meeseeks events [AFTER] [--follow]    Replay status changes from a cursor";
 
 pub async fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if matches!(&args[..], ["profile-format"]) {
+        println!("2");
+        return Ok(());
+    }
     if matches!(&args[..], ["help" | "--help" | "-h"]) {
         println!("{HELP}");
         return Ok(());
@@ -62,6 +70,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     private_home(&home)?;
     let home = home.as_path();
     let response = match &args[..] {
+        ["chat", "--agent", id] => return chat(home, id.parse()?).await,
         ["invite", file] => {
             let key = pairing::secret();
             let endpoint = serde_json::from_value(
@@ -128,23 +137,29 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
         ["status"] => exchange(home, Request::Status).await?,
         ["stop"] => exchange(home, Request::Stop).await?,
-        ["jobs"] => exchange(home, Request::Jobs).await?,
+        ["jobs"] => exchange(home, Request::Jobs { agent: None }).await?,
         ["job", id] => {
             exchange(
                 home,
                 Request::Job {
+                    agent: None,
                     id: id.parse()?,
                     wait: false,
                 },
             )
             .await?
         }
-        ["wait", id] => return wait(home, id.parse()?).await,
+        ["wait", id] => return wait(home, id.parse()?, None).await,
         ["events"] => return events(home, 0, false).await,
         ["events", "--follow"] => return events(home, 0, true).await,
         ["events", after] => return events(home, after.parse()?, false).await,
         ["events", after, "--follow"] => return events(home, after.parse()?, true).await,
         ["submit", rest @ ..] => {
+            let (agent, rest) = match rest {
+                ["--agent", id, rest @ ..] => (id.parse()?, rest),
+                ["--agent"] => bail!("Missing agent ID."),
+                _ => (Agent::Chad, rest),
+            };
             let (id, input) = match rest {
                 ["--id", key, input @ ..] => (Some(*key), input),
                 ["--id"] => bail!("Missing request ID."),
@@ -162,7 +177,7 @@ pub async fn run(args: &[String]) -> Result<()> {
                 }
                 _ => bail!("Provide one quoted message or pipe it to submit."),
             };
-            submit(home, id, prompt).await?
+            submit(home, agent, id, prompt).await?
         }
         _ => bail!("{HELP}"),
     };
@@ -226,7 +241,7 @@ async fn exchange(home: &Path, command: Request) -> Result<Value> {
     reply.map_err(anyhow::Error::msg)
 }
 
-async fn submit(home: &Path, id: Option<&str>, prompt: String) -> Result<Value> {
+async fn submit(home: &Path, agent: Agent, id: Option<&str>, prompt: String) -> Result<Value> {
     ensure!(!prompt.trim().is_empty(), "Enter a message.");
     let request = id
         .map(String::from)
@@ -237,19 +252,33 @@ async fn submit(home: &Path, id: Option<&str>, prompt: String) -> Result<Value> 
     exchange(
         home,
         Request::Submit {
+            agent,
             request,
             prompt,
             image: None,
         },
     )
     .await
-    .context("If delivery is uncertain, repeat submit with the same --id and exact message.")
+    .context("If delivery is uncertain, repeat submit with the same agent, --id and exact message.")
 }
 
-async fn wait(home: &Path, id: i64) -> Result<()> {
+async fn wait(home: &Path, id: i64, agent: Option<Agent>) -> Result<()> {
     loop {
-        let job: Job =
-            serde_json::from_value(exchange(home, Request::Job { id, wait: true }).await?)?;
+        let job: Job = serde_json::from_value(
+            exchange(
+                home,
+                Request::Job {
+                    id,
+                    agent,
+                    wait: true,
+                },
+            )
+            .await?,
+        )?;
+        ensure!(
+            agent.is_none_or(|a| a == job.agent),
+            "This job belongs to another agent."
+        );
         match job.status.as_str() {
             "queued" | "running" => continue,
             "complete" => {
@@ -280,15 +309,33 @@ async fn events(home: &Path, mut after: i64, follow: bool) -> Result<()> {
     }
 }
 
-pub async fn chat(home: &Path) -> Result<()> {
+pub async fn chat(home: &Path, agent: Agent) -> Result<()> {
     private_home(home)?;
-    let jobs = exchange(home, Request::Jobs).await?;
+    let jobs = exchange(home, Request::Jobs { agent: Some(agent) }).await?;
     let tty = io::stdin().is_terminal();
     if tty {
-        println!("Chad · Chief of Staff · attached · /jobs, /show N or /exit");
-        if let Some(id) = jobs[0]["id"].as_i64() {
-            let job: Job =
-                serde_json::from_value(exchange(home, Request::Job { id, wait: false }).await?)?;
+        println!(
+            "{} · {} · attached · /jobs, /show N or /exit",
+            agent.name(),
+            agent.role()
+        );
+        if let Some(id) = jobs
+            .as_array()
+            .and_then(|rows| rows.iter().find(|j| j["agent"] == agent.id()))
+            .and_then(|j| j["id"].as_i64())
+        {
+            let job: Job = serde_json::from_value(
+                exchange(
+                    home,
+                    Request::Job {
+                        id,
+                        agent: Some(agent),
+                        wait: false,
+                    },
+                )
+                .await?,
+            )?;
+            ensure!(job.agent == agent, "This job belongs to another agent.");
             println!("Last job {id} · {}", job.status);
             if !job.output.is_empty() {
                 println!("{}", job.output.trim_end());
@@ -311,17 +358,19 @@ pub async fn chat(home: &Path) -> Result<()> {
             "/status" => exchange(home, Request::Status)
                 .await
                 .map(|v| println!("{v}")),
-            "/jobs" => exchange(home, Request::Jobs).await.map(|v| println!("{v}")),
+            "/jobs" => exchange(home, Request::Jobs { agent: Some(agent) })
+                .await
+                .map(|v| println!("{v}")),
             s if s.starts_with("/show ") => match s[6..].trim().parse() {
-                Ok(id) => wait(home, id).await,
+                Ok(id) => wait(home, id, Some(agent)).await,
                 Err(_) => Err(anyhow::anyhow!("Use /show N with a job number.")),
             },
             s if s.starts_with('/') => Err(anyhow::anyhow!("Use /jobs, /show N or /exit.")),
             _ => {
-                let receipt = submit(home, None, line).await?;
+                let receipt = submit(home, agent, None, line).await?;
                 let id = receipt["id"].as_i64().context("Missing job ID.")?;
                 eprintln!("Job {id} · closing this client leaves the job running.");
-                wait(home, id).await
+                wait(home, id, Some(agent)).await
             }
         };
         if tty && let Err(error) = &result {

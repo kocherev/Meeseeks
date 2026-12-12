@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
     let home = State::home()?;
     #[cfg(unix)]
     if home.join("core.sock").try_exists()? {
-        return local::chat(&home).await;
+        return local::chat(&home, meeseeks_device::Agent::Chad).await;
     }
     let mut state = State::open(&home).await?;
     let mut runtime = None;
@@ -93,7 +93,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             let codex = runtime.insert(Codex::launch(state)?);
             let saved = state.thread_id.as_deref();
             let id = tokio::select! {
-                result = codex.open(&state.workspace, saved, &state.instructions) => result?,
+                result = codex.open(state) => result?,
                 _ = tokio::signal::ctrl_c() => {
                     eprintln!("Stopped before sending.");
                     break;

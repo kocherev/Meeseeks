@@ -215,8 +215,8 @@ async fn encrypted_alerts_are_private_merged_and_outcomes_are_distinct() -> Resu
             assert_eq!(
                 body,
                 json!({"job":job.to_string(), "route":route, "aps":{
-                    "alert":{"title":"Chad","body":"Your result is ready."},
-                    "sound":"default", "thread-id":"chad"
+                    "alert":{"title":"Meeseeks","body":"Your result is ready."},
+                    "sound":"default", "thread-id":"meeseeks"
                 }})
             );
         }

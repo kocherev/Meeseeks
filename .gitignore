@@ -16,6 +16,7 @@
 *.log
 /.codex/auth.json
 pairing.json
+pairing-v*.json
 pairing.pending
 tls-identity.json
 *.meeseeks

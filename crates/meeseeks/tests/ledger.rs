@@ -1,5 +1,6 @@
 use anyhow::Result;
 use meeseeks::ledger::Ledger;
+use meeseeks_device::Agent;
 use tempfile::TempDir;
 use turso::{Builder, Database};
 
@@ -9,6 +10,44 @@ async fn database(home: &TempDir) -> Result<Database> {
             .build()
             .await?,
     )
+}
+
+#[tokio::test]
+async fn old_turns_remain_with_chad_after_a_second_agent_joins() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let db = database(&home).await?;
+    let conn = db.connect()?;
+    conn.execute_batch(
+        "CREATE TABLE jobs (
+        id INTEGER PRIMARY KEY, request TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued', output TEXT NOT NULL DEFAULT '', image TEXT);
+        INSERT INTO jobs VALUES(1,'old','question','complete','original',NULL);",
+    )
+    .await?;
+    let mut ledger = Ledger::open(conn).await?;
+    let old = ledger.accept("old", "question").await?;
+    assert_eq!(
+        (old.agent, old.id, old.output.as_str()),
+        (Agent::Chad, 1, "original")
+    );
+    assert!(
+        ledger
+            .accept_for(Agent::Sales, "old", "question", None)
+            .await
+            .is_err()
+    );
+    let new = ledger
+        .accept_for(Agent::Sales, "new", "question", None)
+        .await?;
+    assert_eq!(new.id, 2);
+    assert!(ledger.claim().await?.is_none());
+    assert_eq!(ledger.claim_for(Agent::Sales).await?.unwrap().id, 2);
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    ledger.recover().await?;
+    assert_eq!(ledger.get(2).await?.unwrap().status, "attention");
+    assert_eq!(ledger.get(1).await?.unwrap().output, "original");
+    Ok(())
 }
 
 #[tokio::test]

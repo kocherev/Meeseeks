@@ -1,4 +1,6 @@
 //! Shared protocol and the local replica used by both the terminal and Apple clients.
+mod agent;
+pub use agent::Agent;
 pub mod image;
 pub mod pairing;
 pub mod reactions;
@@ -17,6 +19,8 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)]
+    pub agent: Agent,
     pub id: i64,
     pub request: String,
     pub prompt: String,
@@ -41,6 +45,8 @@ pub struct Change {
 
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Updates {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<Agent>,
     pub changes: Vec<Change>,
     pub more: bool,
     pub live: Option<Fragment>,
@@ -65,6 +71,11 @@ pub const FRAGMENT_LIMIT: usize = 64 * 1024;
 // A control byte may take six bytes in JSON. Leave room for the fragment and envelope.
 pub const CHANGES_LIMIT: usize = RESPONSE_LIMIT - 6 * FRAGMENT_LIMIT - 1024;
 
+// Old terminals assume all receipts are Chad’s. Only an explicit null requests all agents.
+fn legacy_chat() -> Option<Agent> {
+    Some(Agent::Chad)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -81,17 +92,24 @@ pub enum Request {
     },
     Status,
     Submit {
+        #[serde(default, skip_serializing_if = "Agent::is_default")]
+        agent: Agent,
         request: String,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<String>,
     },
     Job {
+        #[serde(default = "legacy_chat")]
+        agent: Option<Agent>,
         id: i64,
         #[serde(default)]
         wait: bool,
     },
-    Jobs,
+    Jobs {
+        #[serde(default = "legacy_chat")]
+        agent: Option<Agent>,
+    },
     Events {
         after: i64,
         #[serde(default)]

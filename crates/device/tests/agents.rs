@@ -1,0 +1,116 @@
+use anyhow::Result;
+use meeseeks_device::{Agent, Change, Device, pairing};
+use serde_json::json;
+
+fn change(seq: i64, id: i64, agent: &str, status: &str) -> Change {
+    serde_json::from_value(json!({"seq":seq,"job":{
+        "id":id, "request":format!("job-{id}"), "prompt":"Hello",
+        "agent":agent, "status":status, "output":"Done"
+    }}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn future_cache_requires_a_newer_client() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("device");
+    pairing::local(&dir, home.path())?;
+    {
+        let db = turso::Builder::new_local(dir.join("cache.db").to_str().unwrap())
+            .build()
+            .await?;
+        db.connect()?
+            .execute_batch("PRAGMA user_version=2;")
+            .await?;
+    }
+    assert!(Device::open(&dir).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interleaved_history_keeps_one_cursor_and_limits_each_agent_separately() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("device");
+    pairing::local(&dir, home.path())?;
+    let device = Device::open(&dir).await?;
+    let page = vec![
+        change(1, 1, "chad", "complete"),
+        change(2, 2, "sales", "running"),
+    ];
+    assert!(!device.apply(page).await?);
+    assert_eq!(device.cursor().await?, 2);
+    assert_eq!(device.timeline(1).await?[0].id, 1);
+    assert_eq!(device.timeline_for(Agent::Sales, 1).await?[0].id, 2);
+    assert_eq!(device.busy_agents().await?, [Agent::Sales]);
+    assert!(
+        device
+            .apply(vec![change(3, 2, "chad", "complete")])
+            .await
+            .is_err()
+    );
+    assert_eq!(device.cursor().await?, 2);
+    device
+        .apply(vec![change(3, 2, "sales", "complete")])
+        .await?;
+    assert!(device.busy_agents().await?.is_empty());
+    assert_eq!(device.agent_for_job(2).await?, Some(Agent::Sales));
+    assert_eq!(device.agent_for_job(3).await?, None);
+    assert_eq!(device.history().await?.as_array().unwrap().len(), 1);
+    let sales = device.history_for(Agent::Sales).await?;
+    assert_eq!(sales.as_array().unwrap().len(), 1);
+    assert_eq!(sales[0]["id"], 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_preserves_legacy_work_and_isolates_equal_drafts_after_reopen() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("device");
+    pairing::local(&dir, home.path())?;
+    {
+        let db = turso::Builder::new_local(dir.join("cache.db").to_str().unwrap())
+            .build()
+            .await?;
+        db.connect()?.execute_batch(r#"
+            CREATE TABLE settings(id INTEGER PRIMARY KEY CHECK(id=1), draft TEXT, alerts INTEGER);
+            INSERT INTO settings VALUES(1,'same',1);
+            CREATE TABLE inbox(seq INTEGER PRIMARY KEY, job INTEGER, status TEXT, result TEXT);
+            INSERT INTO inbox VALUES(7,4,'complete','{"id":4,"request":"old","prompt":"P","status":"complete","output":"A"}');
+            CREATE TABLE outbox(id INTEGER PRIMARY KEY, request TEXT NOT NULL UNIQUE, prompt TEXT, job INTEGER);
+            INSERT INTO outbox VALUES(1,'legacy','offline',NULL),(2,'accepted','sent',5);
+            CREATE TRIGGER clear_sent_draft AFTER INSERT ON outbox BEGIN
+                UPDATE settings SET draft='' WHERE draft=NEW.prompt;
+            END;"#).await?;
+    }
+    let device = Device::open(&dir).await?;
+    assert_eq!(device.known_agents().await?, [Agent::Chad]);
+    device.remember_agents(&Agent::ALL).await?;
+    device.draft_for(Agent::Sales, "same").await?;
+    device.enqueue_for(Agent::Sales, "same", None).await?;
+    assert_eq!(device.read_draft(Agent::Sales).await?, "");
+    device.draft_for(Agent::Sales, "new").await?;
+    drop(device);
+    let device = Device::open(&dir).await?;
+    assert_eq!(device.cursor().await?, 7);
+    assert_eq!(device.known_agents().await?, Agent::ALL);
+    assert_eq!(device.preferences().await?, ("same".into(), true));
+    assert_eq!(device.read_draft(Agent::Sales).await?, "new");
+    let history = device.timeline(1).await?;
+    assert_eq!(
+        history
+            .iter()
+            .map(|j| j.request.as_str())
+            .collect::<Vec<_>>(),
+        ["old", "legacy", "accepted"]
+    );
+    assert_eq!(device.agent_for_job(5).await?, Some(Agent::Chad));
+    assert_eq!(device.busy_agents().await?, Agent::ALL);
+    assert_eq!(
+        device.timeline_for(Agent::Sales, 1).await?[0].prompt,
+        "same"
+    );
+    device.remember_agents(&[]).await?;
+    assert_eq!(device.known_agents().await?, [Agent::Chad]);
+    assert_eq!(device.read_draft(Agent::Sales).await?, "new");
+    Ok(())
+}
