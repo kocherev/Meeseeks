@@ -1,0 +1,19 @@
+[package]
+name = "meeseeks"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "io-util", "macros", "process", "rt", "signal", "time"] }
+turso = { version = "0.8.4", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Reuse the integration test executable as a local stdio server in child processes.
+[[test]]
+name = "restart"
+harness = false

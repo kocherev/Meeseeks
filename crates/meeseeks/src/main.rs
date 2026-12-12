@@ -1,0 +1,117 @@
+mod codex;
+mod state;
+mod turn;
+
+use std::io::{self, BufRead, IsTerminal, Write};
+
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+
+use codex::Codex;
+use state::State;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let mut state = State::open().await?;
+    let mut runtime = None;
+    let result = chat(&mut state, &mut runtime).await;
+    if let Some(codex) = runtime {
+        codex.shutdown().await?;
+    }
+    result
+}
+
+async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
+    let interactive = io::stdin().is_terminal();
+    let mut retry = None;
+    if interactive {
+        println!(
+            "Meeseeks {} · Chief of Staff · read-only",
+            env!("CARGO_PKG_VERSION")
+        );
+        println!("Type a message, /status or /exit. Ctrl+C stops a reply.");
+    }
+    // A blocked terminal read must not hold up shutdown after Ctrl+C.
+    let (tx, mut rx) = mpsc::channel(1);
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if tx.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    loop {
+        if interactive {
+            print!("\nYou › ");
+            io::stdout().flush()?;
+        }
+        let line = tokio::select! {
+            line = rx.recv() => line,
+            _ = tokio::signal::ctrl_c() => break,
+        };
+        let Some(line) = line else { break };
+        let mut line = line?;
+        match line.trim() {
+            "" => continue,
+            "/exit" | "/quit" => break,
+            "/retry" => {
+                let Some(previous) = retry.take() else {
+                    eprintln!("No stopped message to retry.");
+                    continue;
+                };
+                line = previous;
+            }
+            "/status" => {
+                println!("Chief of Staff · read-only");
+                println!("Workspace  {}", state.workspace.display());
+                println!(
+                    "Thread     {}",
+                    state.thread_id.as_deref().unwrap_or("No conversation yet")
+                );
+                continue;
+            }
+            _ => (),
+        }
+        let codex = if let Some(codex) = runtime {
+            codex
+        } else {
+            let codex = runtime.insert(Codex::launch(&state.workspace)?);
+            let saved = state.thread_id.as_deref();
+            let id = tokio::select! {
+                result = codex.open(&state.workspace, saved, &state.instructions) => result?,
+                _ = tokio::signal::ctrl_c() => {
+                    eprintln!("Stopped before sending.");
+                    break;
+                }
+            };
+            if saved.is_none() {
+                state.remember(&id).await?;
+            } else if interactive {
+                println!("Conversation resumed.");
+            }
+            codex
+        };
+        let thread = state.thread_id.as_deref().context("Missing thread ID.")?;
+        if interactive {
+            print!("Chief of Staff › ");
+            io::stdout().flush()?;
+        }
+        let outcome = turn::reply(codex, thread, &line, io::stdout().lock())
+            .await
+            .context("Reply incomplete. Check the conversation before retrying. Meeseeks did not resend your message.")?;
+        retry = match outcome {
+            turn::Outcome::Done => None,
+            turn::Outcome::Stalled if interactive => {
+                eprintln!(
+                    "Codex confirmed the stop. Use /retry to send it again or type a new message."
+                );
+                Some(line)
+            }
+            turn::Outcome::Stalled => {
+                anyhow::bail!("Codex confirmed the stop. No reply. Message not resent.")
+            }
+        };
+    }
+    Ok(())
+}

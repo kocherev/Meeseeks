@@ -1,0 +1,299 @@
+use std::env;
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+fn main() {
+    if env::args().nth(1).as_deref() == Some("app-server") {
+        return server();
+    }
+    let home = tempdir().unwrap();
+    let home = home.path();
+    let runtime = home.join(format!("codex{}", env::consts::EXE_SUFFIX));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(env::current_exe().unwrap(), runtime).unwrap();
+    #[cfg(not(unix))]
+    std::fs::copy(env::current_exe().unwrap(), runtime).unwrap();
+
+    let run = |case: &str, message: &str, success: bool| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+            .env("MEESEEKS_HOME", home)
+            .env("PATH", home)
+            .env("SCENARIO", case)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{message}\n/status\n/exit").unwrap();
+        #[cfg(unix)]
+        if case == "interrupt" {
+            use std::io::Read;
+            // The server waits for turn/interrupt before completing the first reply.
+            let mut prefix = [0; 7];
+            child
+                .stdout
+                .as_mut()
+                .unwrap()
+                .read_exact(&mut prefix)
+                .unwrap();
+            assert_eq!(&prefix, b"Working");
+            assert!(
+                Command::new("kill")
+                    .args(["-INT", &child.id().to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let result = child.wait_with_output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.status.success(), success, "{case}: {text}");
+        assert!(!text.contains("PRIVATE"), "{case}: {text}");
+        text
+    };
+
+    assert!(run("signed-out", "Hello", false).contains("codex login"));
+    assert!(run("unsafe", "Hello", false).contains("read-only"));
+    let first = run("start", "Remember plum", true);
+    assert_eq!(first.matches("Got it.").count(), 1, "{first}");
+    assert!(
+        first.contains("thread-A") && first.contains("42"),
+        "{first}"
+    );
+    std::fs::write(home.join("instructions.md"), "Keep it brief.").unwrap();
+    assert!(run("missing", "Recall", false).contains("Could not resume"));
+    assert!(run("mismatch", "Recall", false).contains("different thread"));
+    assert!(run("external", "Recall", false).contains("external tools"));
+    assert!(run("disconnect", "Recall", false).contains("disconnected"));
+    assert!(run("failed", "Recall", false).contains("usage limit"));
+    let recovered = run("lost-events", "Recall", true);
+    assert_eq!(recovered.matches("plum").count(), 1, "{recovered}");
+    #[cfg(unix)]
+    {
+        let text = run("interrupt", "Wait\nContinue", true);
+        assert!(
+            text.contains("interrupted") && text.contains("Continuing"),
+            "{text}"
+        );
+    }
+    assert!(run("resume", "Recall", true).contains("plum"));
+    println!("Restart, failed recovery, account and policy checks passed.");
+}
+
+fn server() {
+    let case = env::var("SCENARIO").unwrap();
+    let mut input = io::stdin().lock().lines();
+    let mut next = || serde_json::from_str::<Value>(&input.next().unwrap().unwrap()).unwrap();
+    let mut request = |method: &str, result: Value| {
+        let msg = next();
+        assert_eq!(msg["method"], method);
+        if !msg["id"].is_null() {
+            println!("{}", json!({"id":msg["id"],"result":result}));
+        }
+        msg["params"].clone()
+    };
+    request("initialize", json!({}));
+    request("initialized", Value::Null);
+    let account = (case != "signed-out").then(|| json!({"type":"chatgpt","email":"PRIVATE"}));
+    request(
+        "account/read",
+        json!({"account":account,"requiresOpenaiAuth":true}),
+    );
+    if case == "signed-out" {
+        return;
+    }
+    request(
+        "config/read",
+        json!({"config":{"mcp_servers":{"demo":{}},"plugins":{"test":{}}}}),
+    );
+
+    let opening = next();
+    let params = &opening["params"];
+    assert_eq!(params["cwd"], env::current_dir().unwrap().to_str().unwrap());
+    assert_eq!(
+        Path::new(params["cwd"].as_str().unwrap())
+            .file_name()
+            .unwrap(),
+        "workspace"
+    );
+    assert_eq!(params["config"]["mcp_servers"]["demo"]["enabled"], false);
+    assert_eq!(params["config"]["plugins"]["test"]["enabled"], false);
+    assert_eq!(params["sandbox"], "read-only");
+    assert_eq!(params["approvalPolicy"], "never");
+    if matches!(case.as_str(), "start" | "unsafe") {
+        assert_eq!(opening["method"], "thread/start");
+    } else {
+        assert_eq!(opening["method"], "thread/resume");
+        assert_eq!(params["threadId"], "thread-A");
+        assert!(
+            params["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("Keep it brief.")
+        );
+    }
+    if case == "missing" {
+        println!(
+            "{}",
+            json!({"id":opening["id"],"error":{"code":-32600,"message":"PRIVATE"}})
+        );
+        return;
+    }
+    let id = if case == "mismatch" {
+        "thread-B"
+    } else {
+        "thread-A"
+    };
+    let sandbox = if case == "unsafe" {
+        "workspaceWrite"
+    } else {
+        "readOnly"
+    };
+    println!(
+        "{}",
+        json!({"id":opening["id"],"result":{
+            "thread":{"id":id,"ephemeral":false},"model":"test","modelProvider":"openai",
+            "cwd":params["cwd"],"sandbox":{"type":sandbox},"approvalPolicy":"never"
+        }})
+    );
+    if matches!(case.as_str(), "mismatch" | "unsafe") {
+        return;
+    }
+    let check = next();
+    assert_eq!(check["method"], "mcpServerStatus/list");
+    assert_eq!(check["params"]["threadId"], id);
+    if case == "external" {
+        println!(
+            "{}",
+            json!({"id":check["id"],"result":{"data":[{"runtimeStatus":"connected"}]}})
+        );
+        return;
+    }
+    println!(
+        "{}",
+        json!({"id":check["id"],"result":{"data":[{"runtimeStatus":"disabled"}]}})
+    );
+    let turn = next();
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["threadId"], id);
+    println!(
+        "{}",
+        json!({"id":turn["id"],"result":{"turn":{"id":"turn-1"}}})
+    );
+    if case == "disconnect" {
+        return;
+    }
+    println!(
+        "{}",
+        json!({"id":"approve","method":"item/commandExecution/requestApproval","params":{}})
+    );
+    let refusal = next();
+    assert_eq!(refusal["id"], "approve");
+    assert_eq!(refusal["result"]["decision"], "decline");
+
+    let emit = |method: &str, mut params: Value| {
+        params["threadId"] = json!(id);
+        println!("{}", json!({"method":method,"params":params}));
+    };
+    if case == "lost-events" {
+        // Only the persisted turn contains the answer. Bound the test if the client never checks.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            std::process::exit(1);
+        });
+        emit(
+            "item/started",
+            json!({"turnId":"turn-1","item":{"type":"reasoning","id":"r"}}),
+        );
+        let query = next();
+        assert_eq!(query["method"], "thread/turns/list");
+        assert_eq!(query["params"]["threadId"], id);
+        assert_eq!(query["params"]["limit"], 1);
+        assert_eq!(query["params"]["itemsView"], "full");
+        println!(
+            "{}",
+            json!({"id":query["id"],"result":{"data":[{
+                "id":"turn-1","status":"completed","items":[
+                    {"type":"userMessage","text":"PRIVATE"},
+                    {"type":"agentMessage","id":"answer","text":"plum"}
+                ]
+            }]}})
+        );
+        return;
+    }
+    if case == "failed" {
+        emit(
+            "turn/completed",
+            json!({"turn":{"id":"turn-1","status":"failed",
+            "error":{"codexErrorInfo":"usageLimitExceeded","message":"PRIVATE"}}}),
+        );
+        return;
+    }
+    if case == "interrupt" {
+        emit(
+            "item/agentMessage/delta",
+            json!({"turnId":"turn-1","itemId":"a","delta":"Working"}),
+        );
+        let stop = next();
+        assert_eq!(stop["method"], "turn/interrupt");
+        assert_eq!(stop["params"], json!({"turnId":"turn-1","threadId":id}));
+        println!("{}", json!({"id":stop["id"],"result":{}}));
+        emit(
+            "turn/completed",
+            json!({"turn":{"id":"turn-1","status":"interrupted"}}),
+        );
+        let follow_up = next();
+        assert_eq!(follow_up["method"], "turn/start");
+        assert_eq!(follow_up["params"]["threadId"], id);
+        assert_eq!(follow_up["params"]["input"][0]["text"], "Continue");
+        emit(
+            "item/agentMessage/delta",
+            json!({"turnId":"turn-2","itemId":"b","delta":"Continuing"}),
+        );
+        println!(
+            "{}",
+            json!({"id":follow_up["id"],"result":{"turn":{"id":"turn-2"}}})
+        );
+        emit(
+            "turn/completed",
+            json!({"turn":{"id":"turn-2","status":"completed"}}),
+        );
+        return;
+    }
+    emit(
+        "item/agentMessage/delta",
+        json!({"turnId":"stale","itemId":"bad","delta":"PRIVATE"}),
+    );
+    let reply = if case == "start" {
+        for chunk in ["Got ", "it."] {
+            emit(
+                "item/agentMessage/delta",
+                json!({"turnId":"turn-1","itemId":"a","delta":chunk}),
+            );
+        }
+        "Got it."
+    } else {
+        assert_eq!(turn["params"]["input"][0]["text"], "Recall");
+        "plum"
+    };
+    emit(
+        "item/completed",
+        json!({"turnId":"turn-1","item":{"type":"agentMessage","id":"a","text":reply}}),
+    );
+    emit(
+        "thread/tokenUsage/updated",
+        json!({"turnId":"turn-1","tokenUsage":{"last":{"inputTokens":42,"cachedInputTokens":12,"outputTokens":3,"totalTokens":45}}}),
+    );
+    emit(
+        "turn/completed",
+        json!({"turn":{"id":"turn-1","status":"completed"}}),
+    );
+}
