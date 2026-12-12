@@ -140,10 +140,10 @@ fn list(s: &Chat, l: Layout) -> El {
                     &job.output,
                     job.has_image,
                     job.reactions,
-                    live,
+                    (live, s.latest.qualification),
                     searching,
                     (t.is_dark(), t.reduced_motion, l.opaque, l.phone),
-                    matches!(job.status.as_str(), "failed" | "attention")
+                    matches!(job.status.as_str(), "failed" | "attention" | "local")
                         .then(|| (s.appearance(), s.routes.generation, help::can_edit(s))),
                 );
                 memo(&job.request, version, || {
@@ -270,9 +270,18 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
         };
         pair = reactions::append(pair, bubble.child(content), l, job, Side::Chad);
     }
+    let reviewing = job.status == "queued" && meeseeks_device::batch::body(&job.prompt).is_some();
     let (label, state) = match job.status.as_str() {
         "complete" => return pair,
+        "local"
+            if live
+                && !s.latest.qualification
+                && meeseeks_device::batch::body(&job.prompt).is_some() =>
+        {
+            return pair.child(help::recovery(s, l, job));
+        }
         "local" => ("Saved on this device", GlyphState::Idle),
+        "queued" if reviewing => ("Waiting for review", GlyphState::Queued),
         "queued" => ("Queued", GlyphState::Queued),
         "running" if live => ("Working", GlyphState::Working),
         "running" => ("Waiting for an update", GlyphState::Idle),
@@ -297,10 +306,10 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
                 }
                 .view(t, &format!("activity-{}", job.request)),
             )
-            .child(text(label).font(l.label).color(t.ink_soft));
+            .child(text(label).font(l.label).color(t.ink_soft).wrap().min_w(0.));
     }
     if live
-        && job.status == "running"
+        && (job.status == "running" || reviewing)
         && let Some(id) = job.id
     {
         activity = activity.child(

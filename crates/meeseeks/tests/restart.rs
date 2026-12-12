@@ -171,14 +171,29 @@ fn server() {
         .unwrap();
     let sales =
         case == "service" && env::current_dir().unwrap() == home.join("agents/sales/workspace");
-    let thread = if sales { "thread-sales" } else { "thread-A" };
+    let ephemeral = params["ephemeral"] == true;
+    let thread = if ephemeral {
+        "thread-review"
+    } else if sales {
+        "thread-sales"
+    } else {
+        "thread-A"
+    };
     if case == "service" {
         if !sales {
             assert_eq!(env::current_dir().unwrap(), home.join("workspace"));
         }
-        if home
-            .join(if sales { "sends-sales" } else { "sends" })
-            .exists()
+        if ephemeral {
+            assert_eq!(opening["method"], "thread/start");
+            assert!(params["threadId"].is_null());
+            assert!(
+                !params["developerInstructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Private chat canary")
+            );
+        } else if std::fs::read_to_string(home.join(if sales { "sends-sales" } else { "sends" }))
+            .is_ok_and(|log| log.is_empty() || log.lines().any(|s| s != "batch"))
         {
             assert_eq!(opening["method"], "thread/resume");
             assert_eq!(params["threadId"], thread);
@@ -227,7 +242,7 @@ fn server() {
     println!(
         "{}",
         json!({"id":opening["id"],"result":{
-            "thread":{"id":id,"ephemeral":false},"model":"test","modelProvider":"openai",
+            "thread":{"id":id,"ephemeral":ephemeral},"model":"test","modelProvider":"openai",
             "cwd":params["cwd"],"sandbox":{"type":sandbox},"approvalPolicy":"never"
         }})
     );

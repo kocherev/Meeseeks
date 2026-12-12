@@ -4,6 +4,21 @@ use meeseeks_device::Agent;
 use session::{Message, Snapshot};
 type Scene = (&'static str, fn(&mut Chat));
 
+fn batch_preview(s: &mut Chat, status: &str, output: &str) {
+    let mut state = conversation(Agent::Chad);
+    state.jobs.truncate(1);
+    let job = &mut state.jobs[0];
+    job.prompt = if status == "failed" {
+        "/qualify"
+    } else {
+        "/qualify demo"
+    }
+    .into();
+    job.status = status.into();
+    job.output = output.into();
+    s.apply(state);
+}
+
 pub fn init() -> Chat {
     let mut state = Chat::default();
     // Rune handles scene flags on macOS. UIKit launches the app directly.
@@ -88,6 +103,21 @@ pub const SCENES: &[Scene] = &[
             notice: Some(session::Notice::CannotOpen),
             ..Snapshot::default()
         });
+    }),
+    ("lead-update", |s| batch_preview(s, "local", "")),
+    ("lead-check", |s| batch_preview(s, "queued", "")),
+    ("lead-problem", |s| {
+        batch_preview(s, "failed", meeseeks_device::batch::INVALID)
+    }),
+    ("lead-review", |s| {
+        batch_preview(s, "attention", meeseeks_device::batch::UNCERTAIN)
+    }),
+    ("lead-results", |s| {
+        batch_preview(
+            s,
+            "complete",
+            "4 leads · 1 qualified · 1 rejected · 1 duplicate · 1 needs review\n\nLead a · Bay Dental · “Located in Tampa, Florida.”\n\nNo outreach sent.",
+        )
     }),
     ("interrupted", |s| {
         chat(s);

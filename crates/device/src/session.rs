@@ -41,6 +41,7 @@ pub struct Snapshot {
     pub selected: Option<Agent>,
     pub located: Option<i64>,
     pub paired: bool,
+    pub qualification: bool,
     pub sent: Option<String>,
     pub send_failed: bool,
     pub logout_failed: bool,
@@ -346,7 +347,7 @@ impl Conversation {
         rx: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Result<Action> {
         let cursor = device.cursor().await?;
-        let pending = device.pending().await?;
+        let pending = device.pending(self.view.qualification).await?;
         let remote = async {
             tokio::time::sleep_until(self.next).await;
             if let Some(push) = &self.pending_push
@@ -584,6 +585,8 @@ impl Conversation {
                             } else {
                                 &page.agents
                             };
+                            let support_changed = self.view.qualification != page.qualification;
+                            self.view.qualification = page.qualification;
                             let roster_changed = self.view.agents != roster;
                             if roster_changed {
                                 device.remember_agents(roster).await?;
@@ -616,7 +619,8 @@ impl Conversation {
                                 device.load_reactions(&mut self.view.jobs).await?;
                             }
                             self.follow = !gap && !page.more;
-                            visible = updates || reacted || !online || roster_changed;
+                            visible =
+                                updates || reacted || !online || roster_changed || support_changed;
                         }
                         Action::Command(_) | Action::DraftStatus => unreachable!(),
                     }

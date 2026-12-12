@@ -5,7 +5,9 @@ use meeseeks_device::{Agent, CHANGES_LIMIT, Change, PAGE, Updates, image};
 pub use meeseeks_device::{Event, Job};
 use turso::{Connection, Row};
 
+mod handoff;
 mod reactions;
+pub use handoff::Assignment;
 
 fn from_row(row: Row) -> Result<Job> {
     Ok(Job {
@@ -35,6 +37,14 @@ impl Ledger {
                 output TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS job_queue ON jobs(status, id);
+            CREATE TABLE IF NOT EXISTS qualifications (
+                chad INTEGER PRIMARY KEY REFERENCES jobs(id),
+                sales INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
+                batch TEXT NOT NULL,
+                assessment TEXT,
+                review TEXT,
+                report TEXT
+            );
             CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY,
                 job INTEGER NOT NULL REFERENCES jobs(id),
@@ -105,15 +115,36 @@ impl Ledger {
         }
         ensure!(!request.trim().is_empty(), "Missing request ID.");
         ensure!(!prompt.trim().is_empty(), "Missing message.");
-        self.db
-            .execute(
-                "INSERT INTO jobs(request,prompt,image,agent) VALUES (?1,?2,?3,?4) ON CONFLICT(request) DO NOTHING",
-                (request, prompt,image,agent.id()),
-            )
-            .await?;
-        let mut rows = self
-            .db
-            .query(
+        ensure!(
+            !request.starts_with(meeseeks_device::batch::SALES_REQUEST),
+            "Reserved request ID."
+        );
+        if let Some(body) = meeseeks_device::batch::body(prompt) {
+            return self.accept_batch(agent, request, prompt, image, body).await;
+        }
+        Ok(Self::insert(&self.db, agent, request, prompt, image, None)
+            .await?
+            .0)
+    }
+
+    async fn insert(
+        db: &Connection,
+        agent: Agent,
+        request: &str,
+        prompt: &str,
+        image: Option<&str>,
+        failure: Option<&str>,
+    ) -> Result<(Job, bool)> {
+        let status = if failure.is_some() {
+            "failed"
+        } else {
+            "queued"
+        };
+        let inserted = db.execute(
+                "INSERT INTO jobs(request,prompt,image,agent,status,output) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(request) DO NOTHING",
+                (request, prompt,image,agent.id(),status, failure.unwrap_or_default()),
+            ).await?;
+        let mut rows = db.query(
                 "SELECT id,request,prompt,status,output,image IS NOT NULL,agent FROM jobs WHERE request=?1 AND image IS ?2",
                 (request,image),
             )
@@ -127,7 +158,7 @@ impl Ledger {
             job.agent == agent && job.prompt == prompt,
             "This request ID belongs to a different message."
         );
-        Ok(job)
+        Ok((job, inserted == 1))
     }
 
     pub async fn image(&self, id: i64) -> Result<Option<String>> {
@@ -192,7 +223,11 @@ impl Ledger {
             .db
             .query(
                 "UPDATE jobs SET status='running'
-                 WHERE id=(SELECT id FROM jobs WHERE agent=?1 AND status='queued' ORDER BY id LIMIT 1)
+                 WHERE id=(SELECT j.id FROM jobs j WHERE j.agent=?1 AND j.status='queued'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM qualifications q JOIN jobs s ON s.id=q.sales
+                         WHERE q.chad=j.id AND s.status IN ('queued','running')
+                     ) ORDER BY j.id LIMIT 1)
                  AND NOT EXISTS (SELECT 1 FROM jobs WHERE agent=?1 AND status='running')
                  RETURNING id,request,prompt,status,output,image IS NOT NULL,agent",
                 [agent.id()],
@@ -211,8 +246,14 @@ impl Ledger {
             matches!(status, "complete" | "failed" | "attention"),
             "Invalid final status."
         );
-        let updated = self
-            .db
+        if let Some(run) = self.run_for(id).await? {
+            return self.finish_stage(run, id, status, output).await;
+        }
+        Self::finish_one(&self.db, id, status, output).await
+    }
+
+    async fn finish_one(db: &Connection, id: i64, status: &str, output: &str) -> Result<()> {
+        let updated = db
             .execute(
                 "UPDATE jobs SET status=?1, output=?2 WHERE id=?3 AND status='running'",
                 (status, output, id),

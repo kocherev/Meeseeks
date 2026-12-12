@@ -237,7 +237,7 @@ fn activate(profile: &Path, root: &Path, release: &str) -> Result<()> {
         )?;
     }
     require(
-        fs::read(bundle.join("PROFILE_FORMAT"))? == b"2\n",
+        fs::read(bundle.join("PROFILE_FORMAT"))? == b"3\n",
         "Use a release with a compatible profile format.",
     )?;
     let actual = Command::new("sha256sum")

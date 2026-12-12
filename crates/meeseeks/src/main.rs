@@ -69,6 +69,10 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
         match line.trim() {
             "" => continue,
             "/exit" | "/quit" => break,
+            s if meeseeks_device::batch::body(s).is_some() => {
+                eprintln!("Start the service with `meeseeks start` to ask Sales for a review.");
+                continue;
+            }
             "/retry" => {
                 let Some(previous) = retry.take() else {
                     eprintln!("No stopped message to retry.");
@@ -93,7 +97,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             let codex = runtime.insert(Codex::launch(state)?);
             let saved = state.thread_id.as_deref();
             let id = tokio::select! {
-                result = codex.open(state) => result?,
+                result = codex.open(state, false) => result?,
                 _ = tokio::signal::ctrl_c() => {
                     eprintln!("Stopped before sending.");
                     break;
@@ -111,7 +115,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             print!("Chad · Chief of Staff › ");
             io::stdout().flush()?;
         }
-        let outcome = turn::reply(codex, thread, &line, io::stdout().lock(),None,None)
+        let outcome = turn::reply(codex, thread, codex::Input{text:&line,image:None,schema:None}, io::stdout().lock(),None)
             .await
             .context("Reply incomplete. Check the conversation before retrying. Meeseeks did not resend your message.")?;
         retry = match outcome {

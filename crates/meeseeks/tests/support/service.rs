@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "handoff.rs"]
+mod handoff;
+
 struct Server(Child);
 
 impl Drop for Server {
@@ -684,6 +687,7 @@ fn agents() {
 }
 
 pub fn check() {
+    handoff::check();
     agents();
     secure_clients();
     explicit_endpoint_and_offline_reset();
@@ -921,14 +925,33 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
     while let Some(line) = lines.next() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
         assert_eq!(request["method"], "turn/start");
-        let text = request["params"]["input"][0]["text"].as_str().unwrap();
+        let structured = request["params"].get("outputSchema").is_some();
+        assert_eq!(
+            structured,
+            thread == "thread-review",
+            "Batch used a private chat thread"
+        );
+        let text = if structured {
+            "batch"
+        } else {
+            request["params"]["input"][0]["text"].as_str().unwrap()
+        };
+        let answer = if structured {
+            handoff::reply(&home, sales, &request["params"])
+        } else {
+            format!("{}answered {text}", if sales { "sales " } else { "" })
+        };
         assert_eq!(request["params"]["threadId"], thread);
         writeln!(log, "{text}").unwrap();
         println!(
             "{}",
             json!({"id":request["id"],"result":{"turn":{"id":text}}})
         );
-        if text == "stream" {
+        let waiting = structured && sales && home.join("hold-sales").exists();
+        if waiting {
+            fs::write(home.join("sales-waiting"), b"").unwrap();
+        }
+        if text == "stream" || waiting {
             println!(
                 "{}",
                 json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":text,"itemId":"one","delta":"hello 🌊"}})
@@ -966,7 +989,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         println!(
             "{}",
             json!({"method":"item/completed","params":{"threadId":thread,"turnId":text,
-            "item":{"id":"answer","type":"agentMessage","text":format!("{}answered {text}",if sales {"sales "} else {""})}}})
+            "item":{"id":"answer","type":"agentMessage","text":answer}}})
         );
         println!(
             "{}",

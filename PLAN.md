@@ -50,7 +50,11 @@ Chad remains the default. Sales reviews supplied evidence in a separate thread. 
 
 **Acceptance.** Hold a Sales request open. Complete a Chad request, stop one job without stopping the other and restart. Verify both thread identities, cached histories, drafts, alert destinations and receipts. Restore both workspaces from the same encrypted snapshot. See the [offline checks](docs/local.md#verify-offline) and [device gates](docs/NEXT.md).
 
-**Next business proof.** Ask Chad to qualify a synthetic batch. Sales must cite the supplied evidence for each decision. Chad must verify that every input has one outcome. Keep the original records, rejections, duplicates and reasons. Review the recommendations before any outreach. Direct chat alone does not perform this handoff.
+## Core v0.0.6 · A reviewed lead list
+
+Chad hands one [read-only batch](docs/qualification.md) to Sales. Core filters duplicates, checks quotes and preserves every record. Chad reviews the decisions. Each step uses a temporary conversation. Normal chat histories stay separate.
+
+**Acceptance.** Verify one outcome per input. Refuse a fabricated quote. Stop a run from Chad’s chat. Drop a receipt, restart between steps and confirm that each agent ran once. Restore the private report from an encrypted backup and compare it with the original. Keep outreach off.
 
 ## Build order
 

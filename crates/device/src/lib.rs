@@ -1,6 +1,7 @@
 //! Shared protocol and the local replica used by both the terminal and Apple clients.
 mod agent;
 pub use agent::Agent;
+pub mod batch;
 pub mod image;
 pub mod pairing;
 pub mod reactions;
@@ -45,6 +46,8 @@ pub struct Change {
 
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Updates {
+    #[serde(default)]
+    pub qualification: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<Agent>,
     pub changes: Vec<Change>,
@@ -92,12 +95,17 @@ pub enum Request {
     },
     Status,
     Submit {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        qualification: bool,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<String>,
+    },
+    Report {
+        id: i64,
     },
     Job {
         #[serde(default = "legacy_chat")]
@@ -132,6 +140,24 @@ pub enum Request {
         token: Option<String>,
     },
     Stop,
+}
+
+impl Request {
+    pub fn submission(
+        agent: Agent,
+        request: String,
+        prompt: String,
+        image: Option<String>,
+    ) -> Self {
+        // An older server must reject a batch even if it rolls back after the last sync.
+        Self::Submit {
+            qualification: batch::body(&prompt).is_some(),
+            agent,
+            request,
+            prompt,
+            image,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

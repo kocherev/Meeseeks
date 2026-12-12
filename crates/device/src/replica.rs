@@ -365,12 +365,12 @@ impl Device {
             }
             while let Some(row) = next {
                 let id: i64 = row.get(0)?;
-                let request = Request::Submit {
-                    agent: row.get::<String>(4)?.parse()?,
-                    request: row.get(1)?,
-                    prompt: row.get(2)?,
-                    image: row.get(3)?,
-                };
+                let request = Request::submission(
+                    row.get::<String>(4)?.parse()?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                );
                 save_private(&dir.join(format!("message-{id}.json")), &request)?;
                 next = rows.next().await?;
             }
@@ -433,12 +433,7 @@ impl Device {
         };
         ensure!(!prompt.trim().is_empty(), "Enter a message.");
         let request = Uuid::new_v4().to_string();
-        let payload = Request::Submit {
-            agent,
-            request: request.clone(),
-            prompt: prompt.to_owned(),
-            image: None,
-        };
+        let payload = Request::submission(agent, request.clone(), prompt.to_owned(), None);
         ensure!(
             serde_json::to_vec(&payload)?.len() < REQUEST_LIMIT,
             "Message too large."
@@ -494,26 +489,30 @@ impl Device {
         Ok(serde_json::from_slice(&data)?)
     }
 
-    pub(crate) async fn pending(&self) -> Result<Option<Request>> {
+    pub(crate) async fn pending(&self, qualification: bool) -> Result<Option<Request>> {
         let mut rows = self
             .db
             .query(
                 "SELECT o.request,o.prompt,a.data,o.agent FROM outbox o
              LEFT JOIN attachments a ON o.request=a.request
              WHERE o.job IS NULL AND o.agent IN (SELECT agent FROM agents WHERE known=1)
-             ORDER BY o.id LIMIT 1",
+             ORDER BY o.id",
                 (),
             )
             .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        Ok(Some(Request::Submit {
-            agent: row.get::<String>(3)?.parse()?,
-            request: row.get(0)?,
-            prompt: row.get(1)?,
-            image: row.get(2)?,
-        }))
+        while let Some(row) = rows.next().await? {
+            let prompt: String = row.get(1)?;
+            if !qualification && batch::body(&prompt).is_some() {
+                continue;
+            }
+            return Ok(Some(Request::submission(
+                row.get::<String>(3)?.parse()?,
+                row.get(0)?,
+                prompt,
+                row.get(2)?,
+            )));
+        }
+        Ok(None)
     }
 
     pub(crate) async fn acknowledge(&self, request: &str, receipt: Value) -> Result<()> {
@@ -540,11 +539,14 @@ impl Device {
         Ok(())
     }
 
-    // A pre-roster server rejects the extra field before accepting the request.
+    // Old servers reject new fields before accepting the request.
     // Refresh its roster without losing this request or blocking the other queue.
     pub(crate) async fn submit_pending(&self, item: Request) -> Result<Option<(String, Value)>> {
         let Request::Submit {
-            agent, ref request, ..
+            agent,
+            qualification,
+            ref request,
+            ..
         } = item
         else {
             unreachable!()
@@ -553,7 +555,7 @@ impl Device {
         match self.request(item).await {
             Ok(receipt) => Ok(Some((id, receipt))),
             Err(e)
-                if agent != Agent::Chad
+                if (qualification || agent != Agent::Chad)
                     && e.downcast_ref::<reqwest::Error>()
                         .and_then(reqwest::Error::status)
                         == Some(StatusCode::UNPROCESSABLE_ENTITY) =>
@@ -564,11 +566,22 @@ impl Device {
         }
     }
 
-    async fn flush(&self) -> Result<usize> {
+    async fn flush(&self, mut qualification: bool) -> Result<usize> {
         let mut sent = 0;
-        while let Some(item) = self.pending().await? {
+        while let Some(item) = self.pending(qualification).await? {
+            let batch = matches!(
+                &item,
+                Request::Submit {
+                    qualification: true,
+                    ..
+                }
+            );
             let Some((id, receipt)) = self.submit_pending(item).await? else {
-                self.remember_agents(&[]).await?;
+                if batch {
+                    qualification = false;
+                } else {
+                    self.remember_agents(&[]).await?;
+                }
                 continue;
             };
             self.acknowledge(&id, receipt).await?;
@@ -670,9 +683,10 @@ impl Device {
     }
 
     pub async fn sync(&self, follow: bool) -> Result<Value> {
-        let mut sent = self.flush().await?;
+        let mut sent = self.flush(false).await?;
+        let mut checked_batches = false;
         let mut after = self.cursor().await?;
-        let mut wait = follow && sent == 0;
+        let mut wait = follow && sent == 0 && self.pending(true).await?.is_none();
         let mut gap_at = None;
         loop {
             let page: Updates = self
@@ -688,8 +702,9 @@ impl Device {
             let roster_changed = self.remember_agents(&page.agents).await?;
             let gap = self.apply(page.changes).await?;
             let cursor = self.cursor().await?;
-            let resumed = if !gap && roster_changed {
-                self.flush().await?
+            let resumed = if !gap && (roster_changed || (page.qualification && !checked_batches)) {
+                checked_batches = true;
+                self.flush(page.qualification).await?
             } else {
                 0
             };
@@ -802,6 +817,58 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[tokio::test]
+    async fn a_batch_waits_for_a_compatible_server_without_delaying_chat() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        let listener = tokio::net::UnixListener::bind(home.path().join("device.sock"))?;
+        let compatible = Arc::new(AtomicBool::new(false));
+        let flag = compatible.clone();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let app = Router::new().route(
+            "/v1/request",
+            post(move |Json(value): Json<Value>| {
+                let supported = flag.load(Ordering::SeqCst);
+                let messages = log.clone();
+                async move {
+                    if value["op"] == "submit" {
+                        let mut calls = messages.lock().unwrap();
+                        calls.push(value.clone());
+                        Json(json!({"request":value["request"],"id":calls.len()}))
+                    } else {
+                        let mut page = json!({"changes":[],"more":false,"agents":["chad","sales"]});
+                        if supported {
+                            page["qualification"] = json!(true);
+                        }
+                        Json(page)
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let device = Device::open(&dir).await?;
+        let key = device.queue("/qualify demo").await?;
+        device.queue("ordinary").await?;
+        assert_eq!(device.sync(false).await?["sent"], 1);
+        assert_eq!(sent.lock().unwrap()[0]["prompt"], "ordinary");
+        assert!(device.request_logout().await.is_err());
+        drop(device);
+        compatible.store(true, Ordering::SeqCst);
+        let device = Device::open(&dir).await?;
+        assert_eq!(device.sync(false).await?["sent"], 1);
+        assert_eq!(device.sync(false).await?["sent"], 0);
+        let log = sent.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1]["request"], key["request"]);
+        assert_eq!(log[1]["qualification"], true);
+        assert!(log[0].get("qualification").is_none());
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn unsupported_sales_keeps_its_queue_without_blocking_chad() -> Result<()> {
         let home = tempfile::tempdir()?;
         let dir = home.path().join("device");
@@ -848,7 +915,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(device.pending().await?.is_none());
+        assert!(device.pending(true).await?.is_none());
         assert!(device.request_logout().await.is_err());
         upgraded.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(device.sync(false).await?["sent"], 1);
@@ -872,7 +939,7 @@ mod tests {
         let receipt = json!({"request":request,"id":8,"agent":"sales"});
         device.acknowledge(request, receipt.clone()).await?;
         device.acknowledge(request, receipt).await?;
-        assert!(device.pending().await?.is_none());
+        assert!(device.pending(true).await?.is_none());
         assert_eq!(device.agent_for_job(8).await?, Some(Agent::Sales));
         let chad = device.queue("Review").await?;
         let other = chad["request"].as_str().unwrap();
@@ -924,7 +991,7 @@ mod tests {
         device.draft_for(Agent::Sales, "Prospects").await?;
         drop(device);
         let device = Device::open(&dir).await?;
-        let pending = serde_json::to_value(device.pending().await?.unwrap())?;
+        let pending = serde_json::to_value(device.pending(true).await?.unwrap())?;
         assert_eq!(
             pending,
             json!({"op":"submit","request":request,"prompt":"Review","agent":"sales"})

@@ -90,7 +90,7 @@ async fn a_draft_write_failure_is_local_and_the_last_saved_copy_survives() -> Re
     .await;
     state.enqueue(&device, "Second".into(), None).await;
     assert!(state.view.send_failed && state.view.draft_unsaved);
-    assert!(device.pending().await?.is_none());
+    assert!(device.pending(true).await?.is_none());
     state.enqueue(&device, "Fourth".into(), None).await;
     assert!(!state.view.draft_unsaved);
     assert_eq!(device.read_draft(Agent::Chad).await?, "");
