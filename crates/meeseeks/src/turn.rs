@@ -15,6 +15,7 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 pub enum Outcome {
     Done,
     Stalled,
+    Interrupted,
 }
 
 struct Wait {
@@ -157,7 +158,7 @@ impl Reply {
             Some("interrupted") if stalled => bail!("Codex stopped after a partial reply."),
             Some("interrupted") => {
                 eprintln!("Reply interrupted.");
-                Ok(Outcome::Done)
+                Ok(Outcome::Interrupted)
             }
             Some("failed") => match turn["error"]["codexErrorInfo"].as_str() {
                 Some("unauthorized") => bail!("Sign in again with `codex login`."),

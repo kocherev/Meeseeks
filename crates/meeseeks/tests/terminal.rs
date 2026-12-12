@@ -45,3 +45,29 @@ fn a_busy_home_is_left_alone() {
     drop(lock);
     assert_eq!(std::fs::read(path).unwrap(), b"held");
 }
+
+#[cfg(unix)]
+#[test]
+fn service_refuses_a_shared_home_and_preserves_unrelated_files() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempdir().unwrap();
+    let path = home.path();
+    let check = |mode, expected: &str| {
+        fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+            .env("MEESEEKS_HOME", path)
+            .arg("serve")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(expected), "{error}");
+    };
+    let socket = path.join("core.sock");
+    fs::write(&socket, b"preserve").unwrap();
+    check(0o755, "private MEESEEKS_HOME");
+    assert!(!path.join("core.db").exists());
+    check(0o700, "non-service file");
+    assert_eq!(fs::read(socket).unwrap(), b"preserve");
+}

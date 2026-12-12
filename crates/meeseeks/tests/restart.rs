@@ -6,10 +6,16 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+#[cfg(unix)]
+#[path = "support/service.rs"]
+mod service;
+
 fn main() {
     if env::args().nth(1).as_deref() == Some("app-server") {
         return server();
     }
+    #[cfg(unix)]
+    service::check();
     let home = tempdir().unwrap();
     let home = home.path();
     let runtime = home.join(format!("codex{}", env::consts::EXE_SUFFIX));
@@ -128,7 +134,20 @@ fn server() {
     assert_eq!(params["config"]["plugins"]["test"]["enabled"], false);
     assert_eq!(params["sandbox"], "read-only");
     assert_eq!(params["approvalPolicy"], "never");
-    if matches!(case.as_str(), "start" | "unsafe") {
+    if case == "service" {
+        if env::current_dir()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("sends")
+            .exists()
+        {
+            assert_eq!(opening["method"], "thread/resume");
+            assert_eq!(params["threadId"], "thread-A");
+        } else {
+            assert_eq!(opening["method"], "thread/start");
+        }
+    } else if matches!(case.as_str(), "start" | "unsafe") {
         assert_eq!(opening["method"], "thread/start");
     } else {
         assert_eq!(opening["method"], "thread/resume");
@@ -181,6 +200,10 @@ fn server() {
         "{}",
         json!({"id":check["id"],"result":{"data":[{"runtimeStatus":"disabled"}]}})
     );
+    #[cfg(unix)]
+    if case == "service" {
+        return service::turns(input);
+    }
     let turn = next();
     assert_eq!(turn["method"], "turn/start");
     assert_eq!(turn["params"]["threadId"], id);

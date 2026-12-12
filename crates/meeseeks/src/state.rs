@@ -1,7 +1,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
@@ -9,12 +9,22 @@ pub struct State {
     pub workspace: PathBuf,
     pub instructions: String,
     pub thread_id: Option<String>,
-    db: turso::Connection,
+    pub(crate) db: turso::Connection,
     _lock: File,
 }
 
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    let mut dirs = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dirs.mode(0o700);
+    }
+    dirs.recursive(true).create(path)
+}
+
 impl State {
-    pub async fn open() -> Result<Self> {
+    pub fn home() -> Result<PathBuf> {
         let home = match env::var_os("MEESEEKS_HOME") {
             Some(path) => {
                 ensure!(!path.is_empty(), "MEESEEKS_HOME is empty.");
@@ -24,15 +34,11 @@ impl State {
                 .context("Set MEESEEKS_HOME.")?
                 .join(".meeseeks"),
         };
-        let mut dirs = fs::DirBuilder::new();
-        dirs.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            dirs.mode(0o700);
-        }
-        dirs.create(&home)?;
-        let home = home.canonicalize()?;
+        private_dir(&home)?;
+        Ok(home.canonicalize()?)
+    }
+
+    pub async fn open(home: &Path) -> Result<Self> {
         let lock = File::options()
             .create(true)
             .write(true)
@@ -41,7 +47,7 @@ impl State {
         lock.try_lock()
             .context("Could not lock this home. Close any other Meeseeks session first.")?;
         let workspace = home.join("workspace");
-        dirs.create(&workspace)?;
+        private_dir(&workspace)?;
         let file = home.join("instructions.md");
         match File::create_new(&file) {
             Ok(mut out) => out.write_all(include_bytes!("../instructions.md"))?,

@@ -16,9 +16,17 @@ Open Meeseeks in a terminal. Give the Chief of Staff a priority, discuss the nex
 
 **Acceptance.** Complete a live turn with a unique synthetic decision. Close both the terminal program and its runtime. Start fresh processes with the same local state. Ask for the decision without repeating it. Check the returned value and the thread identity. Keep a sanitized transcript. Separately test offline that a failed resume cannot silently start a replacement conversation. A missing Codex history is a recovery problem. Saving a thread ID alone is insufficient to restore a lost history.
 
-The first release covers completed turns on one computer. Background execution, remote devices and resuming interrupted work belong to the next milestone.
+The first release covers completed turns on one computer.
 
 **Connectivity comes first.** Two live turns stalled after acceptance and before the first text. Both established the model connection. The test clients ended the waits at 120 and 125 seconds. The upstream cause remains unknown. Core now measures each stage, checks for a missed completed answer and bounds the wait for reply text. An uncertain outcome must never trigger automatic resubmission. Keep the [recovery checks](README.md#when-a-reply-is-slow) in place before adding unattended work.
+
+## Core v0.0.2 · Persistent local execution
+
+**Implemented locally.** Start a Rust service for one owner and one conversation. Terminal clients can leave after a durable receipt, reconnect, replay status changes and retrieve answers. The service serializes turns and reuses Codex. After a crash it resumes queued work and marks interrupted work for review. It never silently resends an uncertain turn.
+
+**Evidence.** The [service test](crates/meeseeks/tests/support/service.rs) drops a receipt, follows events, interrupts a worker and verifies the next startup. The [ledger tests](crates/meeseeks/tests/ledger.rs) check concurrent delivery and rollback. The [live check](README.md#test-a-disconnect-and-restart) exercises saved answers and conversation recall across processes. The upstream cause of the earlier model stalls remains unknown.
+
+**Next · v0.0.3.** Prove authenticated device reconnect and revocation with two local clients before exposing a network endpoint. Keep the same request and event history. See the [next assignment](docs/NEXT.md).
 
 ## Build order
 

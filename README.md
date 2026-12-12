@@ -1,21 +1,55 @@
-# Meeseeks Core v0.0.1
+# Meeseeks Core v0.0.2
 
 Meeseeks is a read-only Chief of Staff for your terminal. Tell it what you decided, ask for the next step, then quit. Reopen it on the same computer to continue the conversation.
 
-**Development preview for one user.** Use synthetic data for testing. Live messages go through Codex using your ChatGPT account. Meeseeks can resume completed turns while the original Codex history is available. Closing the terminal can stop unfinished work.
+**Development preview for one user.** Use synthetic data for testing. Live messages go through Codex using your ChatGPT account. Start the local service to keep jobs running when you close the terminal. Continuing the conversation requires the original Codex history.
 
-## Run
+## Run on macOS or Linux
 
 Install stable Rust with Cargo and the [Codex CLI](https://developers.openai.com/codex/cli/). The live check used Codex 0.177.3 on macOS. Run these commands from the repository root.
 
 ```sh
 codex login status
-cargo run --locked
+cargo build --locked --workspace
+target/debug/meeseeks start
+target/debug/meeseeks
 ```
 
-If the status check does not show a ChatGPT session, run `codex login` and choose ChatGPT before starting Meeseeks. Codex handles credentials. After the first build, run `target/debug/meeseeks` directly.
+If the status check does not show a ChatGPT session, run `codex login` and choose ChatGPT before starting Meeseeks. Codex handles credentials. Run `target/debug/meeseeks --help` for all commands.
 
-Send one message per line. Replies stream to the terminal. After a reply, the token counts show the last model call when Codex reports usage. Cached tokens are part of the input count.
+The attached terminal shows the last job. Send one message per line. It prints a request ID before sending, a job number after acceptance and the answer when complete. Use `/jobs` for recent receipts, `/show N` to wait for job N and `/status` for the worker status. Closing the terminal or pressing Ctrl+C leaves accepted jobs with the service.
+
+## Test a disconnect and restart
+
+For an isolated test, run the following from the repository root. Use synthetic messages. Command arguments can appear in shell history and process listings.
+
+```sh
+export MEESEEKS_HOME="$(mktemp -d)"
+core=target/debug/meeseeks
+"$core" start
+"$core" submit --id pilot-1 "Dana owns the Thursday pilot. Code Juniper-8407. Confirm briefly."
+"$core" jobs
+"$core" wait 1
+"$core" stop
+"$core" start
+"$core" submit --id pilot-1 "Dana owns the Thursday pilot. Code Juniper-8407. Confirm briefly."
+"$core" submit --id pilot-2 "Who owns it, on which day, and what was the code?"
+"$core" wait 2
+"$core" events 3
+"$core" stop
+unset MEESEEKS_HOME
+```
+
+Each `submit` client exits after the receipt. The repeated submission should return job 1. The second answer should include Dana, Thursday and Juniper-8407. The final command to read events should show job 2 progress through queued, running and complete. The test directory and Codex history remain on disk.
+
+- **Lost receipt.** Repeat the original request with the same `--id` and exact message, including any trailing newline from stdin. A changed message under the same ID is rejected. A new ID creates new work. Without `--id`, the client generates an ID and prints it to standard error.
+- **Disconnected client.** Use `jobs` to list the last 20 receipts, `job N` to inspect the prompt, result and status, or `wait N` to wait for the answer. Use `events 0 --follow` to stream job status changes. After disconnecting, replace zero with the last sequence number you saved.
+- **Service restart.** Run `start` again after a crash or reboot. The worker processes queued jobs in order. A job left running becomes `attention`. Check the conversation before deciding whether to submit a new request. A `failed` job also requires an explicit decision. No interrupted job is automatically resent.
+- **Clean shutdown.** Use `stop` while idle. The service closes Codex and releases the profile before confirming. Run `serve` in the foreground for diagnostics.
+
+## Direct terminal mode
+
+If the service is stopped and there is no socket, running `target/debug/meeseeks` alone opens a direct session. It streams reply text and reports token usage when available. These turns bypass the job ledger and closing the terminal can interrupt them. The following controls apply in direct mode.
 
 | Control | Effect |
 | --- | --- |
@@ -26,30 +60,19 @@ Send one message per line. Replies stream to the terminal. After a reply, the to
 
 ## When a reply is slow
 
-After 8 seconds without new text, Meeseeks shows a waiting notice. Before the first text, it asks Codex for the latest turn while continuing to read live events. It can recover a completed answer only when the turn ID matches. It checks again every 20 seconds while waiting. These checks never submit your message.
+After 8 seconds without new text, the runtime logs a waiting notice. Before the first text, it asks Codex for the latest turn while continuing to read live events. It can recover a completed answer only when the turn ID matches. It checks again every 20 seconds while waiting. These checks never submit your message. Notices are visible in direct mode and foreground `serve`.
 
-After 45 seconds without new reply text, Meeseeks asks Codex to stop. This can interrupt a legitimate long pause. A Codex retry notice allows up to 90 seconds from the first such notice per pause. Token counts and repeated notices cannot extend the deadline. If Codex fails to confirm the stop within 10 seconds, the program exits with an unknown outcome. Check the original conversation before resending. Piped input fails on a stall instead of advancing to the next command.
+After 45 seconds without new reply text, Meeseeks asks Codex to stop. This can interrupt a legitimate long pause. A Codex retry notice allows up to 90 seconds from the first such notice per pause. Token counts and repeated notices cannot extend the deadline. If Codex fails to confirm the stop within 10 seconds, the service records `attention` or the direct session exits with an unknown outcome. Check the original conversation before resending.
 
 Use `MEESEEKS_TIMING=1 target/debug/meeseeks` to print local startup and request durations and elapsed times from turn acceptance to first text and completion. The timing lines omit prompts, responses and identifiers. Keep the rest of your terminal output private.
 
-## Try a restart
-
-For a separate test, set `export MEESEEKS_HOME="$(mktemp -d)"` once. Keep the same shell for both runs. The two messages use your ChatGPT account.
-
-1. Run `cargo run --locked`. Say “We chose Thursday for the pilot. Our reference is Cedar-241. Confirm in one sentence.” Use your own made-up reference.
-2. Wait for the reply. Enter `/status`, note the thread ID, then enter `/exit`.
-3. Run `target/debug/meeseeks`. Ask “What did we decide about the pilot, and what was the reference?”
-4. Check that the reply gives the day and the exact reference. Enter `/status` and compare the full thread ID. It should match.
-
-When done with this test, enter `/exit` and run `unset MEESEEKS_HOME` to use the default home again. The temporary directory separates the test profile. Codex still stores the conversation in its own history.
-
 ## Local state and recovery
 
-By default, Meeseeks creates `~/.meeseeks`. Set `MEESEEKS_HOME` to a private directory outside the checkout to use another location. Only one process can hold a home open at a time.
+By default, Meeseeks creates `~/.meeseeks`. Set `MEESEEKS_HOME` to a private directory outside the checkout to use another location. One service or direct session owns the profile at a time. Multiple clients can attach over `core.sock`. The service requires an owner-only directory (mode 700). Both ends check the local account. Any process running as that account can access the service.
 
 - `instructions.md` starts with the [default voice and working style](crates/meeseeks/instructions.md). Edit your local copy and reopen Meeseeks. The Chief of Staff keeps its identity and thread.
 - `workspace/` is the working directory for Codex. [Codex App Server](https://learn.chatgpt.com/docs/app-server) starts on the first message and communicates over private standard input and output.
-- `core.db` is a local [Turso](https://docs.turso.tech/sdk/rust/reference) database. It stores the Chief of Staff's thread ID. Codex keeps the conversation history separately.
+- `core.db` is a local [Turso](https://docs.turso.tech/sdk/rust/reference) database. It stores the thread ID and service requests, prompts, results and ordered status events in plaintext. Codex keeps the conversation history separately.
 
 Use the same Meeseeks home, Codex home and ChatGPT account each time. A failed resume leaves the saved ID intact and stops before sending the message. Check those settings and restore missing Codex history before trying again. The ID alone cannot recover lost history. After a disconnect, check what Codex received before resending. Meeseeks never retries a message on its own.
 
@@ -61,7 +84,7 @@ With rustfmt, Clippy and Make installed, run `make check` for formatting, lintin
 
 ## Before production use
 
-This version has no background worker or durable job receipts. If a connection drops after a message is sent, you may need to check the conversation to find out whether Codex accepted it. Recovery on a replacement computer, access revocation and rollback still need verification. See the [release conditions](PLAN.md#release-conditions).
+This preview runs on one computer. It has no automatic startup, remote access, device revocation or offline client queue. The [ledger tests](crates/meeseeks/tests/ledger.rs) and [service checks](crates/meeseeks/tests/support/service.rs) cover same-profile recovery. Backup restoration on a replacement computer and rollback still need verification. See the [release conditions](PLAN.md#release-conditions).
 
 ## Project
 

@@ -1,19 +1,13 @@
-# Next assignment · Recover a lost receipt
+# Next assignment · Reconnect two devices locally
 
-**Baseline** · Core v0.0.1 runs one Chief of Staff in a local terminal. After both Meeseeks and Codex exited, new processes recovered a synthetic pilot code, a name and a deadline from the same conversation. A separate forced close after a completed reply preserved a correction to the assignment. The local Turso row identifies the thread. Recovery also requires the original Codex history.
+**Baseline** · Core v0.0.2 runs the Chief of Staff independently of terminal clients. On macOS, a real prompt completed after the submitting client exited. A fresh service retrieved the saved result and resumed the conversation. Repeating the same ID and prompt returned the original job. The original Codex history is still required to continue that conversation.
 
-Run `cargo test --locked -p meeseeks --test restart` for offline recovery checks. Follow the [README](../README.md) to repeat the live check. Keep credentials, personal instructions and transcripts outside Git.
+**Run offline** · Use `cargo test --locked -p meeseeks --test ledger` for atomic receipts and `cargo test --locked -p meeseeks --test restart` for the CLI, local socket, event feed and interrupted worker. The latter needs local Unix sockets. Run `make check` for the full suite. See the [README](../README.md) for the optional live test.
 
-**Connectivity baseline** · Two live turns stopped before any reply text after successful resume and connection. The upstream cause is unknown. In a separate check, suppressing all answer and completion events on two real turns proved that Core can read back the saved answers without resubmitting. The offline restart test covers this path. Use `MEESEEKS_TIMING=1` to separate startup, acceptance and output delays. A long silent turn can still require an explicit retry.
+**Goal** · Prove the [delivery rules](connectivity.md) with two synthetic devices for the same owner. Local account checks alone cannot distinguish or revoke individual devices.
 
-**Remaining risk** · Work in progress can stop when the terminal closes. If a receipt is lost, the client cannot yet tell whether a job was accepted. The [project plan](../PLAN.md) separates these guarantees.
+1. Start with a failing local test. Submit from device A, drop the receipt, reconnect from both devices and recover one job. Exercise independent, durable cursors and duplicate or missing events with the [replay library](../crates/replay/src/lib.rs).
+2. Authenticate each device and authorize its conversation on each request. Revoke A during a pending read. It must receive no new content or receipts. B must still receive the result.
+3. Reopen both clients. Check that a revoked device cannot resume or submit. Confirm that the allowed client recovers the exact result and cursor without a model call.
 
-**Goal** · The server accepts a message, the receipt disappears and the client retries after a restart. The client must receive the same job ID. Read [delivery rules 1–3](connectivity.md) and run `make check`.
-
-## Work
-
-1. Add a focused Rust integration test using an isolated temporary Turso database. Start with an authenticated synthetic owner and a fixed request ID. Keep the test local and independent of a real client or model.
-2. Implement the smallest storage operation that commits the request, job and ordered acceptance event together. Simulate a lost response by discarding the receipt. Close the database, reopen it and retry.
-3. Prove the retry returns the original job ID with one job and one acceptance event. Cover concurrent duplicates, conflicting payloads, a fresh ID for the same text and a failure before commit. Inspect persisted records as well as the returned value.
-
-**Finish** · Run `make check`. Record the focused test command and any storage limitations here, then set the next assignment to running jobs independently of the client. Stop before UI, model calls, deployment or outreach.
+Keep the test local and deterministic. Reuse the existing job ledger. Defer deployment, external DNS, mobile UI and business data until the local contract passes. Measure network reconnection separately from model latency when testing on actual devices.

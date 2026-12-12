@@ -1,4 +1,6 @@
 mod codex;
+#[cfg(unix)]
+mod local;
 mod state;
 mod turn;
 
@@ -12,7 +14,19 @@ use state::State;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut state = State::open().await?;
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    if !args.is_empty() {
+        return local::run(&args).await;
+    }
+    #[cfg(not(unix))]
+    anyhow::ensure!(args.is_empty(), "Service commands require macOS or Linux.");
+    let home = State::home()?;
+    #[cfg(unix)]
+    if home.join("core.sock").try_exists()? {
+        return local::chat(&home).await;
+    }
+    let mut state = State::open(&home).await?;
     let mut runtime = None;
     let result = chat(&mut state, &mut runtime).await;
     if let Some(codex) = runtime {
@@ -101,7 +115,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             .await
             .context("Reply incomplete. Check the conversation before retrying. Meeseeks did not resend your message.")?;
         retry = match outcome {
-            turn::Outcome::Done => None,
+            turn::Outcome::Done | turn::Outcome::Interrupted => None,
             turn::Outcome::Stalled if interactive => {
                 eprintln!(
                     "Codex confirmed the stop. Use /retry to send it again or type a new message."

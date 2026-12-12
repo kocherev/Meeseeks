@@ -1,6 +1,8 @@
 # Connectivity contract
 
-**After Core v0.0.1** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
+**Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
+
+**Core v0.0.2 today** · One local account owns one private profile. Both ends of the Unix socket check the peer account. The service commits the job and event together. It accepts a caller-supplied request ID and replays status events after a supplied sequence. The terminal prints the cursor. It does not persist a device outbox or cursor. Device authentication, revocation and remote access remain future work.
 
 ## What a user can trust
 
