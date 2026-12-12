@@ -71,3 +71,42 @@ fn service_refuses_a_shared_home_and_preserves_unrelated_files() {
     check(0o700, "non-service file");
     assert_eq!(fs::read(socket).unwrap(), b"preserve");
 }
+
+#[tokio::test]
+async fn existing_conversation_keeps_original_runtime_on_upgrade() {
+    let home = tempdir().unwrap();
+    let path = home.path();
+    {
+        let db = turso::Builder::new_local(path.join("core.db").to_str().unwrap())
+            .build()
+            .await
+            .unwrap()
+            .connect()
+            .unwrap();
+        db.execute_batch(
+            "CREATE TABLE bot(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL);
+            INSERT INTO bot VALUES('chief-of-staff','legacy-thread');",
+        )
+        .await
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+            .env("MEESEEKS_HOME", path)
+            .env("PATH", path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"/status\n/exit\n")
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("legacy-thread"));
+        assert!(!path.join("runtime").exists());
+    }
+}

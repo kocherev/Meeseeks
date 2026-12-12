@@ -2,7 +2,15 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.2 today** · One local account owns one private profile. Both ends of the Unix socket check the peer account. The service commits the job and event together. It accepts a caller-supplied request ID and replays status events after a supplied sequence. The terminal prints the cursor. It does not persist a device outbox or cursor. Device authentication, revocation and remote access remain future work.
+**Core v0.0.3 today** · One local account owns one private profile and one conversation. The [local test](local.md#try-two-local-clients) uses different credentials and local databases on the same computer. No TCP port is open. These tests do not establish physical device isolation or network latency.
+
+| Path | Authority |
+| --- | --- |
+| `core.sock` | The owner controls the service, pairs clients and revokes access. Both ends check the local account. |
+| `device.sock` | Axum serves HTTP requests on a private Unix socket. A paired client can submit, list or read jobs and replay events. |
+| Device directory | The client stores its own secret, queued requests, event history and results. It uses the last saved sequence as its cursor. |
+
+The service stores a SHA-256 fingerprint per credential. It checks access while holding the same lock used for revocation and job acceptance. Revocation wakes pending reads so they check again before fetching new data. The local user can still access the owner socket. Remote deployments require a separate trust boundary, encrypted transport, secure pairing and sign-out.
 
 ## What a user can trust
 

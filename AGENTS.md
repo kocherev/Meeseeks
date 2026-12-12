@@ -25,6 +25,7 @@ Use stable Rust with Cargo, rustfmt, Clippy and Make. Run commands from the work
 - Consider boundary values, invalid input, concurrency, retries, interruption and recovery. Test each distinct failure mode that applies.
 - Keep tests that catch meaningful regressions. Consolidate redundant cases only when the same risks remain covered. Never weaken a check to make it pass.
 - Keep routine tests offline. Use synthetic fixtures and keep credentials, private prompts and company data outside the checkout.
+- After live tests, archive only the new Codex threads created by that run. Match their IDs to the test profiles and verify they are gone from Recents.
 
 ## Proof of work
 

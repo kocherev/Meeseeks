@@ -11,19 +11,39 @@ use tempfile::tempdir;
 mod service;
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("login") {
+        check_home();
+        return;
+    }
     if env::args().nth(1).as_deref() == Some("app-server") {
         return server();
     }
-    #[cfg(unix)]
-    service::check();
     let home = tempdir().unwrap();
     let home = home.path();
     let runtime = home.join(format!("codex{}", env::consts::EXE_SUFFIX));
     #[cfg(unix)]
-    std::os::unix::fs::symlink(env::current_exe().unwrap(), runtime).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(env::current_exe().unwrap(), &runtime).unwrap();
+        assert!(
+            Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+                .env("MEESEEKS_HOME", home)
+                .env("PATH", home)
+                .env("CODEX_HOME", home.join("personal"))
+                .env("CODEX_SQLITE_HOME", home.join("desktop"))
+                .arg("login")
+                .status()
+                .unwrap()
+                .success(),
+            "Isolated login failed"
+        );
+    }
     #[cfg(not(unix))]
     std::fs::copy(env::current_exe().unwrap(), runtime).unwrap();
 
+    #[cfg(unix)]
+    service::check();
     let run = |case: &str, message: &str, success: bool| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_meeseeks"))
             .env("MEESEEKS_HOME", home)
@@ -66,7 +86,7 @@ fn main() {
         text
     };
 
-    assert!(run("signed-out", "Hello", false).contains("codex login"));
+    assert!(run("signed-out", "Hello", false).contains("meeseeks login"));
     assert!(run("unsafe", "Hello", false).contains("read-only"));
     let first = run("start", "Remember plum", true);
     assert_eq!(first.matches("Got it.").count(), 1, "{first}");
@@ -94,7 +114,19 @@ fn main() {
     println!("Restart, failed recovery, account and policy checks passed.");
 }
 
+fn check_home() {
+    let home = std::path::PathBuf::from(env::var_os("MEESEEKS_HOME").unwrap())
+        .canonicalize()
+        .unwrap()
+        .join("runtime");
+    assert!(home.is_dir());
+    for key in ["CODEX_HOME", "CODEX_SQLITE_HOME"] {
+        assert_eq!(env::var_os(key).unwrap(), home.as_os_str());
+    }
+}
+
 fn server() {
+    check_home();
     let case = env::var("SCENARIO").unwrap();
     let mut input = io::stdin().lock().lines();
     let mut next = || serde_json::from_str::<Value>(&input.next().unwrap().unwrap()).unwrap();

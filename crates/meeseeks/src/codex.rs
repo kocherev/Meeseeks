@@ -11,7 +11,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::{Instant, timeout};
 
-const LOGIN: &str = "Run `codex login` and sign in with ChatGPT, then reopen Meeseeks.";
+const LOGIN: &str =
+    "Run `meeseeks login` to sign in with ChatGPT. Legacy profiles use `codex login`.";
 
 pub fn timing(phase: &str, start: Instant) {
     if std::env::var_os("MEESEEKS_TIMING").is_some_and(|v| v == "1") {
@@ -28,9 +29,18 @@ pub struct Codex {
 }
 
 impl Codex {
-    pub fn launch(workspace: &Path) -> Result<Self> {
-        let start = Instant::now();
+    pub fn command(state: &crate::state::State) -> Command {
         let mut cmd = Command::new("codex");
+        cmd.current_dir(&state.workspace);
+        if let Some(home) = &state.runtime_home {
+            cmd.env("CODEX_HOME", home).env("CODEX_SQLITE_HOME", home);
+        }
+        cmd
+    }
+
+    pub fn launch(state: &crate::state::State) -> Result<Self> {
+        let start = Instant::now();
+        let mut cmd = Self::command(state);
         cmd.args(["app-server", "--stdio"]);
         for setting in [
             "features.apps=false",
@@ -54,7 +64,6 @@ impl Codex {
         #[cfg(unix)]
         cmd.process_group(0);
         let mut child = cmd
-            .current_dir(workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

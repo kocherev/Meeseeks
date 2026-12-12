@@ -10,6 +10,8 @@
 *.db-*
 *.log
 /.codex/auth.json
+pairing.json
+**/runtime/auth.json
 /private/
 /data/
 /runs/

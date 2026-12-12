@@ -1,5 +1,6 @@
-//! One private Unix socket per profile. Each connection carries one bounded JSON exchange.
+//! The local owner and paired HTTP clients use separate private sockets.
 mod client;
+mod device;
 mod service;
 
 pub use client::{chat, run};
@@ -23,6 +24,13 @@ const PAGE: i64 = 128;
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Pair {
+        id: String,
+    },
+    Devices,
+    Revoke {
+        id: String,
+    },
     Status,
     Submit {
         request: String,
@@ -42,9 +50,14 @@ enum Request {
     Stop,
 }
 
+fn fingerprint(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
 type Response = Result<Value, String>;
 
-fn private_home(home: &Path) -> Result<()> {
+pub(crate) fn private_home(home: &Path) -> Result<()> {
     let meta = home.metadata()?;
     ensure!(
         meta.uid() == geteuid().as_raw() && meta.mode() & 0o077 == 0,
