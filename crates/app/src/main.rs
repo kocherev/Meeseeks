@@ -1,0 +1,193 @@
+mod character;
+mod chat;
+#[cfg(any(target_os = "ios", test))]
+mod ios;
+mod notifications;
+#[cfg(feature = "preview")]
+mod preview;
+mod reactions;
+mod roster;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod thread;
+mod view;
+
+use chat::{Chat, Page};
+use meeseeks_device::session;
+use notifications::Event;
+use rune::{App, AppHandle, AppSpec, ImageCache, Key, KeyEvent, TextEdit, Tx};
+use session::{Command, Session};
+use std::path::PathBuf;
+use view::view;
+
+fn home() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = std::env::var_os("MEESEEKS_APP_HOME") {
+        let dir = PathBuf::from(dir);
+        return dir.is_absolute().then_some(dir);
+    }
+    std::env::var_os("HOME")
+        .map(|path| PathBuf::from(path).join("Library/Application Support/Meeseeks"))
+}
+
+impl Chat {
+    fn start(handle: AppHandle<Self>) -> Self {
+        let Some(home) = home() else {
+            return Self {
+                loaded: true,
+                error: Some("A private application folder is required.".into()),
+                ..Self::default()
+            };
+        };
+        let preferences = home.join("character");
+        #[cfg(target_os = "ios")]
+        let staged = std::env::var_os("HOME").and_then(|container| {
+            chat::StagedInvitation::find(&PathBuf::from(container).join("tmp"))
+        });
+        #[cfg(target_os = "macos")]
+        let staged = chat::StagedInvitation::find(&home);
+        let appearance = std::fs::read_to_string(&preferences)
+            .map(|v| settings::Appearance::load(&v))
+            .unwrap_or_default();
+        let session = Session::start(home, move |snapshot| {
+            handle.update(move |s, tx| {
+                let push = snapshot.paired && snapshot.notifications;
+                if (s.latest.paired && s.latest.notifications) != push {
+                    notifications::set_enabled(push);
+                }
+                s.update(snapshot, tx);
+            })
+        });
+        Self {
+            session: Some(session),
+            #[cfg(target_os = "ios")]
+            page: Page::Roster,
+            invite: TextEdit::default().secure(),
+            staged,
+            preferences: Some(preferences),
+            appearance,
+            ..Self::default()
+        }
+    }
+
+    fn set_notifications(&mut self, enabled: bool) {
+        if self.dispatch(Command::Notifications(enabled)) && !enabled {
+            notifications::set_enabled(false);
+        }
+    }
+
+    fn notification(&mut self, event: Event, tx: &mut Tx) {
+        match event {
+            Event::Registered(token) if self.latest.paired && self.latest.notifications => {
+                self.dispatch(Command::PushToken(token));
+            }
+            Event::Registered(_) => (),
+            Event::Denied => {
+                self.set_notifications(false);
+                self.error = Some("Allow notifications for Meeseeks in system settings.".into());
+            }
+            Event::Unavailable => {
+                self.error = Some("Notifications are unavailable. Try again later.".into());
+            }
+            Event::OpenJob(link) => {
+                if self.signing_out
+                    || (self.loaded && !self.latest.accepts_alert(link.job, &link.route))
+                {
+                    return;
+                }
+                self.reveal = Some(link);
+                self.reveal_message(tx);
+                if self.latest.paired && self.session.is_some() {
+                    self.dispatch(Command::Retry);
+                }
+            }
+        }
+    }
+
+    fn resume(&mut self, visible: bool, _: &mut Tx) {
+        if visible != self.offscreen {
+            return;
+        }
+        self.offscreen = !visible;
+        if !visible {
+            self.picker = None;
+        }
+        if visible && self.latest.paired && self.session.is_some() {
+            self.dispatch(Command::Retry);
+            if self.latest.notifications {
+                notifications::resume(self.latest.push_ready);
+            }
+        }
+    }
+
+    fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.signing_out {
+            return true;
+        }
+        match ev.key {
+            Key::Escape if self.picker.is_some() => self.picker = None,
+            Key::Command('f') if self.latest.paired => self.show_search(tx),
+            Key::Command(',') if self.latest.paired => self.show_settings(tx),
+            Key::Escape if self.page != Page::Chat => self.dismiss(tx),
+            Key::Escape => tx.blur(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn main() {
+    soft_glass::wrap_paragraphs();
+    let app = App::new(AppSpec {
+        fonts: soft_glass::FONTS,
+        families: soft_glass::FAMILIES,
+        min_size: Some((370., 360.)),
+        setup: Some(|s: &mut Chat, waker| s.images = Some(ImageCache::new(waker))),
+        #[cfg(feature = "preview")]
+        scenes: preview::SCENES,
+        #[cfg(feature = "preview")]
+        poll: Some(preview::poll),
+        ..AppSpec::new("Meeseeks", (920., 750.), Chat::default, view)
+    })
+    .app_id(if cfg!(feature = "preview") {
+        "com.kocherev.meeseeks.preview"
+    } else {
+        "com.kocherev.meeseeks"
+    })
+    .window_options(rune::WindowOptions {
+        transparent: cfg!(target_os = "macos"),
+        ..Default::default()
+    })
+    .font_smoothing(soft_glass::FONT_SMOOTHING)
+    .titlebar(rune::Titlebar::new(50.))
+    .on_key_capture(Chat::key)
+    .on_visibility(Chat::resume)
+    .on_focus(Chat::resume)
+    .on_remote_notification_token(|_, token, _| notifications::token(token));
+
+    #[cfg(target_os = "ios")]
+    ios::install(app.handle());
+
+    if !cfg!(feature = "preview") {
+        let handle = app.handle();
+        let clicks = handle.clone();
+        let installed = notifications::install(move |event| {
+            clicks.update(move |s, tx| s.notification(event, tx));
+        });
+        // Disable Rune's command-line recording and replay in the private client.
+        return app
+            .args([])
+            .init(move || {
+                let mut state = Chat::start(handle);
+                if let Err(error) = installed {
+                    state.error = Some(error.into());
+                }
+                state
+            })
+            .run();
+    }
+
+    #[cfg(feature = "preview")]
+    app.init(preview::init).run();
+}

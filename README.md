@@ -1,17 +1,17 @@
 # Meeseeks
 
-A read-only Chief of Staff for your terminal. Send a message, close the terminal and come back for the answer.
+Meet Chad, your Chief of Staff. Ask once. Close the app. Pick up the same conversation on another device.
 
 ```text
-   Terminal ────────────┐
-                        ├── Meeseeks Core ── Codex App Server
-   Local clients ── Axum┘         │
-                           Jobs & history
+Mac · iPhone ── TLS ─┐
+                     ├── Meeseeks Core ── Codex App Server
+Terminal ────────────┘         │
+                        Jobs & history
 ```
 
-**v0.0.3 preview** · One owner · One conversation · Local only
+**v0.0.4 private pilot** · One owner · One conversation · Read-only tools
 
-## Run
+## Try the terminal
 
 Install stable Rust and the [Codex CLI](https://developers.openai.com/codex/cli/). On macOS or Linux, choose ChatGPT when prompted.
 
@@ -22,6 +22,8 @@ target/debug/meeseeks start
 target/debug/meeseeks
 ```
 
-Use `/jobs` to see recent work, `/show N` to retrieve a result and `/exit` to disconnect. Use synthetic data while testing.
+Use `/jobs` for recent work, `/show N` for a result and `/exit` to disconnect.
 
-[Local guide](docs/local.md) · [Connectivity](docs/connectivity.md) · [Roadmap](PLAN.md) · [Contributing](AGENTS.md)
+The [Apple app](docs/app.md) requires access to a private UI dependency. The terminal and server build independently.
+
+[Local guide](docs/local.md) · [Server](docs/operations.md) · [Connectivity](docs/connectivity.md) · [Roadmap](PLAN.md) · [Contributing](AGENTS.md)

@@ -18,6 +18,7 @@ pub struct Snapshot {
     pub paired: bool,
     pub sent: Option<String>,
     pub send_failed: bool,
+    pub logout_failed: bool,
     pub connected: bool,
     pub draft: String,
     pub notice: Option<String>,
@@ -171,9 +172,12 @@ async fn run(
                 device.clear()?;
                 break;
             }
-            state.view.notice =
-                Some("Couldn’t sign out. Reconnect and sync unsent messages first.".into());
-            publish(state.view.clone());
+            // Only this response may release a pending sign-out on a paired client.
+            publish(Snapshot {
+                logout_failed: true,
+                notice: Some("Couldn’t sign out. Reconnect and sync unsent messages first.".into()),
+                ..state.view.clone()
+            });
         }
     }
 }
