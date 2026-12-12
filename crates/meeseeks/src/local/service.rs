@@ -1,7 +1,11 @@
 use super::*;
-use crate::{codex::Codex, state::State, turn};
-use meeseeks::ledger::{Job, Ledger};
-use meeseeks_device::Agent;
+use crate::{
+    codex::{Codex, Input},
+    state::State,
+    turn,
+};
+use meeseeks::ledger::{Assignment, Job, Ledger};
+use meeseeks_device::{Agent, batch};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -267,7 +271,12 @@ impl Service {
                         .await;
                 }
                 Request::Cancel { id } => {
-                    if let Some(active) = store.active.values().find(|a| a.id == *id) {
+                    if let Some(pair) = store.ledger.stop_run(*id).await? {
+                        for active in store.active.values().filter(|a| pair.contains(&a.id)) {
+                            active.cancel.send_replace(true);
+                        }
+                        self.changed.send_replace(());
+                    } else if let Some(active) = store.active.values().find(|a| a.id == *id) {
                         active.cancel.send_replace(true);
                     } else if store.ledger.cancel_queued(*id).await? {
                         self.changed.send_replace(());
@@ -292,6 +301,7 @@ impl Service {
                 } => {
                     let mut page = store.ledger.changes(*after).await?;
                     page.agents = Agent::ALL.to_vec();
+                    page.qualification = true;
                     // Leave the full reply budget available to existing timelines.
                     let reactions = match reactions_after {
                         Some(cursor) if page.changes.is_empty() => {
@@ -325,7 +335,12 @@ impl Service {
                     request,
                     prompt,
                     image,
+                    qualification,
                 } => {
+                    ensure!(
+                        !*qualification || batch::body(prompt).is_some(),
+                        "Expected a lead batch."
+                    );
                     ensure!(
                         request.len() <= 128
                             && request
@@ -339,11 +354,17 @@ impl Service {
                         .accept_for(*agent, request, prompt, image.as_deref())
                         .await?;
                     if job.status == "queued" {
+                        if batch::body(prompt).is_some() {
+                            self.work[&Agent::Sales].notify_one();
+                        }
                         self.work[agent].notify_one();
+                    }
+                    if matches!(job.status.as_str(), "queued" | "failed") {
                         self.changed.send_replace(());
                     }
                     return Ok(summary(job));
                 }
+                Request::Report { id } => return store.ledger.report(*id).await,
                 Request::Job { id, wait, agent } => {
                     let job = store.ledger.get(*id).await?.context("No such job.")?;
                     ensure!(
@@ -394,7 +415,11 @@ impl Service {
                 self.work[&agent].notified().await;
                 continue;
             };
-            let (active, cancel) = Active::start(job.id);
+            let assignment = store.ledger.assignment(&job).await?;
+            let (mut active, cancel) = Active::start(job.id);
+            if !matches!(assignment, Assignment::Chat) {
+                active.withhold();
+            }
             let image = if job.has_image {
                 store.ledger.image(job.id).await?
             } else {
@@ -404,23 +429,31 @@ impl Service {
             drop(store);
             self.changed.send_replace(());
 
-            let (status, output) = self
-                .execute(
-                    &mut state,
-                    runtime,
-                    &job.prompt,
-                    active,
-                    cancel,
-                    image.as_deref(),
-                )
-                .await;
-            if status != "complete"
-                && let Some(codex) = runtime.take()
-            {
-                let _ = codex.shutdown().await;
-            }
+            let input = match &assignment {
+                Assignment::Chat => Some(Input {
+                    text: &job.prompt,
+                    image: image.as_deref(),
+                    schema: None,
+                }),
+                Assignment::Structured(work) => Some(Input {
+                    text: &work.prompt,
+                    image: None,
+                    schema: Some(&work.schema),
+                }),
+                Assignment::NeedsReview => None,
+            };
+            let (status, output) = match input {
+                Some(turn) => {
+                    self.execute(&mut state, runtime, turn, active, cancel)
+                        .await
+                }
+                None => ("attention", batch::UNCERTAIN.to_owned()),
+            };
             let mut store = self.store.lock().await;
             store.ledger.finish(job.id, status, &output).await?;
+            if agent == Agent::Sales && !matches!(assignment, Assignment::Chat) {
+                self.work[&Agent::Chad].notify_one();
+            }
             if status == "failed" && store.active.get(&agent).is_some_and(|a| *a.cancel.borrow()) {
                 store.push.suppress(job.id).await?;
             } else {
@@ -435,31 +468,48 @@ impl Service {
         &self,
         state: &mut State,
         runtime: &mut Option<Codex>,
-        prompt: &str,
+        input: Input<'_>,
         output: Active,
         cancel: watch::Receiver<bool>,
-        image: Option<&str>,
     ) -> (&'static str, String) {
-        if runtime.is_none() {
-            let opened = async {
-                let codex = runtime.insert(Codex::launch(state)?);
-                let id = codex.open(state).await?;
-                if state.thread_id.is_none() {
-                    // State and Ledger share the same Turso connection.
-                    let _guard = self.store.lock().await;
-                    state.remember(&id).await?;
-                }
-                Ok::<_, anyhow::Error>(())
+        // A batch must neither use nor update the agent’s ongoing conversation.
+        let ephemeral = input.schema.is_some();
+        let mut temporary = None;
+        let runtime = if ephemeral { &mut temporary } else { runtime };
+        let opened = async {
+            if runtime.is_some() {
+                return state
+                    .thread_id
+                    .clone()
+                    .context("Missing Codex conversation.");
             }
-            .await;
-            if let Err(err) = opened {
+            let codex = runtime.insert(Codex::launch(state)?);
+            let id = codex.open(state, ephemeral).await?;
+            if !ephemeral && state.thread_id.is_none() {
+                // State and Ledger share the same Turso connection.
+                let _guard = self.store.lock().await;
+                state.remember(&id).await?;
+            }
+            Ok(id)
+        }
+        .await;
+        let result = match opened {
+            Ok(thread) => {
+                let codex = runtime.as_mut().expect("opened a Codex process");
+                turn::reply(codex, &thread, input, output, Some(cancel)).await
+            }
+            Err(err) => {
+                if let Some(codex) = runtime.take() {
+                    let _ = codex.shutdown().await;
+                }
                 return ("failed", format!("Could not open Codex. {err}"));
             }
-        }
-        let (Some(codex), Some(thread)) = (runtime.as_mut(), state.thread_id.as_deref()) else {
-            return ("failed", "Missing Codex conversation.".into());
         };
-        let result = turn::reply(codex, thread, prompt, output, image, Some(cancel)).await;
+        if (ephemeral || !matches!(result, Ok(turn::Outcome::Done(_))))
+            && let Some(codex) = runtime.take()
+        {
+            let _ = codex.shutdown().await;
+        }
         match result {
             Ok(turn::Outcome::Done(mut answer)) => {
                 // Keep the line ending expected by the terminal and exported history.

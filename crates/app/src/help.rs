@@ -7,6 +7,7 @@ use crate::{
     session::{Command, Message, Notice},
     view::Layout,
 };
+use meeseeks_device::batch;
 use rune::{El, Icon, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use soft_glass::MascotState;
 #[cfg(not(target_os = "ios"))]
@@ -277,57 +278,83 @@ pub fn stopped(job: &Message) -> bool {
         )
 }
 
+fn editable(job: &Message) -> bool {
+    job.status == "failed"
+        && !job.request.starts_with(batch::SALES_REQUEST)
+        && job.output != batch::WRONG_AGENT
+        && !job.has_image
+        && !job.prompt.is_empty()
+        && !stopped(job)
+}
+
 pub fn recovery(s: &Chat, l: Layout, job: &Message) -> El {
-    let help = match (job.status.as_str(), job.output.as_str()) {
-        ("attention", _) => Help::new(
-            "The reply was interrupted",
-            "Check the result before sending again. The work may have finished.",
-        ),
-        (_, reason)
-            if reason.starts_with("Could not open Codex.") && reason.contains("meeseeks login") =>
-        {
-            Help::new(
-                "Sign-in needed",
-                "Sign in to Codex on the server, then try again.",
-            )
+    let help = if job.status == "failed"
+        && let Some(detail) = batch::correction(&job.output)
+    {
+        Help::new("Check the lead list", detail)
+    } else {
+        match (job.status.as_str(), job.output.as_str()) {
+            ("local", _) => Help::new(
+                "Lead list saved here",
+                "Update the server. We’ll start the review when it reconnects.",
+            ),
+            ("attention", _)
+                if batch::body(&job.prompt).is_some()
+                    || job.request.starts_with(batch::SALES_REQUEST) =>
+            {
+                Help::new(
+                    "Review incomplete",
+                    "Check the saved batch before trying again. No outreach was sent.",
+                )
+            }
+            ("attention", _) => Help::new(
+                "The reply was interrupted",
+                "Check the result before sending again. The work may have finished.",
+            ),
+            (_, reason)
+                if reason.starts_with("Could not open Codex.")
+                    && reason.contains("meeseeks login") =>
+            {
+                Help::new(
+                    "Sign-in needed",
+                    "Sign in to Codex on the server, then try again.",
+                )
+            }
+            (_, reason) if reason.starts_with("Could not open Codex.") => Help::new(
+                "Couldn’t start the chat",
+                "Check Codex on the server before trying again.",
+            ),
+            _ if job.has_image => Help::new(
+                "No reply this time",
+                "Check the chat first. Attach the image again if you resend.",
+            ),
+            _ => Help::new(
+                "No reply this time",
+                "Review your message before trying again.",
+            ),
         }
-        (_, reason) if reason.starts_with("Could not open Codex.") => Help::new(
-            "Couldn’t start the chat",
-            "Check Codex on the server before trying again.",
-        ),
-        _ if job.has_image => Help::new(
-            "No reply this time",
-            "Check the chat first. Attach the image again if you resend.",
-        ),
-        _ => Help::new(
-            "No reply this time",
-            "Review your message before trying again.",
-        ),
     };
-    let edit = (job.status == "failed" && !job.has_image && !job.prompt.is_empty() && can_edit(s))
-        .then(|| {
-            let origin = s.routes.generation;
-            let key = job.request.clone();
-            pill(l, &format!("edit-{key}"), "Edit", "Edit message as a draft").on_press_tx(
-                move |s: &mut Chat, tx| {
-                    #[cfg(target_os = "ios")]
-                    if !crate::ios::draft_matches("") {
-                        return;
-                    }
-                    if s.current(origin)
-                        && can_edit(s)
-                        && let Some(job) = s.latest.jobs.iter().find(|j| j.request == key)
-                        && job.status == "failed"
-                        && !job.has_image
-                        && !stopped(job)
-                    {
-                        s.draft = TextEdit::new(&job.prompt);
-                        s.changed(tx);
-                        s.focus_draft(tx);
-                    }
-                },
-            )
-        });
+    let edit = (editable(job) && can_edit(s)).then(|| {
+        let origin = s.routes.generation;
+        let key = job.request.clone();
+        pill(l, &format!("edit-{key}"), "Edit", "Edit message as a draft").on_press_tx(
+            move |s: &mut Chat, tx| {
+                #[cfg(target_os = "ios")]
+                if !crate::ios::draft_matches("") {
+                    return;
+                }
+                if s.current(origin)
+                    && can_edit(s)
+                    && let Some(job) = s.latest.jobs.iter().find(|j| j.request == key)
+                    && editable(job)
+                {
+                    s.draft = TextEdit::new(&job.prompt);
+                    s.changed(tx);
+                    s.focus_draft(tx);
+                }
+            },
+        )
+    });
     let width = l.width.min(500.);
     col().w(width).self_start().child(card(
         s,

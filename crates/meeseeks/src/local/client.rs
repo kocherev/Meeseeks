@@ -44,6 +44,8 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks status | stop         Inspect the service or stop it while idle
   meeseeks chat --agent NAME      Use chad or sales on the running service
   meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)
+  meeseeks submit '/qualify demo'   Ask Sales to check leads and Chad to review them
+  meeseeks report N              Read the full batch, evidence and decisions as JSON
   meeseeks jobs                  List the latest 20 receipts
   meeseeks job N | wait N        Read job details or wait for the answer
   meeseeks events [AFTER] [--follow]    Replay status changes from a cursor";
@@ -51,7 +53,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
 pub async fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if matches!(&args[..], ["profile-format"]) {
-        println!("2");
+        println!("3");
         return Ok(());
     }
     if matches!(&args[..], ["help" | "--help" | "-h"]) {
@@ -138,6 +140,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         ["status"] => exchange(home, Request::Status).await?,
         ["stop"] => exchange(home, Request::Stop).await?,
         ["jobs"] => exchange(home, Request::Jobs { agent: None }).await?,
+        ["report", id] => exchange(home, Request::Report { id: id.parse()? }).await?,
         ["job", id] => {
             exchange(
                 home,
@@ -249,17 +252,11 @@ async fn submit(home: &Path, agent: Agent, id: Option<&str>, prompt: String) -> 
     if id.is_none() {
         eprintln!("Request {request}");
     }
-    exchange(
-        home,
-        Request::Submit {
-            agent,
-            request,
-            prompt,
-            image: None,
-        },
-    )
-    .await
-    .context("If delivery is uncertain, repeat submit with the same agent, --id and exact message.")
+    exchange(home, Request::submission(agent, request, prompt, None))
+        .await
+        .context(
+            "If delivery is uncertain, repeat submit with the same agent, --id and exact message.",
+        )
 }
 
 async fn wait(home: &Path, id: i64, agent: Option<Agent>) -> Result<()> {
@@ -365,7 +362,9 @@ pub async fn chat(home: &Path, agent: Agent) -> Result<()> {
                 Ok(id) => wait(home, id, Some(agent)).await,
                 Err(_) => Err(anyhow::anyhow!("Use /show N with a job number.")),
             },
-            s if s.starts_with('/') => Err(anyhow::anyhow!("Use /jobs, /show N or /exit.")),
+            s if s.starts_with('/') && meeseeks_device::batch::body(s).is_none() => Err(
+                anyhow::anyhow!("Use /jobs, /show N, /qualify demo or /exit."),
+            ),
             _ => {
                 let receipt = submit(home, agent, None, line).await?;
                 let id = receipt["id"].as_i64().context("Missing job ID.")?;

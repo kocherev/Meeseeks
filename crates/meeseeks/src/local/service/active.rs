@@ -8,6 +8,7 @@ pub(super) struct Active {
     pub id: i64,
     pub cancel: watch::Sender<bool>,
     text: watch::Sender<String>,
+    private_bytes: Option<usize>,
 }
 
 impl Active {
@@ -18,9 +19,15 @@ impl Active {
                 id,
                 cancel,
                 text: watch::channel(String::new()).0,
+                private_bytes: None,
             },
             rx,
         )
+    }
+
+    // Apply the same byte bound without streaming an unverified structured answer.
+    pub fn withhold(&mut self) {
+        self.private_bytes = Some(0);
     }
 
     pub fn follow(
@@ -49,10 +56,17 @@ impl Write for Active {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let fragment = std::str::from_utf8(bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if self.text.borrow().len() + bytes.len() > 2 * 1024 * 1024 {
+        let written = self
+            .private_bytes
+            .unwrap_or_else(|| self.text.borrow().len());
+        if written + bytes.len() > 2 * 1024 * 1024 {
             return Err(io::Error::other("Reply exceeded the device limit."));
         }
-        self.text.send_modify(|text| text.push_str(fragment));
+        if let Some(count) = &mut self.private_bytes {
+            *count += bytes.len();
+        } else {
+            self.text.send_modify(|text| text.push_str(fragment));
+        }
         Ok(bytes.len())
     }
 
@@ -64,6 +78,17 @@ impl Write for Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_structured_reply_stays_private_even_for_a_streaming_client() {
+        let (mut active, _) = Active::start(7);
+        active.withhold();
+        let (_, live) = active.follow(None);
+        active.write_all(b"unverified").unwrap();
+        assert!(!live.has_changed().unwrap());
+        assert!(active.suffix(None).is_none());
+        assert!(active.write_all(&vec![b'x'; 2 * 1024 * 1024]).is_err());
+    }
 
     #[test]
     fn a_stream_subscriber_catches_a_fragment_before_it_starts_waiting() {

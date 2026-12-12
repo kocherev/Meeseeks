@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::codex::{Codex, timing};
+use crate::codex::{Codex, Input, timing};
 
 const CHECK_AFTER: Duration = Duration::from_secs(8);
 const SILENCE: Duration = Duration::from_secs(45);
@@ -47,16 +47,15 @@ impl Wait {
 pub async fn reply(
     codex: &mut Codex,
     thread: &str,
-    text: &str,
+    input: Input<'_>,
     mut out: impl Write,
-    image: Option<&str>,
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Outcome> {
     if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
         return Ok(Outcome::Interrupted);
     }
     let turn = tokio::select! {
-        result = codex.start_turn(thread, text,image) => result?,
+        result = codex.start_turn(thread, input) => result?,
         _ = tokio::signal::ctrl_c() => bail!("Stopped while waiting for Codex to accept the message."),
     };
     let accepted = Instant::now();
