@@ -9,9 +9,12 @@ use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+mod gateway;
+use gateway::Devices;
 
 struct Store {
     ledger: Ledger,
+    devices: Devices,
     active: bool,
     stopping: Option<UnixStream>,
 }
@@ -20,36 +23,52 @@ struct Service {
     store: Mutex<Store>,
     work: Notify,
     changed: watch::Sender<()>,
+    device_waiters: tokio::sync::Semaphore,
 }
 
-pub async fn serve(home: &Path) -> Result<()> {
-    private_home(home)?;
-    let mut state = State::open(home).await?;
-    let path = home.join("core.sock");
+fn bind(path: &Path) -> Result<UnixListener> {
     // Only the exclusive profile owner may replace a socket left by a crash.
     if let Ok(meta) = path.symlink_metadata() {
         ensure!(
             meta.file_type().is_socket() && meta.uid() == geteuid().as_raw(),
             "Refusing to replace a non-service file."
         );
-        fs::remove_file(&path)?;
+        fs::remove_file(path)?;
     }
+    UnixListener::bind(path)
+        .context("Cannot bind local socket. Try a shorter private MEESEEKS_HOME.")
+}
+
+pub async fn serve(home: &Path) -> Result<()> {
+    private_home(home)?;
+    let mut state = State::open(home).await?;
+    let path = home.join("core.sock");
+    let device_path = home.join("device.sock");
     let mut ledger = Ledger::open(state.db.clone()).await?;
     ledger.recover().await?;
     let service = Arc::new(Service {
         store: Mutex::new(Store {
             ledger,
+            devices: Devices::open(state.db.clone()).await?,
             active: false,
             stopping: None,
         }),
         work: Notify::new(),
         changed: watch::channel(()).0,
+        device_waiters: tokio::sync::Semaphore::new(gateway::MAX_WAITERS),
     });
-    let listener = UnixListener::bind(&path)
-        .context("Cannot bind core.sock. Try a shorter private MEESEEKS_HOME.")?;
+    let listener = bind(&path)?;
+    let device_listener = match bind(&device_path) {
+        Ok(socket) => socket,
+        Err(e) => {
+            fs::remove_file(path)?;
+            return Err(e);
+        }
+    };
     let mut runtime = None;
     let result = tokio::select! {
         result = service.listen(listener) => result,
+        result = gateway::serve(device_listener, service.clone()) => result,
         result = service.worker(&mut state, &mut runtime) => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
     };
@@ -58,6 +77,7 @@ pub async fn serve(home: &Path) -> Result<()> {
         None => Ok(()),
     };
     fs::remove_file(path)?;
+    fs::remove_file(device_path)?;
     shutdown?;
     result?;
     let stopping = service.store.lock().await.stopping.take();
@@ -101,24 +121,48 @@ impl Service {
                         return;
                     }
                 } else {
-                    server.handle(request).await.map_err(|e| e.to_string())
+                    server
+                        .handle(request, None)
+                        .await
+                        .map_err(|e| e.to_string())
                 };
                 let _ = timeout(IO_LIMIT, send(&mut socket, &response, RESPONSE_LIMIT)).await;
             });
         }
     }
 
-    async fn handle(&self, request: Request) -> Result<Value> {
+    async fn handle(&self, request: Request, device: Option<&str>) -> Result<Value> {
         // Subscribe before the first read so a completion between read and wait is visible.
         let mut changes = self.changed.subscribe();
         let deadline = tokio::time::Instant::now() + LONG_POLL;
         loop {
             let mut store = self.store.lock().await;
             ensure!(store.stopping.is_none(), "Service is stopping.");
+            // A long poll must reauthorize after every wake, before reading any data.
+            if let Some(id) = device {
+                ensure!(
+                    matches!(
+                        request,
+                        Request::Submit { .. }
+                            | Request::Job { .. }
+                            | Request::Jobs
+                            | Request::Events { .. }
+                    ) && store.devices.active(id).await?,
+                    gateway::Denied
+                );
+            }
             let expired = tokio::time::Instant::now() >= deadline;
             match &request {
                 Request::Status => {
-                    return Ok(json!({"pid":std::process::id(),"active":store.active}));
+                    return Ok(json!({"pid":std::process::id(),"active":store.active,
+                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}));
+                }
+                Request::Pair { id } => return store.devices.pair(id).await,
+                Request::Devices => return store.devices.list().await,
+                Request::Revoke { id } => {
+                    let result = store.devices.revoke(id).await?;
+                    self.changed.send_replace(());
+                    return Ok(result);
                 }
                 Request::Stop => unreachable!("stop transfers the client socket to serve"),
                 Request::Submit { request, prompt } => {
@@ -153,6 +197,9 @@ impl Service {
                     }
                 }
             }
+            let _permit = device
+                .map(|_| self.device_waiters.try_acquire())
+                .transpose()?;
             drop(store);
             let _ = tokio::time::timeout_at(deadline, changes.changed()).await;
         }
@@ -194,7 +241,7 @@ impl Service {
     ) -> (&'static str, String) {
         if runtime.is_none() {
             let opened = async {
-                let codex = runtime.insert(Codex::launch(&state.workspace)?);
+                let codex = runtime.insert(Codex::launch(state)?);
                 let id = codex
                     .open(
                         &state.workspace,

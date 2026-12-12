@@ -1,6 +1,6 @@
 [package]
 name = "meeseeks"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 publish = false
 
@@ -13,7 +13,11 @@ turso = { version = "0.8.4", default-features = false }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
+replay = { path = "../replay" }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 rustix = { version = "1", features = ["process"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

@@ -161,7 +161,9 @@ impl Reply {
                 Ok(Outcome::Interrupted)
             }
             Some("failed") => match turn["error"]["codexErrorInfo"].as_str() {
-                Some("unauthorized") => bail!("Sign in again with `codex login`."),
+                Some("unauthorized") => bail!(
+                    "Sign in again with `meeseeks login` or `codex login` for a legacy profile."
+                ),
                 Some("usageLimitExceeded" | "rateLimitExceeded") => {
                     bail!("Codex usage limit reached. Try again later.")
                 }

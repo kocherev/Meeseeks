@@ -10,6 +10,11 @@ use uuid::Uuid;
 
 const HELP: &str = "Meeseeks Core · Chief of Staff
   meeseeks                       Chat locally, attaching if the service is running
+  meeseeks login                 Sign in to this profile with ChatGPT
+  meeseeks pair DIR              Create a private local test device
+  meeseeks devices | revoke ID   List or revoke paired devices
+  meeseeks device DIR queue MSG  Save a message offline
+  meeseeks device DIR sync | follow | history
   meeseeks start | serve         Start detached or serve in this terminal
   meeseeks status | stop         Inspect the service or stop it while idle
   meeseeks submit [--id ID] [MESSAGE]   Queue one message (or read stdin)
@@ -23,10 +28,32 @@ pub async fn run(args: &[String]) -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
+    if let ["device", dir, rest @ ..] = &args[..] {
+        return device::run(Path::new(dir), rest).await;
+    }
     let home = State::home()?;
     private_home(&home)?;
     let home = home.as_path();
     let response = match &args[..] {
+        ["pair", dir] => {
+            let id = device::create(Path::new(dir), home)?;
+            exchange(home, Request::Pair { id }).await?
+        }
+        ["devices"] => exchange(home, Request::Devices).await?,
+        ["revoke", id] => exchange(home, Request::Revoke { id: id.to_string() }).await?,
+        ["login"] => {
+            let state = State::open(home).await?;
+            ensure!(
+                state.runtime_home.is_some(),
+                "This profile uses its original Codex home. Use codex login."
+            );
+            let status = crate::codex::Codex::command(&state)
+                .arg("login")
+                .status()
+                .await?;
+            ensure!(status.success(), "Codex sign-in failed.");
+            return Ok(());
+        }
         ["start"] => start(home).await?,
         ["serve"] => return service::serve(home).await,
         ["serve", "--detached"] => {

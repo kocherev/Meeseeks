@@ -90,7 +90,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
         let codex = if let Some(codex) = runtime {
             codex
         } else {
-            let codex = runtime.insert(Codex::launch(&state.workspace)?);
+            let codex = runtime.insert(Codex::launch(state)?);
             let saved = state.thread_id.as_deref();
             let id = tokio::select! {
                 result = codex.open(&state.workspace, saved, &state.instructions) => result?,

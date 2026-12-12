@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 
 pub struct State {
     pub workspace: PathBuf,
+    pub runtime_home: Option<PathBuf>,
     pub instructions: String,
     pub thread_id: Option<String>,
     pub(crate) db: turso::Connection,
@@ -71,10 +72,41 @@ impl State {
             (),
         )
         .await?;
+        // A pre-0.0.3 thread can only resume from its original Codex history.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS runtime (
+            id INTEGER PRIMARY KEY CHECK (id=1), isolated INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO runtime SELECT 1, NOT EXISTS (SELECT 1 FROM bot);",
+        )
+        .await?;
+        let mut runtime = db
+            .query("SELECT isolated FROM runtime WHERE id=1", ())
+            .await?;
+        let isolated: i64 = runtime
+            .next()
+            .await?
+            .context("Missing runtime binding.")?
+            .get(0)?;
+        drop(runtime);
+        let runtime_home = if isolated == 1 {
+            let path = home.join("runtime");
+            private_dir(&path)?;
+            ensure!(
+                path.canonicalize()? == path,
+                "Expected a private runtime directory."
+            );
+            #[cfg(unix)]
+            crate::local::private_home(&path)?;
+            Some(path)
+        } else {
+            None
+        };
         let mut rows = db.query("SELECT thread_id FROM bot", ()).await?;
         let thread_id = rows.next().await?.map(|row| row.get(0)).transpose()?;
         Ok(Self {
             workspace,
+            runtime_home,
             instructions,
             thread_id,
             db,
