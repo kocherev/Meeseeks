@@ -38,7 +38,11 @@ fn until(mut done: impl FnMut() -> bool) {
 }
 
 fn serve(home: &Path) -> Server {
-    let mut server = Server(cli(home).arg("serve").spawn().unwrap());
+    service_with(home, &["serve"])
+}
+
+fn service_with(home: &Path, args: &[&str]) -> Server {
+    let mut server = Server(cli(home).args(args).spawn().unwrap());
     until(|| {
         assert!(
             server.0.try_wait().unwrap().is_none(),
@@ -47,6 +51,361 @@ fn serve(home: &Path) -> Server {
         cli(home).arg("status").output().unwrap().status.success()
     });
     server
+}
+
+fn explicit_endpoint_and_offline_reset() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    let path = |name: &str| home.join(name).to_str().unwrap().to_owned();
+    let (invite, phone, pending) = (
+        path("one.meeseeks"),
+        path("phone"),
+        path("pending.meeseeks"),
+    );
+    let mut server = service_with(
+        home,
+        &["serve", "--listen", "127.0.0.1:0", "--host", "localhost"],
+    );
+    let status = query(home, &["status"]);
+    let bind = format!("127.0.0.1:{}", status["https_port"]);
+    run(home, &["invite", &invite]);
+    let json: Value = serde_json::from_slice(&fs::read(&invite).unwrap()).unwrap();
+    assert_eq!(json["endpoint"]["host"], "localhost");
+    run(home, &["join", &invite, &phone]);
+    run(home, &["device", &phone, "sync"]);
+    run(home, &["invite", &pending]);
+    assert!(
+        !cli(home)
+            .arg("reset-devices")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    run(home, &["stop"]);
+    until(|| server.0.try_wait().unwrap().is_some());
+    run(home, &["reset-devices"]);
+    let mut server = service_with(home, &["serve", "--listen", &bind, "--host", "localhost"]);
+    assert!(
+        !cli(home)
+            .args(["device", &phone, "sync"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !cli(home)
+            .args(["join", &pending, &path("other")])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    run(home, &["stop"]);
+    until(|| server.0.try_wait().unwrap().is_some());
+    println!("Explicit HTTPS hostname and offline exclusion of old device credentials passed.");
+}
+
+fn app_session() {
+    use meeseeks_device::session::{Command as Action, Reaction, Session, Side, Snapshot};
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
+    let mut server = service_with(home, &["serve", "--https", "0"]);
+    let port = query(home, &["status"])["https_port"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let client = |name: &str| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session = Session::start(home.join(name), move |view| {
+            let _ = tx.send(view);
+        });
+        let wait = move |check: fn(&Snapshot) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let snapshot = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("session timed out");
+                assert!(
+                    snapshot
+                        .jobs
+                        .iter()
+                        .all(|j| j.status != "running" || j.output.is_empty()),
+                    "A partial model answer reached a chat client"
+                );
+                if check(&snapshot) {
+                    return snapshot;
+                }
+            }
+        };
+        (session, wait)
+    };
+    let pair = |name: &str| {
+        let (session, wait) = client(name);
+        let file = home.join(format!("{name}.meeseeks"));
+        run(home, &["invite", file.to_str().unwrap()]);
+        session
+            .send(Action::Pair(fs::read_to_string(file).unwrap()))
+            .unwrap();
+        wait(|s| s.connected && s.paired);
+        (session, wait)
+    };
+    let (rejected, watch_rejected) = client("invalid");
+    watch_rejected(|s| !s.paired);
+    let invalid_invite = home.join("invalid.meeseeks");
+    run(home, &["invite", invalid_invite.to_str().unwrap()]);
+    let mut document: Value = serde_json::from_slice(&fs::read(invalid_invite).unwrap()).unwrap();
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    document["endpoint"]["port"] = json!(unused.local_addr().unwrap().port());
+    drop(unused);
+    rejected.send(Action::Pair(document.to_string())).unwrap();
+    let refused = watch_rejected(|s| s.paired || s.notice.is_some());
+    assert!(
+        !refused.paired,
+        "Unreachable servers must never appear paired."
+    );
+    assert!(!home.join("invalid/device/pairing.json").exists());
+    drop(rejected);
+    let (mac, wait_mac) = pair("mac");
+    let (phone, wait_phone) = pair("phone");
+    phone.send(Action::Send("stream".into())).unwrap();
+    wait_phone(|s| s.sent.as_deref() == Some("stream"));
+    // The CLI can observe a delta. Sync a reaction during that same turn so
+    // both app sessions have to process an update before we cancel the job.
+    let active = wait_mac(|s| s.jobs.iter().any(|j| j.status == "running"));
+    until(|| {
+        device_request(
+            home,
+            home.join("phone/device").to_str().unwrap(),
+            json!({"op":"updates","stream":true,"after":2,"follow":false}),
+            200,
+        )["live"]["text"]
+            == "hello 🌊"
+    });
+    phone
+        .send(Action::React {
+            request: active.jobs[0].request.clone(),
+            side: Side::User,
+            reaction: Some(Reaction::Up),
+        })
+        .unwrap();
+    wait_mac(|s| s.jobs[0].reaction(Side::User) == Some(Reaction::Up));
+    mac.send(Action::Cancel(1)).unwrap();
+    wait_phone(|s| s.jobs[0].status == "failed");
+    run(home, &["stop"]);
+    until(|| server.0.try_wait().unwrap().is_some());
+    wait_phone(|s| !s.connected);
+    phone.send(Action::Send("offline".into())).unwrap();
+    let queued = wait_phone(|s| s.sent.as_deref() == Some("offline"));
+    assert_eq!(queued.jobs[1].status, "local");
+    let react = |side, reaction| Action::React {
+        request: queued.jobs[1].request.clone(),
+        side,
+        reaction,
+    };
+    phone.send(react(Side::User, Some(Reaction::Up))).unwrap();
+    wait_phone(|s| s.jobs[1].reaction(Side::User) == Some(Reaction::Up));
+    phone.send(Action::Logout).unwrap();
+    let blocked = wait_phone(|s| s.notice.is_some() || !s.paired);
+    assert!(
+        blocked.paired && blocked.jobs.len() == 2,
+        "A rejected sign-out must keep local work visible."
+    );
+    drop(phone);
+    until(|| {
+        fs::File::open(home.join("phone/device/pairing.json")).is_ok_and(|f| f.try_lock().is_ok())
+    });
+    let (phone, watch) = client("phone");
+    let cached = watch(|s| s.paired);
+    assert_eq!(cached.jobs[1].prompt, "offline");
+    assert_eq!(cached.jobs[1].reaction(Side::User), Some(Reaction::Up));
+    let mut server = service_with(home, &["serve", "--https", &port]);
+    let final_job = |s: &Snapshot| {
+        s.jobs
+            .last()
+            .is_some_and(|j| j.output.trim() == "answered offline")
+    };
+    watch(final_job);
+    wait_mac(|s| {
+        s.jobs.get(1).is_some_and(|job| {
+            job.output.trim() == "answered offline"
+                && job.reaction(Side::User) == Some(Reaction::Up)
+        })
+    });
+    mac.send(react(Side::Chad, Some(Reaction::Heart))).unwrap();
+    watch(|s| s.jobs[1].reaction(Side::Chad) == Some(Reaction::Heart));
+    phone
+        .send(react(Side::Chad, Some(Reaction::Laugh)))
+        .unwrap();
+    wait_mac(|s| s.jobs[1].reaction(Side::Chad) == Some(Reaction::Laugh));
+    phone.send(react(Side::User, None)).unwrap();
+    let cleared = wait_mac(|s| s.jobs[1].reaction(Side::User).is_none());
+    assert_eq!(cleared.jobs[1].reaction(Side::Chad), Some(Reaction::Laugh));
+    assert_eq!(query(home, &["jobs"]).as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::read_to_string(home.join("sends")).unwrap(),
+        "stream\noffline\n"
+    );
+    phone.send(Action::Logout).unwrap();
+    watch(|s| !s.paired);
+    assert!(!home.join("phone/device/cache.db").exists());
+    let mac_id = query(home, &["devices"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["revoked"] == false)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mac.send(Action::Draft("private unsent draft".into()))
+        .unwrap();
+    mac.send(Action::Older).unwrap();
+    wait_mac(|s| s.draft == "private unsent draft");
+    run(home, &["revoke", &mac_id]);
+    let denied = wait_mac(|s| s.notice.is_some() || !s.paired);
+    assert!(
+        !denied.paired && denied.jobs.is_empty(),
+        "Revocation must remove the private timeline."
+    );
+    assert!(!home.join("mac/device/cache.db").exists());
+    assert!(!home.join("mac/device/pairing.json").exists());
+    let recovery = fs::read_dir(home.join("mac"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("unsent-"))
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read_to_string(recovery.join("draft.txt")).unwrap(),
+        "private unsent draft"
+    );
+    drop(mac);
+    run(home, &["stop"]);
+    until(|| server.0.try_wait().unwrap().is_some());
+    println!(
+        "Native clients passed two profiles, final replies only, cancellation, offline restart, reconnect, single execution and sign-out."
+    );
+}
+
+fn live_updates() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
+    let mut server = serve(home);
+    let phone = home.join("phone");
+    let phone = phone.to_str().unwrap();
+    run(home, &["pair", phone]);
+    let request = |body| device_request(home, phone, body, 200);
+    let submit = |text| request(json!({"op":"submit","request":text,"prompt":text}));
+    assert_eq!(submit("stream")["id"], 1);
+    let read = |after| request(json!({"op":"updates","stream":true,"after":after,"follow":false}));
+    until(|| read(0)["live"]["text"] == "hello 🌊");
+    let result = read(0);
+    assert_eq!(result["changes"][1]["job"]["status"], "running");
+    assert_eq!(result["changes"][1]["job"]["prompt"], "stream");
+    assert_eq!(
+        request(json!({"op":"updates","stream":true,"after":2,"follow":false,"seen":[1,6]}))["live"]
+            ["text"],
+        "🌊"
+    );
+    assert_eq!(submit("queued")["id"], 2);
+    request(json!({"op":"cancel","id":2}));
+    assert_eq!(query(home, &["job", "2"])["status"], "failed");
+    assert_eq!(read(2)["live"]["id"], 1);
+    request(json!({"op":"cancel","id":1}));
+    until(|| query(home, &["job", "1"])["status"] == "failed");
+    assert!(read(0)["live"].is_null());
+    assert_eq!(fs::read_to_string(home.join("sends")).unwrap(), "stream\n");
+    run(home, &["stop"]);
+    until(|| server.0.try_wait().unwrap().is_some());
+    println!(
+        "Stream recovery, Unicode boundaries, targeted interruption and queue cancellation passed."
+    );
+}
+
+fn secure_clients() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
+    let daemon = service_with(home, &["serve", "--https", "0"]);
+    let port = query(home, &["status"])["https_port"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let path = |name: &str| home.join(name).to_str().unwrap().to_owned();
+    let (invite, a, b) = (path("invite.meeseeks"), path("phone"), path("mac"));
+    run(home, &["invite", &invite]);
+    assert_eq!(
+        fs::metadata(&invite).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    let paired = query(home, &["join", &invite, &a]);
+    assert!(paired["id"].is_string());
+    // Recreate a crash after the server consumed the invitation but before the local rename.
+    fs::rename(
+        home.join("phone/pairing.json"),
+        home.join("phone/pairing.pending"),
+    )
+    .unwrap();
+    assert_eq!(query(home, &["device", &a, "sync"])["cursor"], 0);
+    assert!(home.join("phone/pairing.json").exists());
+    assert!(!home.join("phone/pairing.pending").exists());
+    assert!(
+        !cli(home)
+            .args(["join", &invite, &path("repeat")])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let second = path("second.meeseeks");
+    run(home, &["invite", &second]);
+    run(home, &["join", &second, &b]);
+    assert_eq!(query(home, &["devices"]).as_array().unwrap().len(), 2);
+    run(home, &["device", &a, "queue", "encrypted"]);
+    assert_eq!(query(home, &["device", &a, "sync"])["sent"], 1);
+    assert_eq!(run(home, &["wait", "1"]).trim(), "answered encrypted");
+    drop(daemon);
+    let mut restarted = service_with(home, &["serve", "--https", &port]);
+    assert_eq!(query(home, &["device", &b, "sync"])["cursor"], 3);
+    assert_eq!(
+        query(home, &["device", &b, "history"])[0]["output"],
+        "answered encrypted\n"
+    );
+    let mut blocked = Server(
+        cli(home)
+            .args(["device", &a, "follow"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| query(home, &["status"])["device_waiters"] == 1);
+    run(home, &["revoke", paired["id"].as_str().unwrap()]);
+    until(|| blocked.0.try_wait().unwrap().is_some());
+    assert!(!blocked.0.wait().unwrap().success());
+    run(home, &["device", &b, "logout"]);
+    assert!(!home.join("mac/pairing.json").exists());
+    assert!(!home.join("mac/cache.db").exists());
+    assert!(
+        query(home, &["devices"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["revoked"] == true)
+    );
+    run(home, &["stop"]);
+    until(|| restarted.0.try_wait().unwrap().is_some());
+    println!(
+        "HTTPS loopback pairing, invitation replay rejection, crash recovery, revocation and logout passed."
+    );
 }
 
 fn run(home: &Path, args: &[&str]) -> String {
@@ -130,6 +489,10 @@ fn reconnect_trials(home: &Path, device: &str) {
 }
 
 pub fn check() {
+    secure_clients();
+    explicit_endpoint_and_offline_reset();
+    live_updates();
+    app_session();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
@@ -368,12 +731,40 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>) {
             "{}",
             json!({"id":request["id"],"result":{"turn":{"id":text}}})
         );
+        if text == "stream" {
+            println!(
+                "{}",
+                json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-A","turnId":text,"itemId":"one","delta":"hello 🌊"}})
+            );
+            let cancel: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            assert_eq!(cancel["method"], "turn/interrupt");
+            assert_eq!(cancel["params"]["turnId"], text);
+            println!("{}", json!({"id":cancel["id"],"result":{}}));
+            println!(
+                "{}",
+                json!({"method":"turn/completed","params":{"threadId":"thread-A","turn":{"id":text,"status":"interrupted"}}})
+            );
+            continue;
+        }
         if text == "interrupted" {
             assert!(lines.next().is_none());
             return;
         }
         if text == "hold" {
             until(|| home.join("release").exists());
+        }
+        if text == "offline" {
+            // Both devices must recover only the final answer, even after progress and a delta.
+            println!(
+                "{}",
+                json!({"method":"item/completed","params":{"threadId":"thread-A","turnId":text,
+                "item":{"id":"progress","type":"agentMessage","phase":"commentary","text":"Checking"}}})
+            );
+            println!(
+                "{}",
+                json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-A",
+                "turnId":text,"itemId":"answer","delta":"answered "}})
+            );
         }
         println!(
             "{}",

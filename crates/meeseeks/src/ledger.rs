@@ -1,37 +1,22 @@
 //! A private profile owns exactly one conversation and its request ID namespace.
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use meeseeks_device::{CHANGES_LIMIT, Change, PAGE, Updates, image};
+pub use meeseeks_device::{Event, Job};
 use turso::{Connection, Row};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Job {
-    pub id: i64,
-    pub request: String,
-    pub prompt: String,
-    pub status: String,
-    pub output: String,
-}
+mod reactions;
 
-impl Job {
-    fn from_row(row: Row) -> Result<Self> {
-        Ok(Self {
-            id: row.get(0)?,
-            request: row.get(1)?,
-            prompt: row.get(2)?,
-            status: row.get(3)?,
-            output: row.get(4)?,
-        })
-    }
+fn from_row(row: Row) -> Result<Job> {
+    Ok(Job {
+        id: row.get(0)?,
+        request: row.get(1)?,
+        prompt: row.get(2)?,
+        status: row.get(3)?,
+        output: row.get(4)?,
+        has_image: row.get::<i64>(5)? != 0,
+    })
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Event {
-    pub seq: i64,
-    pub job: i64,
-    pub status: String,
-}
-
 pub struct Ledger {
     db: Connection,
 }
@@ -54,6 +39,9 @@ impl Ledger {
                 job INTEGER NOT NULL REFERENCES jobs(id),
                 status TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reactions (
+                seq INTEGER PRIMARY KEY, operation TEXT NOT NULL UNIQUE, edit TEXT NOT NULL
+            );
             CREATE TRIGGER IF NOT EXISTS job_accepted AFTER INSERT ON jobs BEGIN
                 INSERT INTO events(job,status) VALUES (NEW.id,NEW.status);
             END;
@@ -63,35 +51,110 @@ impl Ledger {
             END;",
         )
         .await?;
+        let mut table = db.query("PRAGMA table_info(jobs)", ()).await?;
+        let mut attachment = false;
+        while let Some(row) = table.next().await? {
+            attachment |= row.get::<String>(1)? == "image";
+        }
+        drop(table);
+        if !attachment {
+            db.execute("ALTER TABLE jobs ADD COLUMN image TEXT", ())
+                .await?;
+        }
         Ok(Self { db })
     }
 
     pub async fn accept(&mut self, request: &str, prompt: &str) -> Result<Job> {
+        self.accept_with_image(request, prompt, None).await
+    }
+
+    pub async fn accept_with_image(
+        &mut self,
+        request: &str,
+        prompt: &str,
+        image: Option<&str>,
+    ) -> Result<Job> {
+        if let Some(value) = image {
+            image::validate(value)?;
+        }
         ensure!(!request.trim().is_empty(), "Missing request ID.");
         ensure!(!prompt.trim().is_empty(), "Missing message.");
         self.db
             .execute(
-                "INSERT INTO jobs(request,prompt) VALUES (?1,?2) ON CONFLICT(request) DO NOTHING",
-                (request, prompt),
+                "INSERT INTO jobs(request,prompt,image) VALUES (?1,?2,?3) ON CONFLICT(request) DO NOTHING",
+                (request, prompt,image),
             )
             .await?;
         let mut rows = self
             .db
             .query(
-                "SELECT id,request,prompt,status,output FROM jobs WHERE request=?1",
-                [request],
+                "SELECT id,request,prompt,status,output,image IS NOT NULL FROM jobs WHERE request=?1 AND image IS ?2",
+                (request,image),
             )
             .await?;
-        let job = Job::from_row(
+        let job = from_row(
             rows.next()
                 .await?
-                .context("Missing job after acceptance.")?,
+                .context("Request not found or attachment differs.")?,
         )?;
         ensure!(
             job.prompt == prompt,
             "This request ID belongs to a different message."
         );
         Ok(job)
+    }
+
+    pub async fn image(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query("SELECT image FROM jobs WHERE id=?1", [id])
+            .await?
+            .next()
+            .await?
+            .context("Missing job.")?
+            .get(0)?)
+    }
+
+    pub async fn cancel_queued(&mut self, id: i64) -> Result<bool> {
+        Ok(self.db.execute("UPDATE jobs SET status='failed',output='Stopped before sending.' WHERE id=?1 AND status='queued'",[id]).await?==1)
+    }
+
+    pub async fn changes(&self, after: i64) -> Result<Updates> {
+        ensure!(after >= 0, "Invalid cursor.");
+        if after > 0 {
+            let mut check = self
+                .db
+                .query("SELECT 1 FROM events WHERE seq=?1", [after])
+                .await?;
+            ensure!(
+                check.next().await?.is_some(),
+                "History changed. Recover the device before resuming."
+            );
+        }
+        let mut rows=self.db.query(
+            "SELECT j.id,j.request,j.prompt,e.status,CASE WHEN e.status IN ('queued','running') THEN '' ELSE j.output END,
+            j.image IS NOT NULL,e.seq FROM events e JOIN jobs j ON e.job=j.id
+            WHERE e.seq>?1 ORDER BY e.seq LIMIT ?2",(after,PAGE+1)).await?;
+        let mut result = Updates::default();
+        let mut bytes = 0;
+        while let Some(row) = rows.next().await? {
+            let seq = row.get(6)?;
+            let change = Change {
+                seq,
+                job: from_row(row)?,
+            };
+            bytes += serde_json::to_vec(&change)?.len() + 1;
+            if result.changes.len() == PAGE as usize || bytes > CHANGES_LIMIT {
+                ensure!(
+                    !result.changes.is_empty(),
+                    "Result is too large for device sync."
+                );
+                result.more = true;
+                break;
+            }
+            result.changes.push(change);
+        }
+        Ok(result)
     }
 
     /// Only one turn can run in the profile's conversation at a time.
@@ -102,11 +165,11 @@ impl Ledger {
                 "UPDATE jobs SET status='running'
                  WHERE id=(SELECT id FROM jobs WHERE status='queued' ORDER BY id LIMIT 1)
                  AND NOT EXISTS (SELECT 1 FROM jobs WHERE status='running')
-                 RETURNING id,request,prompt,status,output",
+                 RETURNING id,request,prompt,status,output,image IS NOT NULL",
                 (),
             )
             .await?;
-        let job = rows.next().await?.map(Job::from_row).transpose()?;
+        let job = rows.next().await?.map(from_row).transpose()?;
         // Step RETURNING through commit before the worker can send anything.
         if job.is_some() {
             ensure!(rows.next().await?.is_none(), "Claimed multiple jobs.");
@@ -145,11 +208,11 @@ impl Ledger {
         let mut rows = self
             .db
             .query(
-                "SELECT id,request,prompt,status,output FROM jobs WHERE id=?1",
+                "SELECT id,request,prompt,status,output,image IS NOT NULL FROM jobs WHERE id=?1",
                 [id],
             )
             .await?;
-        rows.next().await?.map(Job::from_row).transpose()
+        rows.next().await?.map(from_row).transpose()
     }
 
     pub async fn recent(&mut self, limit: i64) -> Result<Vec<Job>> {
@@ -157,13 +220,13 @@ impl Ledger {
         let mut rows = self
             .db
             .query(
-                "SELECT id,request,prompt,status,output FROM jobs ORDER BY id DESC LIMIT ?1",
+                "SELECT id,request,prompt,status,output,image IS NOT NULL FROM jobs ORDER BY id DESC LIMIT ?1",
                 [limit],
             )
             .await?;
         let mut jobs = Vec::new();
         while let Some(row) = rows.next().await? {
-            jobs.push(Job::from_row(row)?);
+            jobs.push(from_row(row)?);
         }
         Ok(jobs)
     }

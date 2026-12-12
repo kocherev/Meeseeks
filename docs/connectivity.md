@@ -2,21 +2,22 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.3 today** · One local account owns one private profile and one conversation. The [local test](local.md#try-two-local-clients) uses different credentials and local databases on the same computer. No TCP port is open. These tests do not establish physical device isolation or network latency.
+**Core v0.0.4** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
 
 | Path | Authority |
 | --- | --- |
 | `core.sock` | The owner controls the service, pairs clients and revokes access. Both ends check the local account. |
 | `device.sock` | Axum serves HTTP requests on a private Unix socket. A paired client can submit, list or read jobs and replay events. |
-| Device directory | The client stores its own secret, queued requests, event history and results. It uses the last saved sequence as its cursor. |
+| HTTPS listener | A one-use invitation pins the server certificate. Devices can redeem the invitation or call the device API. The owner socket stays private. |
+| Device directory | The client stores its secret, draft, queued changes, event history and results. Each stream has its own durable cursor. |
 
-The service stores a SHA-256 fingerprint per credential. It checks access while holding the same lock used for revocation and job acceptance. Revocation wakes pending reads so they check again before fetching new data. The local user can still access the owner socket. Remote deployments require a separate trust boundary, encrypted transport, secure pairing and sign-out.
+The service stores a SHA-256 fingerprint per credential. It checks access while holding the same lock used for revocation and job acceptance. Revocation wakes pending reads so they check again before fetching new data. The local user can still access the owner socket. A remote device has no access to the owner socket. An expired invitation cannot pair a new device. If the response to pairing is lost, the device can check its pending credential on reconnect. Never expose an owner socket or a Codex runtime endpoint to the network.
 
 ## What a user can trust
 
 | Visible status | Required evidence |
 | --- | --- |
-| Queued on this device | The client persisted the message and its request ID before sending. |
+| Saved on this device | The client persisted the message and its request ID before sending. |
 | Received | The server committed the request, its job ID and an acceptance event together. A retry returns the original receipt. |
 | Running | The server has evidence the worker started the job. Closing a client leaves the job running. |
 | Needs attention | A decision is required, or an external action may have completed and the outcome is unknown. Reconcile before retry. |
@@ -32,6 +33,10 @@ Keep request, job, conversation and runtime thread IDs distinct. A retry reuses 
 4. Ignore duplicates, apply only the next sequence and request replay on a gap. Commit the event's effect and cursor together. Resume from the last durable cursor after a crash. If history has expired, recover a verified snapshot and its matching cursor before resuming.
 5. After a worker interruption, check the last verified checkpoint. A receipt guarantees accepted work can be recovered. It cannot guarantee a third-party write happened only once.
 
+The Apple clients follow job changes with `stream: false`. While a job runs, they show its status and keep unfinished text out of chat, search and reactions. The terminal can request transient text with `stream: true`. A fragment cannot advance the durable cursor. The worker saves the final answer when the turn completes. It excludes progress notes and partial answers. An interrupted or failed turn has a separate status.
+
+Reactions have a separate revision stream. Store a set, replace or clear operation with a unique operation ID. A retry uses the same ID and content. Store the new revision and cursor in a single transaction, keeping later pending edits visible. Only the server determines the order of concurrent edits. Devices that predate the reaction stream can still read messages.
+
 The [replay library](../crates/replay/src/lib.rs) implements the ordering decision in rule 4. Local conversation recovery and remote job delivery need separate tests.
 
 ## Demonstration across devices
@@ -39,7 +44,7 @@ The [replay library](../crates/replay/src/lib.rs) implements the ordering decisi
 - Send a synthetic two-minute job from iPhone. Drop the reply after the server commits. Retry, lock the phone and switch from Wi-Fi to cellular. On Mac, observe one job in the same thread.
 - Sleep the Mac and force-quit the phone client. Verify the server finishes the job with both absent. Reopen both and compare their final event sequences and result with the server.
 - Repeat with an offline send, duplicate and delayed events, a gateway restart and an expired session. Restore a backup into a clean instance. Verify accepted work and recovered results.
-- Revoke a device. Verify that new events and cached server responses cannot be fetched. Check sign-out clears the local cache and queued private content.
+- Revoke a device. Verify that new events and cached server responses cannot be fetched. Verify that deliberate sign-out requires synchronization, then clears the local cache. Test [recovery of unsent work](app.md#pair-and-use) after revocation.
 
 ## Release targets
 

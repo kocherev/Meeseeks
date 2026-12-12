@@ -134,3 +134,58 @@ async fn restart_quarantines_uncertain_work_and_preserves_queued_jobs() -> Resul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn preserve_attachments_across_restarts_and_exclude_the_bytes_from_replay() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let db = database(&home).await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    assert!(
+        ledger
+            .accept_with_image("invalid", "Look", Some("https://invalid.example"))
+            .await
+            .is_err()
+    );
+    let job = ledger.accept_with_image("pic", "Look", Some(image)).await?;
+    assert!(job.has_image);
+    assert!(ledger.accept("pic", "Look").await.is_err());
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    assert_eq!(
+        ledger
+            .accept_with_image("pic", "Look", Some(image))
+            .await?
+            .id,
+        job.id
+    );
+    assert_eq!(ledger.image(job.id).await?.as_deref(), Some(image));
+    let page = ledger.changes(0).await?;
+    assert_eq!(page.changes.len(), 1);
+    assert!(page.changes[0].job.has_image);
+    assert!(!serde_json::to_string(&page)?.contains("base64"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn changes_reflect_the_event_time_and_cancel_only_the_queued_turn() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let db = database(&home).await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let first = ledger.accept("a", "Go").await?.id;
+    ledger.claim().await?;
+    let second = ledger.accept("b", "Later").await?.id;
+    assert!(!ledger.cancel_queued(first).await?);
+    assert!(ledger.cancel_queued(second).await?);
+    ledger.finish(first, "complete", "Final").await?;
+    let page = ledger.changes(1).await?;
+    assert_eq!(page.changes.len(), 4);
+    assert_eq!(page.changes[0].job.status, "running");
+    assert!(page.changes[0].job.output.is_empty());
+    assert_eq!(page.changes[2].job.id, second);
+    assert_eq!(page.changes[2].job.status, "failed");
+    assert_eq!(page.changes[3].job.output, "Final");
+    assert!(ledger.claim().await?.is_none());
+    assert!(ledger.changes(6).await.is_err());
+    Ok(())
+}

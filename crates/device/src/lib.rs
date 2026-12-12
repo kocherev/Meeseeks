@@ -1,0 +1,195 @@
+//! Shared protocol and the local replica used by both the terminal and Apple clients.
+pub mod image;
+pub mod pairing;
+pub mod reactions;
+mod replica;
+pub mod session;
+pub use replica::{AccessDenied, Device};
+
+use anyhow::{Context, Result, ensure};
+use rustix::process::geteuid;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub id: i64,
+    pub request: String,
+    pub prompt: String,
+    pub status: String,
+    pub output: String,
+    #[serde(default)]
+    pub has_image: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: i64,
+    pub job: i64,
+    pub status: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Change {
+    pub seq: i64,
+    pub job: Job,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct Updates {
+    pub changes: Vec<Change>,
+    pub more: bool,
+    pub live: Option<Fragment>,
+    // Old peers ignore the empty list. New peers then opt in to the independent cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<reactions::Revision>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Fragment {
+    pub id: i64,
+    pub offset: usize,
+    pub text: String,
+}
+
+pub const IO_LIMIT: Duration = Duration::from_secs(5);
+pub const LONG_POLL: Duration = Duration::from_secs(20);
+pub const REQUEST_LIMIT: usize = 64 * 1024;
+pub const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+pub const PAGE: i64 = 128;
+pub const FRAGMENT_LIMIT: usize = 64 * 1024;
+// A control byte may take six bytes in JSON. Leave room for the fragment and envelope.
+pub const CHANGES_LIMIT: usize = RESPONSE_LIMIT - 6 * FRAGMENT_LIMIT - 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Invite {
+        digest: String,
+    },
+    Logout,
+    Pair {
+        id: String,
+    },
+    Devices,
+    Revoke {
+        id: String,
+    },
+    Status,
+    Submit {
+        request: String,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+    },
+    Job {
+        id: i64,
+        #[serde(default)]
+        wait: bool,
+    },
+    Jobs,
+    Events {
+        after: i64,
+        #[serde(default)]
+        follow: bool,
+    },
+    Updates {
+        after: i64,
+        follow: bool,
+        seen: Option<(i64, usize)>,
+        #[serde(default)]
+        stream: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reactions_after: Option<i64>,
+    },
+    Cancel {
+        id: i64,
+    },
+    React(reactions::Edit),
+    Push {
+        token: Option<String>,
+    },
+    Stop,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+    pub certificate: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Redemption {
+    pub invitation: String,
+    pub device_id: String,
+}
+
+pub fn fingerprint(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
+/// A pairing survives APNs token rotation and changes on every new invitation.
+#[derive(Clone, Copy)]
+pub struct AlertScope([u8; 32]);
+
+impl AlertScope {
+    pub fn for_device(device_id: &str) -> Self {
+        Self(Sha256::digest(format!("meeseeks:tap:v1:{device_id}")).into())
+    }
+
+    /// Bind each tap to one job without sending the device identifier to Apple.
+    pub fn route(&self, job: i64) -> String {
+        let digest = Sha256::new()
+            .chain_update(self.0)
+            .chain_update(job.to_be_bytes())
+            .finalize();
+        format!("{digest:x}")
+    }
+}
+
+impl std::fmt::Debug for AlertScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AlertScope(..)")
+    }
+}
+
+pub fn private_home(home: &Path) -> Result<()> {
+    let meta = home.metadata()?;
+    ensure!(
+        meta.uid() == geteuid().as_raw() && meta.mode() & 0o077 == 0,
+        "Choose a private MEESEEKS_HOME owned by you with mode 700."
+    );
+    Ok(())
+}
+
+pub fn save_private(file: &Path, value: &impl Serialize) -> Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut out = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(file)?;
+    out.write_all(&serde_json::to_vec(value)?)?;
+    out.sync_all()?;
+    Ok(())
+}
+
+pub fn read_private<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let info = std::fs::symlink_metadata(path)?;
+    ensure!(
+        info.is_file()
+            && info.uid() == geteuid().as_raw()
+            && info.mode() & 0o077 == 0
+            && info.len() <= REQUEST_LIMIT as u64,
+        "Expected a private file owned by this account."
+    );
+    serde_json::from_slice(&std::fs::read(path)?)
+        .map_err(|_| anyhow::anyhow!("Invalid private file."))
+}

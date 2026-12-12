@@ -2,20 +2,42 @@ use super::*;
 use crate::state::State;
 use anyhow::bail;
 use meeseeks::ledger::{Event, Job};
+use serde_json::json;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::Stdio;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
+async fn device(dir: &Path, args: &[&str]) -> Result<()> {
+    let device = Device::open(dir).await?;
+    let result = match args {
+        ["queue", message] => device.queue(message).await?,
+        ["sync"] => device.sync(false).await?,
+        ["history"] => device.history().await?,
+        ["follow"] => return device.follow().await,
+        ["logout"] => {
+            device.logout().await?;
+            json!({"signed_out":true})
+        }
+        _ => bail!("Use queue MESSAGE, sync, follow, history or logout."),
+    };
+    println!("{result}");
+    Ok(())
+}
 
-const HELP: &str = "Meeseeks Core · Chief of Staff
+const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks                       Chat locally, attaching if the service is running
   meeseeks login                 Sign in to this profile with ChatGPT
   meeseeks pair DIR              Create a private local test device
+  meeseeks invite FILE.meeseeks  Save a single-use invitation for five minutes
+  meeseeks join FILE.meeseeks DIR   Pair a new HTTPS client
   meeseeks devices | revoke ID   List or revoke paired devices
   meeseeks device DIR queue MSG  Save a message offline
   meeseeks device DIR sync | follow | history
-  meeseeks start | serve         Start detached or serve in this terminal
+  meeseeks device DIR logout     Revoke this device and clear its cache
+  meeseeks start | serve [--https PORT]  Enable HTTPS only on 127.0.0.1
+  meeseeks serve --listen IP:PORT --host HOST   Serve paired devices at an explicit address
+  meeseeks reset-devices         Invalidate all device credentials after an offline restore
   meeseeks status | stop         Inspect the service or stop it while idle
   meeseeks submit [--id ID] [MESSAGE]   Queue one message (or read stdin)
   meeseeks jobs                  List the latest 20 receipts
@@ -29,18 +51,41 @@ pub async fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     if let ["device", dir, rest @ ..] = &args[..] {
-        return device::run(Path::new(dir), rest).await;
+        return device(Path::new(dir), rest).await;
+    }
+    if let ["join", file, dir] = &args[..] {
+        let id = pairing::join(Path::new(file), Path::new(dir)).await?;
+        println!("{}", serde_json::json!({"id":id}));
+        return Ok(());
     }
     let home = State::home()?;
     private_home(&home)?;
     let home = home.as_path();
     let response = match &args[..] {
+        ["invite", file] => {
+            let key = pairing::secret();
+            let endpoint = serde_json::from_value(
+                exchange(
+                    home,
+                    Request::Invite {
+                        digest: fingerprint(&key),
+                    },
+                )
+                .await?,
+            )?;
+            pairing::invite(Path::new(file), endpoint, key)?;
+            serde_json::json!({"expires_in_seconds":300})
+        }
         ["pair", dir] => {
-            let id = device::create(Path::new(dir), home)?;
+            let id = pairing::local(Path::new(dir), home)?;
             exchange(home, Request::Pair { id }).await?
         }
         ["devices"] => exchange(home, Request::Devices).await?,
         ["revoke", id] => exchange(home, Request::Revoke { id: id.to_string() }).await?,
+        ["reset-devices"] => service::reset_devices(home).await?,
+        ["serve", "--listen", address, "--host", host] => {
+            return service::serve(home, Some((address.parse()?, host.to_string()))).await;
+        }
         ["login"] => {
             let state = State::open(home).await?;
             ensure!(
@@ -54,11 +99,32 @@ pub async fn run(args: &[String]) -> Result<()> {
             ensure!(status.success(), "Codex sign-in failed.");
             return Ok(());
         }
-        ["start"] => start(home).await?,
-        ["serve"] => return service::serve(home).await,
-        ["serve", "--detached"] => {
-            rustix::process::setsid()?;
-            return service::serve(home).await;
+        [mode @ ("start" | "serve"), options @ ..] => {
+            let (detached, options) = match options {
+                ["--detached", rest @ ..] if *mode == "serve" => (true, rest),
+                _ => (false, options),
+            };
+            let port = match options {
+                [] => None,
+                ["--https", port] => Some(port.parse::<u16>()?),
+                _ => bail!("{HELP}"),
+            };
+            if *mode == "serve" {
+                if detached {
+                    rustix::process::setsid()?;
+                }
+                return service::serve(
+                    home,
+                    port.map(|port| {
+                        (
+                            (std::net::Ipv4Addr::LOCALHOST, port).into(),
+                            "127.0.0.1".to_owned(),
+                        )
+                    }),
+                )
+                .await;
+            }
+            start(home, port).await?
         }
         ["status"] => exchange(home, Request::Status).await?,
         ["stop"] => exchange(home, Request::Stop).await?,
@@ -104,12 +170,27 @@ pub async fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn start(home: &Path) -> Result<Value> {
+async fn start(home: &Path, port: Option<u16>) -> Result<Value> {
+    let check = |info: Value| -> Result<Value> {
+        if let Some(port) = port {
+            ensure!(
+                info["https_port"]
+                    .as_u64()
+                    .is_some_and(|bound| port == 0 || bound == port as u64),
+                "The running service does not use the requested HTTPS port. Check status."
+            );
+        }
+        Ok(info)
+    };
     if let Ok(info) = exchange(home, Request::Status).await {
-        return Ok(info);
+        return check(info);
     }
-    let mut child = Command::new(std::env::current_exe()?)
-        .args(["serve", "--detached"])
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args(["serve", "--detached"]);
+    if let Some(port) = port {
+        command.arg("--https").arg(port.to_string());
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -117,7 +198,7 @@ async fn start(home: &Path) -> Result<Value> {
     for _ in 0..100 {
         sleep(Duration::from_millis(40)).await;
         if let Ok(info) = exchange(home, Request::Status).await {
-            return Ok(info);
+            return check(info);
         }
         if child.try_wait()?.is_some() {
             break;
@@ -153,9 +234,16 @@ async fn submit(home: &Path, id: Option<&str>, prompt: String) -> Result<Value> 
     if id.is_none() {
         eprintln!("Request {request}");
     }
-    exchange(home, Request::Submit { request, prompt })
-        .await
-        .context("If delivery is uncertain, repeat submit with the same --id and exact message.")
+    exchange(
+        home,
+        Request::Submit {
+            request,
+            prompt,
+            image: None,
+        },
+    )
+    .await
+    .context("If delivery is uncertain, repeat submit with the same --id and exact message.")
 }
 
 async fn wait(home: &Path, id: i64) -> Result<()> {
@@ -197,7 +285,7 @@ pub async fn chat(home: &Path) -> Result<()> {
     let jobs = exchange(home, Request::Jobs).await?;
     let tty = io::stdin().is_terminal();
     if tty {
-        println!("Chief of Staff · attached · /jobs, /show N or /exit");
+        println!("Chad · Chief of Staff · attached · /jobs, /show N or /exit");
         if let Some(id) = jobs[0]["id"].as_i64() {
             let job: Job =
                 serde_json::from_value(exchange(home, Request::Job { id, wait: false }).await?)?;

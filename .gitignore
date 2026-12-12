@@ -4,6 +4,11 @@
 .env.*
 !.env.example
 *.pem
+*.p8
+*.p12
+*.mobileprovision
+*.provisionprofile
+*.entitlements.local
 *.key
 *.sqlite*
 *.db
@@ -11,6 +16,9 @@
 *.log
 /.codex/auth.json
 pairing.json
+pairing.pending
+tls-identity.json
+*.meeseeks
 **/runtime/auth.json
 /private/
 /data/

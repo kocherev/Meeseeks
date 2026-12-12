@@ -191,6 +191,12 @@ fn server() {
                 .contains("Keep it brief.")
         );
     }
+    assert!(
+        params["developerInstructions"]
+            .as_str()
+            .unwrap()
+            .contains("You are Chad")
+    );
     if case == "missing" {
         println!(
             "{}",

@@ -74,19 +74,68 @@ impl Devices {
     }
 }
 
-pub(super) async fn serve(listener: UnixListener, service: Arc<Service>) -> Result<()> {
+pub(super) async fn serve(
+    listener: UnixListener,
+    https: Option<tls::Listener>,
+    service: Arc<Service>,
+) -> Result<()> {
     let app = Router::new()
         .route("/v1/request", post(handle))
-        .layer(DefaultBodyLimit::max(REQUEST_LIMIT - 1))
-        .with_state(service);
-    axum::serve(listener, app).await?;
+        .layer(DefaultBodyLimit::max(
+            REQUEST_LIMIT + meeseeks_device::image::MAX_ENCODED,
+        ));
+    let local = axum::serve(listener, app.clone().with_state(service.clone()));
+    if let Some(https) = https {
+        let network = app
+            .route(
+                "/v1/redeem",
+                post(redeem).layer(DefaultBodyLimit::max(1024)),
+            )
+            .with_state(service);
+        tokio::select! {
+            result=local => result?,
+            result=https.serve(network) => result?,
+        }
+    } else {
+        local.await?;
+    }
     Ok(())
+}
+
+async fn redeem(
+    Shared(service): Shared<Arc<Service>>,
+    Json(payload): Json<Redemption>,
+) -> Result<StatusCode, StatusCode> {
+    if ![&payload.invitation, &payload.device_id]
+        .iter()
+        .all(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let store = service.store.lock().await;
+    if store.stopping.is_some() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let valid = store
+        .invitations
+        .redeem(
+            &fingerprint(&payload.invitation),
+            &payload.device_id,
+            now().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        )
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if valid {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
 }
 
 async fn handle(
     Shared(service): Shared<Arc<Service>>,
     headers: HeaderMap,
-    Json(request): Json<Request>,
+    request: axum::extract::Request,
 ) -> Result<impl axum::response::IntoResponse, StatusCode> {
     let token = headers
         .get(header::AUTHORIZATION)
@@ -94,17 +143,31 @@ async fn handle(
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|t| t.len() == 64)
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let result = service
-        .handle(request, Some(&fingerprint(token)))
+    let id = fingerprint(token);
+    // Check access before buffering an attachment. Recheck under the store lock before dispatch.
+    if !service
+        .store
+        .lock()
         .await
-        .map_err(|err| {
-            if err.is::<Denied>() {
-                StatusCode::UNAUTHORIZED
-            } else if err.is::<tokio::sync::TryAcquireError>() {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::BAD_REQUEST
-            }
-        })?;
+        .devices
+        .active(&id)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    use axum::extract::FromRequest;
+    let Json(request) = Json::<Request>::from_request(request, &())
+        .await
+        .map_err(|rejection| rejection.status())?;
+    let result = service.handle(request, Some(&id)).await.map_err(|err| {
+        if err.is::<Denied>() {
+            StatusCode::UNAUTHORIZED
+        } else if err.is::<tokio::sync::TryAcquireError>() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::BAD_REQUEST
+        }
+    })?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)))
 }
