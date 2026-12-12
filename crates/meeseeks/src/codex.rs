@@ -37,7 +37,8 @@ impl Codex {
     pub fn command(state: &crate::state::State) -> Command {
         let mut cmd = Command::new("codex");
         cmd.current_dir(&state.workspace)
-            .env_remove("MEESEEKS_APNS_CONFIG");
+            .env_remove("MEESEEKS_APNS_CONFIG")
+            .env_remove("MEESEEKS_HINDSIGHT_CONFIG");
         if let Some(home) = &state.runtime_home {
             cmd.env("CODEX_HOME", home).env("CODEX_SQLITE_HOME", home);
         }

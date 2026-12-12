@@ -105,6 +105,14 @@ pub const SCENES: &[Scene] = &[
         });
     }),
     ("lead-update", |s| batch_preview(s, "local", "")),
+    ("note-empty", |s| {
+        batch_preview(s, "failed", meeseeks_device::recall::EMPTY);
+        s.latest.jobs[0].prompt = "/recall onboarding".into();
+    }),
+    ("note-offline", |s| {
+        batch_preview(s, "failed", meeseeks_device::recall::UNAVAILABLE);
+        s.latest.jobs[0].prompt = "/recall onboarding".into();
+    }),
     ("lead-check", |s| batch_preview(s, "queued", "")),
     ("lead-problem", |s| {
         batch_preview(s, "failed", meeseeks_device::batch::INVALID)

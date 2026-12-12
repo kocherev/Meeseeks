@@ -9,7 +9,7 @@ Terminal ────────────┘         │
                         Jobs & history
 ```
 
-**v0.0.6 private pilot** · One owner · Chad and Sales · Read-only tools
+**v0.0.7 private pilot** · One owner · Chad and Sales · Read-only tools
 
 ## Try the terminal
 

@@ -72,9 +72,20 @@ impl Device {
             .context("Missing device schema version.")?
             .get(0)?;
         ensure!(
-            matches!(version, 0 | 1),
+            matches!(version, 0..=2),
             "Update Meeseeks to open this device."
         );
+        // Never reconstruct an empty queue under an existing version marker.
+        if version > 0 {
+            let schema = if version == 2 {
+                "SELECT agent,request,prompt,job,recall FROM outbox LIMIT 0"
+            } else {
+                "SELECT agent,request,prompt,job FROM outbox LIMIT 0"
+            };
+            db.prepare(schema)
+                .await
+                .context("Incomplete device queue. Restore the local cache.")?;
+        }
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS outbox (
         id INTEGER PRIMARY KEY, request TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, job INTEGER
@@ -123,6 +134,16 @@ impl Device {
                  PRAGMA user_version=1;
                  COMMIT;",
             ).await?;
+        }
+        if version < 2 {
+            // A message composed before /recall existed cannot opt into an external lookup.
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE outbox ADD COLUMN recall INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version=2;
+                 COMMIT;",
+            )
+            .await?;
         }
         Ok(Self {
             _lock: lock,
@@ -333,7 +354,7 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT o.id, o.request, o.prompt, a.data, o.agent FROM outbox o
+                "SELECT o.id, o.request, o.prompt, a.data, o.agent, o.recall FROM outbox o
              LEFT JOIN attachments a ON a.request=o.request WHERE o.job IS NULL",
                 (),
             )
@@ -365,11 +386,12 @@ impl Device {
             }
             while let Some(row) = next {
                 let id: i64 = row.get(0)?;
-                let request = Request::submission(
+                let request = Request::queued(
                     row.get::<String>(4)?.parse()?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
+                    row.get::<i64>(5)? == 1,
                 );
                 save_private(&dir.join(format!("message-{id}.json")), &request)?;
                 next = rows.next().await?;
@@ -447,8 +469,13 @@ impl Device {
             .await?;
         }
         tx.execute(
-            "INSERT INTO outbox(request,prompt,agent) VALUES(?1,?2,?3)",
-            (request.as_str(), prompt, agent.id()),
+            "INSERT INTO outbox(request,prompt,agent,recall) VALUES(?1,?2,?3,?4)",
+            (
+                request.as_str(),
+                prompt,
+                agent.id(),
+                i64::from(recall::question(prompt).is_some()),
+            ),
         )
         .await?;
         tx.commit().await?;
@@ -489,11 +516,11 @@ impl Device {
         Ok(serde_json::from_slice(&data)?)
     }
 
-    pub(crate) async fn pending(&self, qualification: bool) -> Result<Option<Request>> {
+    pub(crate) async fn pending(&self, commands: Commands) -> Result<Option<Request>> {
         let mut rows = self
             .db
             .query(
-                "SELECT o.request,o.prompt,a.data,o.agent FROM outbox o
+                "SELECT o.request,o.prompt,a.data,o.agent,o.recall FROM outbox o
              LEFT JOIN attachments a ON o.request=a.request
              WHERE o.job IS NULL AND o.agent IN (SELECT agent FROM agents WHERE known=1)
              ORDER BY o.id",
@@ -502,14 +529,15 @@ impl Device {
             .await?;
         while let Some(row) = rows.next().await? {
             let prompt: String = row.get(1)?;
-            if !qualification && batch::body(&prompt).is_some() {
+            if !commands.supports(&prompt) {
                 continue;
             }
-            return Ok(Some(Request::submission(
+            return Ok(Some(Request::queued(
                 row.get::<String>(3)?.parse()?,
                 row.get(0)?,
                 prompt,
                 row.get(2)?,
+                row.get::<i64>(4)? == 1,
             )));
         }
         Ok(None)
@@ -545,6 +573,7 @@ impl Device {
         let Request::Submit {
             agent,
             qualification,
+            recall,
             ref request,
             ..
         } = item
@@ -555,7 +584,7 @@ impl Device {
         match self.request(item).await {
             Ok(receipt) => Ok(Some((id, receipt))),
             Err(e)
-                if (qualification || agent != Agent::Chad)
+                if (qualification || recall.is_some() || agent != Agent::Chad)
                     && e.downcast_ref::<reqwest::Error>()
                         .and_then(reqwest::Error::status)
                         == Some(StatusCode::UNPROCESSABLE_ENTITY) =>
@@ -566,19 +595,22 @@ impl Device {
         }
     }
 
-    async fn flush(&self, mut qualification: bool) -> Result<usize> {
+    async fn flush(&self, mut commands: Commands) -> Result<usize> {
         let mut sent = 0;
-        while let Some(item) = self.pending(qualification).await? {
-            let batch = matches!(
-                &item,
-                Request::Submit {
-                    qualification: true,
-                    ..
-                }
-            );
+        while let Some(item) = self.pending(commands).await? {
+            let Request::Submit {
+                qualification,
+                recall,
+                ..
+            } = item
+            else {
+                unreachable!()
+            };
             let Some((id, receipt)) = self.submit_pending(item).await? else {
-                if batch {
-                    qualification = false;
+                if qualification {
+                    commands.qualification = false;
+                } else if recall.is_some() {
+                    commands.recall = false;
                 } else {
                     self.remember_agents(&[]).await?;
                 }
@@ -683,10 +715,10 @@ impl Device {
     }
 
     pub async fn sync(&self, follow: bool) -> Result<Value> {
-        let mut sent = self.flush(false).await?;
-        let mut checked_batches = false;
+        let mut sent = self.flush(Commands::default()).await?;
+        let mut checked = Commands::default();
         let mut after = self.cursor().await?;
-        let mut wait = follow && sent == 0 && self.pending(true).await?.is_none();
+        let mut wait = follow && sent == 0 && self.pending(Commands::ALL).await?.is_none();
         let mut gap_at = None;
         loop {
             let page: Updates = self
@@ -702,9 +734,9 @@ impl Device {
             let roster_changed = self.remember_agents(&page.agents).await?;
             let gap = self.apply(page.changes).await?;
             let cursor = self.cursor().await?;
-            let resumed = if !gap && (roster_changed || (page.qualification && !checked_batches)) {
-                checked_batches = true;
-                self.flush(page.qualification).await?
+            let resumed = if !gap && (roster_changed || page.commands != checked) {
+                checked = page.commands;
+                self.flush(checked).await?
             } else {
                 0
             };
@@ -841,6 +873,7 @@ mod tests {
                         let mut page = json!({"changes":[],"more":false,"agents":["chad","sales"]});
                         if supported {
                             page["qualification"] = json!(true);
+                            page["recall"] = json!(true);
                         }
                         Json(page)
                     }
@@ -850,6 +883,14 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let device = Device::open(&dir).await?;
         let key = device.queue("/qualify demo").await?;
+        let lookup = device.queue("/recall region").await?;
+        device
+            .db
+            .execute(
+                "INSERT INTO outbox(request,prompt,agent) VALUES('legacy','/recall old','chad')",
+                (),
+            )
+            .await?;
         device.queue("ordinary").await?;
         assert_eq!(device.sync(false).await?["sent"], 1);
         assert_eq!(sent.lock().unwrap()[0]["prompt"], "ordinary");
@@ -857,10 +898,15 @@ mod tests {
         drop(device);
         compatible.store(true, Ordering::SeqCst);
         let device = Device::open(&dir).await?;
-        assert_eq!(device.sync(false).await?["sent"], 1);
+        assert_eq!(device.sync(false).await?["sent"], 3);
         assert_eq!(device.sync(false).await?["sent"], 0);
         let log = sent.lock().unwrap();
-        assert_eq!(log.len(), 2);
+        assert_eq!(log.len(), 4);
+        assert_eq!(log[2]["request"], lookup["request"]);
+        assert_eq!(log[2]["recall"], true);
+        assert_eq!(log[3]["request"], "legacy");
+        assert_eq!(log[3]["recall"], false);
+        assert!(log[0].get("recall").is_none());
         assert_eq!(log[1]["request"], key["request"]);
         assert_eq!(log[1]["qualification"], true);
         assert!(log[0].get("qualification").is_none());
@@ -915,7 +961,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(device.pending(true).await?.is_none());
+        assert!(device.pending(Commands::ALL).await?.is_none());
         assert!(device.request_logout().await.is_err());
         upgraded.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(device.sync(false).await?["sent"], 1);
@@ -939,7 +985,7 @@ mod tests {
         let receipt = json!({"request":request,"id":8,"agent":"sales"});
         device.acknowledge(request, receipt.clone()).await?;
         device.acknowledge(request, receipt).await?;
-        assert!(device.pending(true).await?.is_none());
+        assert!(device.pending(Commands::ALL).await?.is_none());
         assert_eq!(device.agent_for_job(8).await?, Some(Agent::Sales));
         let chad = device.queue("Review").await?;
         let other = chad["request"].as_str().unwrap();
@@ -991,7 +1037,7 @@ mod tests {
         device.draft_for(Agent::Sales, "Prospects").await?;
         drop(device);
         let device = Device::open(&dir).await?;
-        let pending = serde_json::to_value(device.pending(true).await?.unwrap())?;
+        let pending = serde_json::to_value(device.pending(Commands::ALL).await?.unwrap())?;
         assert_eq!(
             pending,
             json!({"op":"submit","request":request,"prompt":"Review","agent":"sales"})

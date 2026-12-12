@@ -11,19 +11,24 @@ fn change(seq: i64, id: i64, agent: &str, status: &str) -> Change {
 }
 
 #[tokio::test]
-async fn future_cache_requires_a_newer_client() -> Result<()> {
+async fn future_or_incomplete_caches_cannot_be_opened() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = home.path().join("device");
     pairing::local(&dir, home.path())?;
-    {
-        let db = turso::Builder::new_local(dir.join("cache.db").to_str().unwrap())
-            .build()
-            .await?;
-        db.connect()?
-            .execute_batch("PRAGMA user_version=2;")
-            .await?;
+    for version in [3, 2] {
+        {
+            let db = turso::Builder::new_local(dir.join("cache.db").to_str().unwrap())
+                .build()
+                .await?;
+            db.connect()?
+                .execute_batch(&format!("PRAGMA user_version={version};"))
+                .await?;
+        }
+        assert!(
+            Device::open(&dir).await.is_err(),
+            "empty schema version {version}"
+        );
     }
-    assert!(Device::open(&dir).await.is_err());
     Ok(())
 }
 

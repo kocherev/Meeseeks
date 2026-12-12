@@ -74,6 +74,12 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
                 eprintln!("Start the service with `meeseeks start` to ask Sales for a review.");
                 continue;
             }
+            s if meeseeks_device::recall::question(s).is_some() => {
+                eprintln!(
+                    "Use meeseeks start for /recall. Ordinary chat uses matching local notes."
+                );
+                continue;
+            }
             "/retry" => {
                 let Some(previous) = retry.take() else {
                     eprintln!("No stopped message to retry.");

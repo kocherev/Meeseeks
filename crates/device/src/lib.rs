@@ -5,6 +5,7 @@ pub mod batch;
 pub mod image;
 pub mod pairing;
 pub mod reactions;
+pub mod recall;
 mod replica;
 pub mod session;
 pub use replica::{AccessDenied, Device};
@@ -44,10 +45,29 @@ pub struct Change {
     pub job: Job,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Commands {
+    pub qualification: bool,
+    pub recall: bool,
+}
+
+impl Commands {
+    pub const ALL: Self = Self {
+        qualification: true,
+        recall: true,
+    };
+
+    pub fn supports(self, prompt: &str) -> bool {
+        (self.qualification || batch::body(prompt).is_none())
+            && (self.recall || recall::question(prompt).is_none())
+    }
+}
+
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Updates {
-    #[serde(default)]
-    pub qualification: bool,
+    #[serde(flatten)]
+    pub commands: Commands,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<Agent>,
     pub changes: Vec<Change>,
@@ -97,6 +117,8 @@ pub enum Request {
     Submit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         qualification: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recall: Option<bool>,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
@@ -117,6 +139,15 @@ pub enum Request {
         scope: String,
         key: String,
         version: i64,
+    },
+    MemoryIndex {
+        scope: String,
+        key: String,
+        version: i64,
+    },
+    MemorySearch {
+        agent: Agent,
+        question: String,
     },
     MemoryList {
         scope: String,
@@ -167,8 +198,19 @@ impl Request {
         prompt: String,
         image: Option<String>,
     ) -> Self {
-        // An older server must reject a batch even if it rolls back after the last sync.
+        Self::queued(agent, request, prompt, image, true)
+    }
+
+    fn queued(
+        agent: Agent,
+        request: String,
+        prompt: String,
+        image: Option<String>,
+        allow_lookup: bool,
+    ) -> Self {
+        // Unknown fields also protect a client if the server rolls back after sync.
         Self::Submit {
+            recall: recall::question(&prompt).map(|_| allow_lookup),
             qualification: batch::body(&prompt).is_some(),
             agent,
             request,

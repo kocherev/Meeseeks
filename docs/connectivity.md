@@ -2,7 +2,7 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.6** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
+**Core v0.0.7** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
 
 | Path | Authority |
 | --- | --- |
@@ -18,6 +18,8 @@ The profile serves a single owner. Paired devices can read both conversations. E
 Clients send `x-meeseeks-agents: 1`. Updates name the available agents. An absent list means Chad only. An older client gets HTTP 426 before a page with a Sales event can enter its history. Its pairing remains valid. The updated app moves the locked credential to `pairing-v2.json` before opening an agent-aware cache. Leave the file name unchanged.
 
 Updates advertise `qualification: true` when the server supports [lead reviews](qualification.md). New clients hold lead requests until then. Ordinary chat can still sync. Each new submission of a lead batch carries the same flag so an older server rejects it even after a rollback. Core also recognizes the command from older clients. Upgrade the server before using this command.
+
+Updates advertise `recall: true` when [note search](memory.md) is supported. This covers local search. It says nothing about the availability of Hindsight. Only a new explicit `/recall` can carry permission to query the configured index. A migrated queue keeps that permission off. At acceptance Core records the destination with the job. A subsequent retry, server restart or configuration change cannot widen the original permission.
 
 ## What a user can trust
 

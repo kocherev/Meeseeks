@@ -50,6 +50,8 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks memory retire SCOPE TOPIC VERSION    Stop using a note
   meeseeks memory list SCOPE                   Show current notes and versions
   meeseeks memory recall AGENT QUESTION        Preview relevant notes
+  meeseeks memory index SCOPE TOPIC VERSION    Index one revision in Hindsight
+  meeseeks memory search AGENT QUESTION        Search with Hindsight and local notes
   meeseeks jobs                  List the latest 20 receipts
   meeseeks job N | wait N        Read job details or wait for the answer
   meeseeks events [AFTER] [--follow]    Replay status changes from a cursor";
@@ -57,7 +59,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
 pub async fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if matches!(&args[..], ["profile-format"]) {
-        println!("3");
+        println!("4");
         return Ok(());
     }
     if matches!(&args[..], ["help" | "--help" | "-h"]) {
@@ -216,6 +218,15 @@ fn memory_request(args: &[&str]) -> Result<Request> {
             key: key.to_string(),
             version: version.parse()?,
         },
+        ["index", scope, key, version] => Request::MemoryIndex {
+            scope: scope.to_string(),
+            key: key.to_string(),
+            version: version.parse()?,
+        },
+        ["search", agent, question] => Request::MemorySearch {
+            agent: agent.parse()?,
+            question: question.to_string(),
+        },
         ["list", scope] => Request::MemoryList {
             scope: scope.to_string(),
         },
@@ -223,7 +234,7 @@ fn memory_request(args: &[&str]) -> Result<Request> {
             agent: agent.parse()?,
             question: question.to_string(),
         },
-        _ => bail!("Use memory set, retire, list or recall. See meeseeks help."),
+        _ => bail!("Use memory set, retire, list, recall, index or search. See meeseeks help."),
     })
 }
 
@@ -270,6 +281,7 @@ async fn exchange(home: &Path, command: Request) -> Result<Value> {
             LONG_POLL + IO_LIMIT
         }
         Request::Stop => IO_LIMIT * 2,
+        Request::MemoryIndex { .. } => Duration::from_secs(25),
         _ => IO_LIMIT,
     };
     let mut socket = timeout(IO_LIMIT, UnixStream::connect(home.join("core.sock")))
@@ -401,9 +413,14 @@ pub async fn chat(home: &Path, agent: Agent) -> Result<()> {
                 Ok(id) => wait(home, id, Some(agent)).await,
                 Err(_) => Err(anyhow::anyhow!("Use /show N with a job number.")),
             },
-            s if s.starts_with('/') && meeseeks_device::batch::body(s).is_none() => Err(
-                anyhow::anyhow!("Use /jobs, /show N, /qualify demo or /exit."),
-            ),
+            s if s.starts_with('/')
+                && meeseeks_device::batch::body(s).is_none()
+                && meeseeks_device::recall::question(s).is_none() =>
+            {
+                Err(anyhow::anyhow!(
+                    "Use /jobs, /show N, /qualify demo, /recall or /exit."
+                ))
+            }
             _ => {
                 let receipt = submit(home, agent, None, line).await?;
                 let id = receipt["id"].as_i64().context("Missing job ID.")?;

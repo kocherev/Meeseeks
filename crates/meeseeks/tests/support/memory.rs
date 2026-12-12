@@ -1,6 +1,6 @@
 use super::*;
 
-fn put(home: &Path, scope: &str, key: &str, text: &str) {
+pub(super) fn put(home: &Path, scope: &str, key: &str, text: &str) {
     let mut cmd = cli(home)
         .args(["memory", "set", scope, key])
         .stdin(Stdio::piped())

@@ -38,3 +38,30 @@ An exact retry returns the same revision. A delayed edit cannot replace a newer 
 - The service keeps approved notes in the profile database. Notes have no device API. A reply can quote a fact, and every paired device can read both chat histories. Use separate installations for different owners. Never store passwords or credentials here.
 
 Run `cargo test --locked -p meeseeks --test memory` for the selection rules. The restart test checks both agents and device access. The [restore drill](operations.md) compares each set of notes after an encrypted restore.
+
+## Ask for a note in chat
+
+Send `/recall target market` in either chat. Use one line of up to 512 bytes without attachments. A reply says which sources Core checked. If no approved note fits, edit the question and try the exact topic. Core skips the model when no note matches. The question and reply stay in the selected conversation.
+
+## Optional Hindsight search
+
+The default setup works offline for note selection. Chat answers still need Codex. Ordinary messages, lead batches and the owner’s `memory recall` preview never query Hindsight.
+
+For broader matches, use a trusted Hindsight installation on the same server. Check which providers the installation sends data to before you enable it. Store the configuration outside the profile in a private file owned by the service user with mode `0600`. Set `MEESEEKS_HINDSIGHT_CONFIG` to its absolute path in the service environment before starting Core.
+
+```json
+{"url":"http://127.0.0.1:8888","chat_queries":false}
+```
+
+Use a numeric loopback address with a port. If the service requires a bearer token, add a `token` field to that file. Never commit it or put it in the profile. An invalid configuration leaves local search available. Keep the local port and account dedicated to this installation. Replacing the service behind the same address and credential is invisible to Core.
+
+1. Inspect the exact revision with `meeseeks memory list company`. The following example assumes version 1 is active.
+2. Run `meeseeks memory index company target-market 1` to [send that revision](https://hindsight.ai/oss/developer/api/retain). A confirmed retry does no network work. If the acknowledgement is lost, check the index before retrying. Core reuses the document ID.
+3. Run `meeseeks memory search sales 'Which state do we serve?'` to [search](https://hindsight.ai/oss/developer/api/recall) without a model turn. The result includes the source. Separate banks hold each agent’s notes and the company’s notes.
+4. Set `chat_queries` to `true` only if every paired device may send explicit `/recall` questions to this installation. Restart Core to apply the setting. Old clients and messages queued before the feature stay local. A retry cannot grant a search permission that the original receipt lacked.
+
+Core keeps exact topic matches first. It uses returned document IDs to select current, confirmed local text. It ignores remote prose, other roles, retired versions and shadowed company notes. If either search fails or exceeds one second, Core uses local matches only. Changing the URL or token requires fresh indexing for that destination.
+
+Editing or retiring a note blocks retrieval of the old revision. It does not delete copies in Hindsight, connected providers, earlier chats or backups. Manage those separately. Keep indexing disabled on restored test copies.
+
+The offline tests run a local HTTP fixture. They verify request scope, response checks, disconnection and retries. Evaluate meaning and ranking on your own approved index before relying on semantic search.

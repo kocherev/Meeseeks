@@ -7,7 +7,7 @@ use crate::{
     session::{Command, Message, Notice},
     view::Layout,
 };
-use meeseeks_device::batch;
+use meeseeks_device::{batch, recall};
 use rune::{El, Icon, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use soft_glass::MascotState;
 #[cfg(not(target_os = "ios"))]
@@ -294,6 +294,22 @@ pub fn recovery(s: &Chat, l: Layout, job: &Message) -> El {
         Help::new("Check the lead list", detail)
     } else {
         match (job.status.as_str(), job.output.as_str()) {
+            ("failed", recall::INVALID) => Help::new(
+                "One question at a time",
+                "Use /recall with one line of up to 512 bytes. Leave out files and images.",
+            ),
+            ("failed", recall::EMPTY) => Help::new(
+                "No matching note",
+                "Try the topic by name, like /recall target market.",
+            ),
+            ("failed", recall::UNAVAILABLE) => Help::new(
+                "Local notes are still here",
+                "I couldn’t reach the search index. Try the exact topic or check Hindsight.",
+            ),
+            ("local", _) if recall::question(&job.prompt).is_some() => Help::new(
+                "Question saved here",
+                "Update the server to search your notes. We’ll keep your question safe.",
+            ),
             ("local", _) => Help::new(
                 "Lead list saved here",
                 "Update the server. We’ll start the review when it reconnects.",

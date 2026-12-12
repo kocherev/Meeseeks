@@ -41,7 +41,7 @@ pub struct Snapshot {
     pub selected: Option<Agent>,
     pub located: Option<i64>,
     pub paired: bool,
-    pub qualification: bool,
+    pub commands: crate::Commands,
     pub sent: Option<String>,
     pub send_failed: bool,
     pub logout_failed: bool,
@@ -347,7 +347,7 @@ impl Conversation {
         rx: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Result<Action> {
         let cursor = device.cursor().await?;
-        let pending = device.pending(self.view.qualification).await?;
+        let pending = device.pending(self.view.commands).await?;
         let remote = async {
             tokio::time::sleep_until(self.next).await;
             if let Some(push) = &self.pending_push
@@ -585,8 +585,8 @@ impl Conversation {
                             } else {
                                 &page.agents
                             };
-                            let support_changed = self.view.qualification != page.qualification;
-                            self.view.qualification = page.qualification;
+                            let support_changed = self.view.commands != page.commands;
+                            self.view.commands = page.commands;
                             let roster_changed = self.view.agents != roster;
                             if roster_changed {
                                 device.remember_agents(roster).await?;
