@@ -144,6 +144,7 @@ async fn handle(
         .filter(|t| t.len() == 64)
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let id = fingerprint(token);
+    let multi_agent = headers.get("x-meeseeks-agents").is_some_and(|v| v == "1");
     // Check access before buffering an attachment. Recheck under the store lock before dispatch.
     if !service
         .store
@@ -169,5 +170,15 @@ async fn handle(
             StatusCode::BAD_REQUEST
         }
     })?;
+    // Older clients label every job as Chad's. Never skip an event or revoke their pairing.
+    if !multi_agent
+        && result["changes"].as_array().is_some_and(|changes| {
+            changes
+                .iter()
+                .any(|c| c["job"]["agent"] != Agent::Chad.id())
+        })
+    {
+        return Err(StatusCode::UPGRADE_REQUIRED);
+    }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)))
 }

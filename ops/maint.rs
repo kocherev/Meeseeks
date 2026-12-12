@@ -90,6 +90,15 @@ const CONTENTS: [&str; 5] = [
 const LOGIN_NAMES: [&str; 2] = ["auth.json", ".credentials.json"];
 
 fn validate(profile: &Path, restoring: bool) -> Result<()> {
+    // Older backups have only the original Chief of Staff workspace.
+    match profile.join("agents").symlink_metadata() {
+        Ok(meta) => require(
+            meta.is_dir() && meta.mode() & 0o077 == 0,
+            "Expected private agent workspaces.",
+        )?,
+        Err(error) if error.kind() == ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
     for name in CONTENTS {
         let meta = profile.join(name).symlink_metadata()?;
         let valid = match name {
@@ -156,6 +165,8 @@ fn backup(profile: &Path) -> Result<()> {
         if name.as_encoded_bytes().starts_with(b"core.db-") {
             require(entry.file_type()?.is_file(), "Unexpected database sidecar.")?;
             command.arg(name);
+        } else if name == "agents" {
+            command.arg(name);
         }
     }
     check(command.args(CONTENTS))
@@ -205,17 +216,30 @@ fn activate(profile: &Path, root: &Path, release: &str) -> Result<()> {
             "Untrusted release path.",
         )?;
     }
-    let artifacts = ["meeseeks", "codex", "health", "maint", "meeseeks.service"];
+    // An earlier worker can claim Sales jobs as Chad. Never activate it in place.
+    let artifacts = [
+        "meeseeks",
+        "codex",
+        "health",
+        "maint",
+        "meeseeks.service",
+        "PROFILE_FORMAT",
+    ];
     for name in artifacts.into_iter().chain(["SHA256SUMS"]) {
         let meta = bundle.join(name).symlink_metadata()?;
         require(
             meta.is_file()
                 && meta.uid() == owner
                 && meta.mode() & 0o022 == 0
-                && (matches!(name, "SHA256SUMS" | "meeseeks.service") || meta.mode() & 0o111 != 0),
+                && (matches!(name, "SHA256SUMS" | "meeseeks.service" | "PROFILE_FORMAT")
+                    || meta.mode() & 0o111 != 0),
             "Invalid release artifact.",
         )?;
     }
+    require(
+        fs::read(bundle.join("PROFILE_FORMAT"))? == b"2\n",
+        "Use a release with a compatible profile format.",
+    )?;
     let actual = Command::new("sha256sum")
         .current_dir(&bundle)
         .args(artifacts)

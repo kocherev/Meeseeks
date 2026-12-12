@@ -1,7 +1,7 @@
-//! A private profile owns exactly one conversation and its request ID namespace.
+//! A profile has one ordered event log. Each agent claims only its own work.
 
 use anyhow::{Context, Result, ensure};
-use meeseeks_device::{CHANGES_LIMIT, Change, PAGE, Updates, image};
+use meeseeks_device::{Agent, CHANGES_LIMIT, Change, PAGE, Updates, image};
 pub use meeseeks_device::{Event, Job};
 use turso::{Connection, Row};
 
@@ -9,6 +9,7 @@ mod reactions;
 
 fn from_row(row: Row) -> Result<Job> {
     Ok(Job {
+        agent: row.get::<String>(6)?.parse()?,
         id: row.get(0)?,
         request: row.get(1)?,
         prompt: row.get(2)?,
@@ -53,14 +54,29 @@ impl Ledger {
         .await?;
         let mut table = db.query("PRAGMA table_info(jobs)", ()).await?;
         let mut attachment = false;
+        let mut has_agent = false;
         while let Some(row) = table.next().await? {
-            attachment |= row.get::<String>(1)? == "image";
+            let name = row.get::<String>(1)?;
+            attachment |= name == "image";
+            has_agent |= name == "agent";
         }
         drop(table);
         if !attachment {
             db.execute("ALTER TABLE jobs ADD COLUMN image TEXT", ())
                 .await?;
         }
+        if !has_agent {
+            db.execute(
+                "ALTER TABLE jobs ADD COLUMN agent TEXT NOT NULL DEFAULT 'chad'",
+                (),
+            )
+            .await?;
+        }
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS agent_queue ON jobs(agent,status,id)",
+            (),
+        )
+        .await?;
         Ok(Self { db })
     }
 
@@ -74,6 +90,16 @@ impl Ledger {
         prompt: &str,
         image: Option<&str>,
     ) -> Result<Job> {
+        self.accept_for(Agent::Chad, request, prompt, image).await
+    }
+
+    pub async fn accept_for(
+        &mut self,
+        agent: Agent,
+        request: &str,
+        prompt: &str,
+        image: Option<&str>,
+    ) -> Result<Job> {
         if let Some(value) = image {
             image::validate(value)?;
         }
@@ -81,14 +107,14 @@ impl Ledger {
         ensure!(!prompt.trim().is_empty(), "Missing message.");
         self.db
             .execute(
-                "INSERT INTO jobs(request,prompt,image) VALUES (?1,?2,?3) ON CONFLICT(request) DO NOTHING",
-                (request, prompt,image),
+                "INSERT INTO jobs(request,prompt,image,agent) VALUES (?1,?2,?3,?4) ON CONFLICT(request) DO NOTHING",
+                (request, prompt,image,agent.id()),
             )
             .await?;
         let mut rows = self
             .db
             .query(
-                "SELECT id,request,prompt,status,output,image IS NOT NULL FROM jobs WHERE request=?1 AND image IS ?2",
+                "SELECT id,request,prompt,status,output,image IS NOT NULL,agent FROM jobs WHERE request=?1 AND image IS ?2",
                 (request,image),
             )
             .await?;
@@ -98,7 +124,7 @@ impl Ledger {
                 .context("Request not found or attachment differs.")?,
         )?;
         ensure!(
-            job.prompt == prompt,
+            job.agent == agent && job.prompt == prompt,
             "This request ID belongs to a different message."
         );
         Ok(job)
@@ -133,12 +159,12 @@ impl Ledger {
         }
         let mut rows=self.db.query(
             "SELECT j.id,j.request,j.prompt,e.status,CASE WHEN e.status IN ('queued','running') THEN '' ELSE j.output END,
-            j.image IS NOT NULL,e.seq FROM events e JOIN jobs j ON e.job=j.id
+            j.image IS NOT NULL,j.agent,e.seq FROM events e JOIN jobs j ON e.job=j.id
             WHERE e.seq>?1 ORDER BY e.seq LIMIT ?2",(after,PAGE+1)).await?;
         let mut result = Updates::default();
         let mut bytes = 0;
         while let Some(row) = rows.next().await? {
-            let seq = row.get(6)?;
+            let seq = row.get(7)?;
             let change = Change {
                 seq,
                 job: from_row(row)?,
@@ -157,16 +183,19 @@ impl Ledger {
         Ok(result)
     }
 
-    /// Only one turn can run in the profile's conversation at a time.
     pub async fn claim(&mut self) -> Result<Option<Job>> {
+        self.claim_for(Agent::Chad).await
+    }
+
+    pub async fn claim_for(&mut self, agent: Agent) -> Result<Option<Job>> {
         let mut rows = self
             .db
             .query(
                 "UPDATE jobs SET status='running'
-                 WHERE id=(SELECT id FROM jobs WHERE status='queued' ORDER BY id LIMIT 1)
-                 AND NOT EXISTS (SELECT 1 FROM jobs WHERE status='running')
-                 RETURNING id,request,prompt,status,output,image IS NOT NULL",
-                (),
+                 WHERE id=(SELECT id FROM jobs WHERE agent=?1 AND status='queued' ORDER BY id LIMIT 1)
+                 AND NOT EXISTS (SELECT 1 FROM jobs WHERE agent=?1 AND status='running')
+                 RETURNING id,request,prompt,status,output,image IS NOT NULL,agent",
+                [agent.id()],
             )
             .await?;
         let job = rows.next().await?.map(from_row).transpose()?;
@@ -208,7 +237,7 @@ impl Ledger {
         let mut rows = self
             .db
             .query(
-                "SELECT id,request,prompt,status,output,image IS NOT NULL FROM jobs WHERE id=?1",
+                "SELECT id,request,prompt,status,output,image IS NOT NULL,agent FROM jobs WHERE id=?1",
                 [id],
             )
             .await?;
@@ -216,12 +245,16 @@ impl Ledger {
     }
 
     pub async fn recent(&mut self, limit: i64) -> Result<Vec<Job>> {
+        self.recent_for(None, limit).await
+    }
+
+    pub async fn recent_for(&mut self, agent: Option<Agent>, limit: i64) -> Result<Vec<Job>> {
         ensure!(limit > 0, "Expected a positive limit.");
         let mut rows = self
             .db
             .query(
-                "SELECT id,request,prompt,status,output,image IS NOT NULL FROM jobs ORDER BY id DESC LIMIT ?1",
-                [limit],
+                "SELECT id,request,prompt,status,output,image IS NOT NULL,agent FROM jobs WHERE (?2 IS NULL OR agent=?2) ORDER BY id DESC LIMIT ?1",
+                (limit,agent.map(Agent::id)),
             )
             .await?;
         let mut jobs = Vec::new();

@@ -1,7 +1,6 @@
 //! Private, newline-delimited Codex App Server connection.
 
 use std::collections::VecDeque;
-use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -92,20 +91,18 @@ impl Codex {
         Ok(())
     }
 
-    pub async fn open(
-        &mut self,
-        workspace: &Path,
-        saved: Option<&str>,
-        instructions: &str,
-    ) -> Result<String> {
+    pub async fn open(&mut self, state: &crate::state::State) -> Result<String> {
+        let workspace = &state.workspace;
+        let saved = state.thread_id.as_deref();
+        let instructions = &state.instructions;
         self.initialize().await?;
         let mut params = json!({
             "cwd":workspace, "sandbox":"read-only", "approvalPolicy":"never",
             "modelProvider":"openai", "config":self.disabled_integrations().await?,
             "developerInstructions":format!(
-                "You are Chad, my Chief of Staff in Meeseeks. This is a read-only conversation. \
+                "You are {}, my {} in Meeseeks. This is a read-only conversation. \
                 Work from what I share here. Never claim to have acted, checked a source, \
-                or scheduled anything without evidence.\n\n{instructions}")
+                or scheduled anything without evidence.\n\n{instructions}",state.agent.name(),state.agent.role())
         });
         let opened = if let Some(id) = saved {
             params["threadId"] = json!(id);

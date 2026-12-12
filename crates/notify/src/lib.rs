@@ -129,7 +129,7 @@ impl Apns {
             .header("apns-expiration", now.as_secs() + 3600)
             .header("apns-push-type", "alert")
             .json(&json!({
-                "aps":{"alert":{"title":"Chad","body":body},"sound":"default","thread-id":"chad"},
+                "aps":{"alert":{"title":"Meeseeks","body":body},"sound":"default","thread-id":"meeseeks"},
                 "job":job_id.to_string(), "route":route
             }))
             .send()

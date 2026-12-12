@@ -1,7 +1,9 @@
 use super::*;
 use crate::{codex::Codex, state::State, turn};
 use meeseeks::ledger::{Job, Ledger};
+use meeseeks_device::Agent;
 use serde_json::json;
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::FileTypeExt;
 use std::sync::Arc;
@@ -21,14 +23,14 @@ struct Store {
     devices: Devices,
     push: push::Outbox,
     invitations: invitations::Invitations,
-    active: Option<Active>,
+    active: HashMap<Agent, Active>,
     stopping: Option<UnixStream>,
 }
 
 struct Service {
     endpoint: Option<Endpoint>,
     store: Mutex<Store>,
-    work: Notify,
+    work: HashMap<Agent, Notify>,
     changed: watch::Sender<()>,
     device_waiters: tokio::sync::Semaphore,
 }
@@ -69,7 +71,13 @@ pub async fn reset_devices(home: &Path) -> Result<Value> {
 
 pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>) -> Result<()> {
     private_home(home)?;
-    let mut state = State::open(home).await?;
+    let state = State::open(home).await?;
+    let mut profiles = Vec::with_capacity(Agent::ALL.len());
+    for agent in Agent::ALL {
+        if agent != state.agent {
+            profiles.push(state.specialist(home, agent).await?);
+        }
+    }
     let https = match network {
         Some((addr, host)) => Some(tls::Listener::listen(home, addr, host).await?),
         None => None,
@@ -92,10 +100,10 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
             devices,
             push,
             invitations: invitations::Invitations::open(state.db.clone()).await?,
-            active: None,
+            active: HashMap::new(),
             stopping: None,
         }),
-        work: Notify::new(),
+        work: Agent::ALL.into_iter().map(|a| (a, Notify::new())).collect(),
         changed: watch::channel(()).0,
         device_waiters: tokio::sync::Semaphore::new(gateway::MAX_WAITERS),
     });
@@ -107,27 +115,42 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
             return Err(e);
         }
     };
-    let mut runtime = None;
+    // A new server must not replace these sockets while the last worker shuts down.
+    let profile_lock = state.profile_lock.clone();
+    profiles.push(state);
+    let mut workers = JoinSet::new();
+    for profile in profiles {
+        let server = service.clone();
+        workers.spawn(async move {
+            let mut runtime = None;
+            let result = server.worker(profile, &mut runtime).await;
+            if let Some(codex) = runtime {
+                codex.shutdown().await?;
+            }
+            result
+        });
+    }
     let result = tokio::select! {
         result = service.listen(listener) => result,
         result = push::dispatch(&service,apns) => result,
         result = gateway::serve(device_listener, https, service.clone()) => result,
-        result = service.worker(&mut state, &mut runtime) => result,
+        result = async {
+            while let Some(worker) = workers.join_next().await {
+                worker??;
+            }
+            Ok::<_, anyhow::Error>(())
+        } => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
     };
-    let shutdown = match runtime {
-        Some(codex) => codex.shutdown().await,
-        None => Ok(()),
-    };
+    workers.shutdown().await;
     fs::remove_file(path)?;
     fs::remove_file(device_path)?;
-    shutdown?;
     result?;
     let stopping = service.store.lock().await.stopping.take();
     if let Some(mut socket) = stopping {
         // Release the profile lock before acknowledging a clean stop.
         drop(service);
-        drop(state);
+        drop(profile_lock);
         let response: Response = Ok(json!({"stopped":true}));
         timeout(IO_LIMIT, send(&mut socket, &response, RESPONSE_LIMIT)).await??;
     }
@@ -154,13 +177,15 @@ impl Service {
                 };
                 let response: Response = if matches!(request, Request::Stop) {
                     let mut store = server.store.lock().await;
-                    if store.active.is_some() {
+                    if !store.active.is_empty() {
                         Err("Work is active. Wait for completion before stopping.".into())
                     } else if store.stopping.is_some() {
                         Err("Service is stopping.".into())
                     } else {
                         store.stopping = Some(socket);
-                        server.work.notify_one();
+                        for wake in server.work.values() {
+                            wake.notify_one();
+                        }
                         return;
                     }
                 } else {
@@ -193,7 +218,7 @@ impl Service {
                             | Request::Push { .. }
                             | Request::Logout
                             | Request::Job { .. }
-                            | Request::Jobs
+                            | Request::Jobs { .. }
                             | Request::Events { .. }
                     ) && store.devices.active(id).await?,
                     gateway::Denied
@@ -204,7 +229,7 @@ impl Service {
             match &request {
                 Request::Status => {
                     return Ok(
-                        json!({"pid":std::process::id(),"active":store.active.is_some(),
+                        json!({"pid":std::process::id(),"active":!store.active.is_empty(),
                         "https_port":self.endpoint.as_ref().map(|endpoint|endpoint.port),
                         "notifications":store.push.status().await?,
                         "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}),
@@ -242,7 +267,7 @@ impl Service {
                         .await;
                 }
                 Request::Cancel { id } => {
-                    if let Some(active) = store.active.as_ref().filter(|a| a.id == *id) {
+                    if let Some(active) = store.active.values().find(|a| a.id == *id) {
                         active.cancel.send_replace(true);
                     } else if store.ledger.cancel_queued(*id).await? {
                         self.changed.send_replace(());
@@ -266,6 +291,7 @@ impl Service {
                     reactions_after,
                 } => {
                     let mut page = store.ledger.changes(*after).await?;
+                    page.agents = Agent::ALL.to_vec();
                     // Leave the full reply budget available to existing timelines.
                     let reactions = match reactions_after {
                         Some(cursor) if page.changes.is_empty() => {
@@ -278,7 +304,7 @@ impl Service {
                     page.reactions = Some(reactions);
                     if *stream
                         && !page.more
-                        && let Some(active) = &store.active
+                        && let Some(active) = store.active.get(&Agent::Chad)
                     {
                         let (fragment, subscription) = active.follow(*seen);
                         page.live = fragment;
@@ -295,6 +321,7 @@ impl Service {
                 }
                 Request::Stop => unreachable!("stop transfers the client socket to serve"),
                 Request::Submit {
+                    agent,
                     request,
                     prompt,
                     image,
@@ -309,22 +336,26 @@ impl Service {
                     ensure!(prompt.len() < REQUEST_LIMIT, "Message too large.");
                     let job = store
                         .ledger
-                        .accept_with_image(request, prompt, image.as_deref())
+                        .accept_for(*agent, request, prompt, image.as_deref())
                         .await?;
                     if job.status == "queued" {
-                        self.work.notify_one();
+                        self.work[agent].notify_one();
                         self.changed.send_replace(());
                     }
                     return Ok(summary(job));
                 }
-                Request::Job { id, wait } => {
+                Request::Job { id, wait, agent } => {
                     let job = store.ledger.get(*id).await?.context("No such job.")?;
+                    ensure!(
+                        agent.is_none_or(|a| a == job.agent),
+                        "This job belongs to another agent."
+                    );
                     if !wait || expired || !matches!(job.status.as_str(), "queued" | "running") {
                         return Ok(serde_json::to_value(job)?);
                     }
                 }
-                Request::Jobs => {
-                    let jobs = store.ledger.recent(20).await?;
+                Request::Jobs { agent } => {
+                    let jobs = store.ledger.recent_for(*agent, 20).await?;
                     return Ok(Value::Array(jobs.into_iter().map(summary).collect()));
                 }
                 Request::Events { after, follow } => {
@@ -351,15 +382,16 @@ impl Service {
         }
     }
 
-    async fn worker(&self, state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
+    async fn worker(&self, mut state: State, runtime: &mut Option<Codex>) -> Result<()> {
+        let agent = state.agent;
         loop {
             let mut store = self.store.lock().await;
             if store.stopping.is_some() {
                 return Ok(());
             }
-            let Some(job) = store.ledger.claim().await? else {
+            let Some(job) = store.ledger.claim_for(agent).await? else {
                 drop(store);
-                self.work.notified().await;
+                self.work[&agent].notified().await;
                 continue;
             };
             let (active, cancel) = Active::start(job.id);
@@ -368,13 +400,13 @@ impl Service {
             } else {
                 None
             };
-            store.active = Some(active.clone());
+            store.active.insert(agent, active.clone());
             drop(store);
             self.changed.send_replace(());
 
             let (status, output) = self
                 .execute(
-                    state,
+                    &mut state,
                     runtime,
                     &job.prompt,
                     active,
@@ -389,12 +421,12 @@ impl Service {
             }
             let mut store = self.store.lock().await;
             store.ledger.finish(job.id, status, &output).await?;
-            if status == "failed" && store.active.as_ref().is_some_and(|a| *a.cancel.borrow()) {
+            if status == "failed" && store.active.get(&agent).is_some_and(|a| *a.cancel.borrow()) {
                 store.push.suppress(job.id).await?;
             } else {
                 store.push.wake();
             }
-            store.active = None;
+            store.active.remove(&agent);
             self.changed.send_replace(());
         }
     }
@@ -411,13 +443,7 @@ impl Service {
         if runtime.is_none() {
             let opened = async {
                 let codex = runtime.insert(Codex::launch(state)?);
-                let id = codex
-                    .open(
-                        &state.workspace,
-                        state.thread_id.as_deref(),
-                        &state.instructions,
-                    )
-                    .await?;
+                let id = codex.open(state).await?;
                 if state.thread_id.is_none() {
                     // State and Ledger share the same Turso connection.
                     let _guard = self.store.lock().await;
@@ -454,5 +480,5 @@ impl Service {
 }
 
 fn summary(job: Job) -> Value {
-    json!({"id":job.id,"request":job.request,"status":job.status})
+    json!({"id":job.id,"request":job.request,"status":job.status,"agent":job.agent})
 }

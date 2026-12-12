@@ -4,10 +4,15 @@ use crate::{
     session::Command,
     view::{Layout, notice},
 };
+use meeseeks_device::Agent;
 use rune::{El, Haptic, ScrollSpec, col, el, row, text};
 #[cfg(not(target_os = "ios"))]
 use soft_glass::Switch;
 use soft_glass::{Button, MascotState, Segmented, Size, Theme, Variant};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Default, PartialEq, Clone, Copy)]
 pub struct Appearance {
@@ -17,6 +22,13 @@ pub struct Appearance {
 }
 
 impl Appearance {
+    fn initial(agent: Agent) -> Self {
+        match agent {
+            Agent::Chad => Self::default(),
+            Agent::Sales => Self::load("Sprout\nFluffy\nTeal"),
+        }
+    }
+
     // Store names so a new ordering of the gallery preserves the user's choice.
     pub fn load(value: &str) -> Self {
         let mut lines = value.lines();
@@ -45,11 +57,53 @@ impl Appearance {
     }
 }
 
+// Keep the original file for existing Chad installations.
+fn character_file(base: &Path, agent: Agent) -> PathBuf {
+    if agent == Agent::Chad {
+        base.to_owned()
+    } else {
+        base.with_file_name(format!("character-{}", agent.id()))
+    }
+}
+
+pub fn load_appearances(base: &Path) -> HashMap<Agent, Appearance> {
+    Agent::ALL
+        .into_iter()
+        .map(|agent| {
+            let look = std::fs::read_to_string(character_file(base, agent))
+                .map(|value| Appearance::load(&value))
+                .unwrap_or_else(|_| Appearance::initial(agent));
+            (agent, look)
+        })
+        .collect()
+}
+
 impl Chat {
-    fn save_appearance(&mut self) {
-        if let Some(path) = &self.preferences {
+    pub fn look(&self, agent: Agent) -> Appearance {
+        self.looks
+            .get(&agent)
+            .copied()
+            .unwrap_or_else(|| Appearance::initial(agent))
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.look(self.latest.agent)
+    }
+
+    pub fn change_appearance(&mut self, update: impl FnOnce(&mut Appearance)) {
+        if self.blocked() || self.page != Page::Settings {
+            return;
+        }
+        let agent = self.latest.agent;
+        let look = self
+            .looks
+            .entry(agent)
+            .or_insert_with(|| Appearance::initial(agent));
+        update(look);
+        if let Some(base) = &self.preferences {
+            let path = character_file(base, agent);
             let temporary = path.with_extension("new");
-            if std::fs::write(&temporary, self.appearance.encode())
+            if std::fs::write(&temporary, look.encode())
                 .and_then(|_| std::fs::rename(&temporary, path))
                 .is_err()
             {
@@ -70,11 +124,10 @@ fn materials(s: &Chat, t: Theme) -> El {
         "material",
         "Material",
         &items,
-        MATERIALS[s.appearance.material],
+        MATERIALS[s.appearance().material],
         |s: &mut Chat, name| {
             if let Some(index) = MATERIALS.iter().position(|&n| n == name) {
-                s.appearance.material = index;
-                s.save_appearance();
+                s.change_appearance(|look| look.material = index);
             }
         },
     )
@@ -83,8 +136,9 @@ fn materials(s: &Chat, t: Theme) -> El {
 
 fn colors(s: &Chat, t: Theme) -> El {
     let mut palette = row().key("colors").w_full().justify_between();
+    let appearance = s.appearance();
     for (i, &(name, hex)) in COLORS.iter().enumerate() {
-        let chosen = s.appearance.color == i;
+        let chosen = appearance.color == i;
         palette = palette.child(
             el().key(format!("color-{i}"))
                 .label(name)
@@ -110,8 +164,7 @@ fn colors(s: &Chat, t: Theme) -> El {
                         ),
                 )
                 .on_press_tx(move |s: &mut Chat, tx| {
-                    s.appearance.color = i;
-                    s.save_appearance();
+                    s.change_appearance(|look| look.color = i);
                     tx.haptic(Haptic::Selection);
                 }),
         );
@@ -120,6 +173,7 @@ fn colors(s: &Chat, t: Theme) -> El {
 }
 
 fn faces(s: &Chat, t: Theme, width: f32) -> El {
+    let appearance = s.appearance();
     let columns = if width >= 308. { 6. } else { 4. };
     let side = ((width + 6.) / columns).floor() - 6.;
     let mut gallery = row()
@@ -133,10 +187,10 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
         ..t
     };
     for (i, &name) in CHARACTERS.iter().enumerate() {
-        let chosen = s.appearance.character == i;
+        let chosen = appearance.character == i;
         let face = Appearance {
             character: i,
-            ..s.appearance
+            ..appearance
         };
         gallery = gallery.child(
             el().key(format!("face-{i}"))
@@ -160,8 +214,7 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
                     still,
                 ))
                 .on_press_tx(move |s: &mut Chat, tx| {
-                    s.appearance.character = i;
-                    s.save_appearance();
+                    s.change_appearance(|look| look.character = i);
                     tx.haptic(Haptic::Selection);
                 }),
         );
@@ -171,7 +224,7 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
 
 fn sign_out(l: Layout) -> El {
     let t = l.t;
-    let explanation = "Sync unsent messages first. Signing out clears saved messages and your draft on this device. Chad keeps working on tasks you’ve sent.";
+    let explanation = "Sync unsent messages first. Signing out clears all saved conversations and drafts on this device. Tasks you’ve sent keep running.";
     let cancel = Button::default()
         .view(t, "Cancel", |s: &mut Chat| s.page = Page::Settings)
         .key("cancel-logout");
@@ -180,7 +233,9 @@ fn sign_out(l: Layout) -> El {
         ..Default::default()
     }
     .view(t, "Sign out", |s: &mut Chat| {
-        s.dispatch(Command::Logout);
+        if s.page == Page::SignOut {
+            s.dispatch(Command::Logout);
+        }
     })
     .key("confirm-logout");
     col()
@@ -225,7 +280,7 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                     .center_y()
                     .self_center()
                     .child(avatar(
-                        s.appearance,
+                        s.appearance(),
                         s.images.as_ref(),
                         MascotState::Idle,
                         "chosen",
@@ -235,8 +290,8 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                     .child(
                         col()
                             .gap(2.)
-                            .child(text("Chad").font(l.heading()).color(t.ink))
-                            .child(text("Chief of Staff").font(l.body).color(t.ink_soft)),
+                            .child(text(s.latest.agent.name()).font(l.heading()).color(t.ink))
+                            .child(text(s.latest.agent.role()).font(l.body).color(t.ink_soft)),
                     ),
             )
             .child(materials(s, t))
@@ -260,7 +315,7 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                                 } else if s.latest.push_ready {
                                     "Ready on this device."
                                 } else {
-                                    "When Chad finishes or needs you."
+                                    "When an agent finishes or needs you."
                                 })
                                 .font(l.label)
                                 .color(t.ink_soft)

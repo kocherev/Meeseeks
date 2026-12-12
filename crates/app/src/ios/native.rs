@@ -12,7 +12,7 @@ use objc2::{
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_ui_kit::{UIApplication, UIView, UIWindow, UIWindowScene};
 use rune::{AppHandle, El, Live, Tx, el};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 pub(super) type Action = fn(&mut Chat, &mut Tx);
 
@@ -57,6 +57,7 @@ struct Slot {
 #[derive(Default)]
 struct Canvas {
     slots: Vec<Slot>,
+    generation: u64,
     scheduled: bool,
     blocked: bool,
     avatar: (Appearance, bool),
@@ -69,6 +70,7 @@ thread_local! {
     static APP: OnceCell<AppHandle<Chat>> = const { OnceCell::new() };
     static CANVAS: RefCell<Canvas> = RefCell::default();
     static WINDOW: RefCell<Weak<UIWindow>> = RefCell::default();
+    static MOUNTED: Cell<u64> = const { Cell::new(0) };
 }
 
 pub fn install(handle: AppHandle<Chat>) {
@@ -78,8 +80,9 @@ pub fn install(handle: AppHandle<Chat>) {
 pub(super) fn update(f: impl FnOnce(&mut Chat, &mut Tx) + Send + 'static) {
     APP.with(|app| {
         if let Some(handle) = app.get() {
+            let generation = MOUNTED.get();
             handle.update(move |chat, tx| {
-                if !chat.signing_out {
+                if chat.current(generation) {
                     f(chat, tx);
                 }
             });
@@ -102,6 +105,16 @@ impl Canvas {
     fn flush(&mut self) {
         self.scheduled = false;
         self.slots.retain(|slot| slot.visible);
+        // A UITextView owns its own IME, undo history and queued delegate calls.
+        // Recreate controls only when their conversation changes.
+        if MOUNTED.get() != self.generation {
+            for slot in &mut self.slots {
+                slot.control = None;
+                slot.last = None;
+            }
+            self.focus_draft = false;
+            MOUNTED.set(self.generation);
+        }
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
@@ -206,11 +219,12 @@ pub fn status_bottom() -> f32 {
 pub fn render(s: &Chat, build: impl FnOnce() -> El) -> El {
     CANVAS.with_borrow_mut(|canvas| {
         canvas.clips = false;
+        canvas.generation = s.routes.generation;
         canvas.avatar = (
-            s.appearance,
-            s.latest.connected && s.latest.jobs.iter().any(|job| job.status == "running"),
+            s.appearance(),
+            crate::roster::mood(s, s.latest.agent) == soft_glass::MascotState::Thinking,
         );
-        let blocked = s.picker.is_some();
+        let blocked = s.picker.is_some() || s.blocked();
         for slot in &mut canvas.slots {
             slot.visible = false;
         }

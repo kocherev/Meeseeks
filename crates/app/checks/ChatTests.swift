@@ -126,12 +126,33 @@ final class ChatTests: XCTestCase {
   func testRoster() {
     open("roster")
     let tile = app.buttons["agent-chad"]
+    let sales = app.buttons["agent-sales"]
     guard wait(tile, "roster") else { return }
     XCTAssertTrue(tile.label.contains("Chad"))
+    XCTAssertTrue(sales.label.contains("Sales"))
     shot("roster")
     tile.tap()
-    guard wait(app.textViews["message"], "selected") else { return }
+    let field = app.textViews["message"]
+    guard wait(field, "selected") else { return }
+    field.tap()
+    field.typeText("Keep this for Chad")
     shot("selected")
+    if !sales.exists { app.buttons["back"].tap() }
+    guard wait(sales, "sales") else { return }
+    sales.tap()
+    guard wait(field, "sales-field") else { return }
+    XCTAssertTrue(field.label.contains("Sales"))
+    XCTAssertFalse((field.value as? String)?.contains("Keep this for Chad") == true)
+    field.tap()
+    field.typeText("Keep this for Sales")
+    shot("sales")
+    if !tile.exists { app.buttons["back"].tap() }
+    guard wait(tile, "chad") else { return }
+    tile.tap()
+    guard wait(field, "restored-field") else { return }
+    XCTAssertTrue(field.label.contains("Chad"))
+    XCTAssertEqual(field.value as? String, "Keep this for Chad")
+    shot("restored")
   }
 
   func testCompletedReply() {

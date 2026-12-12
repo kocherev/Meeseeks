@@ -34,8 +34,11 @@ impl Device {
             pairing::confirmed(dir).await?,
             "This device has no confirmed pairing."
         );
-        let path = dir.join("pairing.json");
-        let lock = fs::File::open(&path)?;
+        let current_path = dir.join(pairing::CONFIRMED);
+        let legacy = dir.join(pairing::LEGACY);
+        let upgrading = legacy.try_exists()?;
+        let path = if upgrading { &legacy } else { &current_path };
+        let lock = fs::File::open(path)?;
         lock.try_lock()
             .context("Another client is using this device.")?;
         // Sign-out could have unlinked this credential between open and lock.
@@ -45,12 +48,33 @@ impl Device {
             (held.dev(), held.ino()) == (current.dev(), current.ino()),
             "Device pairing changed. Reopen this device."
         );
+        // Legacy clients ignore agent IDs. Move the locked credential before any Sales
+        // work can enter this cache so an old client cannot send it to Chad.
+        if upgrading {
+            ensure!(
+                !current_path.try_exists()?,
+                "Conflicting device credentials."
+            );
+            fs::rename(path, &current_path)?;
+            fs::File::open(dir)?.sync_all()?;
+        }
         let (http, url, token) = pairing::connect(dir)?;
         let db =
             turso::Builder::new_local(dir.join("cache.db").to_str().context("Use a UTF-8 path.")?)
                 .build()
                 .await?
                 .connect()?;
+        let version: i64 = db
+            .query("PRAGMA user_version", ())
+            .await?
+            .next()
+            .await?
+            .context("Missing device schema version.")?
+            .get(0)?;
+        ensure!(
+            matches!(version, 0 | 1),
+            "Update Meeseeks to open this device."
+        );
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS outbox (
         id INTEGER PRIMARY KEY, request TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, job INTEGER
@@ -71,14 +95,35 @@ impl Device {
     );
     CREATE INDEX IF NOT EXISTS reaction_messages ON reactions(request,side);
     CREATE INDEX IF NOT EXISTS reaction_pending ON reactions(sent,id);
-    CREATE TRIGGER IF NOT EXISTS clear_sent_draft AFTER INSERT ON outbox BEGIN
-        UPDATE settings SET draft='' WHERE draft=NEW.prompt;
-    END;
     CREATE TRIGGER IF NOT EXISTS release_attachment AFTER UPDATE OF job ON outbox WHEN NEW.job IS NOT NULL BEGIN
         DELETE FROM attachments WHERE request=NEW.request;
     END;",
         )
         .await?;
+        // The original schema had one conversation. Move its draft and tag every
+        // cached event and pending send together, before the first offline read.
+        if version == 0 {
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE inbox ADD COLUMN agent TEXT NOT NULL DEFAULT 'chad';
+                 ALTER TABLE outbox ADD COLUMN agent TEXT NOT NULL DEFAULT 'chad';
+                 CREATE UNIQUE INDEX accepted_job ON outbox(job) WHERE job IS NOT NULL;
+                 CREATE INDEX agent_history ON inbox(agent,job) WHERE result IS NOT NULL;
+                 CREATE INDEX agent_busy ON inbox(status,agent) WHERE result IS NOT NULL;
+                 CREATE TABLE agents(
+                     agent TEXT PRIMARY KEY, draft TEXT NOT NULL DEFAULT '', known INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO agents SELECT 'chad',draft,1 FROM settings;
+                 INSERT INTO agents(agent) VALUES('sales');
+                 UPDATE settings SET draft='';
+                 DROP TRIGGER IF EXISTS clear_sent_draft;
+                 CREATE TRIGGER clear_agent_draft AFTER INSERT ON outbox BEGIN
+                     UPDATE agents SET draft='' WHERE agent=NEW.agent AND draft=NEW.prompt;
+                 END;
+                 PRAGMA user_version=1;
+                 COMMIT;",
+            ).await?;
+        }
         Ok(Self {
             _lock: lock,
             dir: dir.to_owned(),
@@ -89,15 +134,93 @@ impl Device {
         })
     }
     pub async fn draft(&self, text: &str) -> Result<()> {
+        self.draft_for(Agent::Chad, text).await
+    }
+
+    pub async fn draft_for(&self, agent: Agent, text: &str) -> Result<()> {
         self.db
-            .execute("UPDATE settings SET draft=?1 WHERE id=1", [text])
+            .execute(
+                "UPDATE agents SET draft=?1 WHERE agent=?2",
+                (text, agent.id()),
+            )
             .await?;
         Ok(())
     }
+
+    pub async fn read_draft(&self, agent: Agent) -> Result<String> {
+        Ok(self
+            .db
+            .query("SELECT draft FROM agents WHERE agent=?1", [agent.id()])
+            .await?
+            .next()
+            .await?
+            .context("Missing agent draft.")?
+            .get(0)?)
+    }
+
+    pub async fn remember_agents(&self, agents: &[Agent]) -> Result<bool> {
+        let agents = if agents.is_empty() {
+            &[Agent::Chad][..]
+        } else {
+            agents
+        };
+        let changed = self.known_agents().await? != agents;
+        if changed {
+            self.db
+                .execute(
+                    "UPDATE agents SET known=agent IN (SELECT value FROM json_each(?1))",
+                    [serde_json::to_string(agents)?],
+                )
+                .await?;
+        }
+        Ok(changed)
+    }
+
+    pub async fn known_agents(&self) -> Result<Vec<Agent>> {
+        self.agent_list("SELECT agent FROM agents WHERE known=1 ORDER BY agent")
+            .await
+    }
+
+    pub async fn busy_agents(&self) -> Result<Vec<Agent>> {
+        self.agent_list(
+            "SELECT agent FROM outbox UNION
+             SELECT agent FROM inbox
+             WHERE result IS NOT NULL AND status IN ('queued','running') ORDER BY agent",
+        )
+        .await
+    }
+
+    async fn agent_list(&self, query: &str) -> Result<Vec<Agent>> {
+        let mut rows = self.db.query(query, ()).await?;
+        let mut agents = Vec::new();
+        while let Some(row) = rows.next().await? {
+            agents.push(row.get::<String>(0)?.parse()?);
+        }
+        Ok(agents)
+    }
+
+    pub async fn agent_for_job(&self, id: i64) -> Result<Option<Agent>> {
+        let mut rows = self
+            .db
+            .query(
+                "SELECT agent FROM inbox WHERE job=?1
+             UNION ALL SELECT agent FROM outbox WHERE job=?1 LIMIT 1",
+                [id],
+            )
+            .await?;
+        rows.next()
+            .await?
+            .map(|row| row.get::<String>(0)?.parse())
+            .transpose()
+    }
+
     pub async fn preferences(&self) -> Result<(String, bool)> {
         let row = self
             .db
-            .query("SELECT draft,alerts FROM settings WHERE id=1", ())
+            .query(
+                "SELECT a.draft,s.alerts FROM agents a, settings s WHERE a.agent='chad' AND s.id=1",
+                (),
+            )
             .await?
             .next()
             .await?
@@ -176,6 +299,7 @@ impl Device {
             .http
             .post(&self.url)
             .bearer_auth(&self.token)
+            .header("x-meeseeks-agents", "1")
             .timeout(IO_LIMIT * 2)
             .json(&Request::Logout)
             .send()
@@ -193,11 +317,17 @@ impl Device {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-        let draft = self.preferences().await?.0;
+        let mut drafts = Vec::new();
+        for agent in Agent::ALL {
+            let draft = self.read_draft(agent).await?;
+            if !draft.is_empty() {
+                drafts.push((agent, draft));
+            }
+        }
         let mut rows = self
             .db
             .query(
-                "SELECT o.id, o.request, o.prompt, a.data FROM outbox o
+                "SELECT o.id, o.request, o.prompt, a.data, o.agent FROM outbox o
              LEFT JOIN attachments a ON a.request=o.request WHERE o.job IS NULL",
                 (),
             )
@@ -208,24 +338,29 @@ impl Device {
             .query("SELECT id,edit FROM reactions WHERE sent=0 ORDER BY id", ())
             .await?;
         let mut reaction = edits.next().await?;
-        let recover = next.is_some() || !draft.is_empty() || reaction.is_some();
+        let recover = next.is_some() || !drafts.is_empty() || reaction.is_some();
         if recover {
             let dir = self
                 .dir
                 .with_file_name(format!("unsent-{}", Uuid::new_v4()));
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
-            if !draft.is_empty() {
+            for (agent, draft) in drafts {
+                let filename = match agent {
+                    Agent::Chad => "draft.txt",
+                    Agent::Sales => "draft-sales.txt",
+                };
                 let mut file = fs::File::options()
                     .mode(0o600)
                     .write(true)
                     .create_new(true)
-                    .open(dir.join("draft.txt"))?;
+                    .open(dir.join(filename))?;
                 file.write_all(draft.as_bytes())?;
                 file.sync_all()?;
             }
             while let Some(row) = next {
                 let id: i64 = row.get(0)?;
                 let request = Request::Submit {
+                    agent: row.get::<String>(4)?.parse()?,
                     request: row.get(1)?,
                     prompt: row.get(2)?,
                     image: row.get(3)?,
@@ -256,7 +391,7 @@ impl Device {
             "cache.db-shm",
             "cache.db-journal",
             "cache.db",
-            "pairing.json",
+            pairing::CONFIRMED,
         ] {
             if let Err(e) = fs::remove_file(self.dir.join(name))
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -271,6 +406,19 @@ impl Device {
     }
 
     pub async fn enqueue(&self, prompt: &str, path: Option<&Path>) -> Result<Value> {
+        self.enqueue_for(Agent::Chad, prompt, path).await
+    }
+
+    pub async fn enqueue_for(
+        &self,
+        agent: Agent,
+        prompt: &str,
+        path: Option<&Path>,
+    ) -> Result<Value> {
+        ensure!(
+            agent == Agent::Chad || self.known_agents().await?.contains(&agent),
+            "Connect to a server with this agent and sync first."
+        );
         let attachment = path.map(image::read).transpose()?;
         let prompt = if prompt.trim().is_empty() && attachment.is_some() {
             "Describe this image."
@@ -280,6 +428,7 @@ impl Device {
         ensure!(!prompt.trim().is_empty(), "Enter a message.");
         let request = Uuid::new_v4().to_string();
         let payload = Request::Submit {
+            agent,
             request: request.clone(),
             prompt: prompt.to_owned(),
             image: None,
@@ -297,12 +446,12 @@ impl Device {
             .await?;
         }
         tx.execute(
-            "INSERT INTO outbox(request,prompt) VALUES(?1,?2)",
-            (request.as_str(), prompt),
+            "INSERT INTO outbox(request,prompt,agent) VALUES(?1,?2,?3)",
+            (request.as_str(), prompt, agent.id()),
         )
         .await?;
         tx.commit().await?;
-        Ok(json!({"request":request,"status":"local"}))
+        Ok(json!({"request":request,"agent":agent,"status":"local"}))
     }
 
     pub(crate) async fn request<T: DeserializeOwned>(&self, request: Request) -> Result<T> {
@@ -311,6 +460,7 @@ impl Device {
             .http
             .post(&self.url)
             .bearer_auth(&self.token)
+            .header("x-meeseeks-agents", "1")
             .timeout(if wait {
                 LONG_POLL + IO_LIMIT
             } else {
@@ -339,13 +489,21 @@ impl Device {
     }
 
     pub(crate) async fn pending(&self) -> Result<Option<Request>> {
-        let mut rows=self.db.query(
-            "SELECT o.request,o.prompt,a.data FROM outbox o LEFT JOIN attachments a ON o.request=a.request
-             WHERE o.job IS NULL ORDER BY o.id LIMIT 1",()).await?;
+        let mut rows = self
+            .db
+            .query(
+                "SELECT o.request,o.prompt,a.data,o.agent FROM outbox o
+             LEFT JOIN attachments a ON o.request=a.request
+             WHERE o.job IS NULL AND o.agent IN (SELECT agent FROM agents WHERE known=1)
+             ORDER BY o.id LIMIT 1",
+                (),
+            )
+            .await?;
         let Some(row) = rows.next().await? else {
             return Ok(None);
         };
         Ok(Some(Request::Submit {
+            agent: row.get::<String>(3)?.parse()?,
             request: row.get(0)?,
             prompt: row.get(1)?,
             image: row.get(2)?,
@@ -358,20 +516,55 @@ impl Device {
             .as_i64()
             .filter(|id| *id > 0)
             .context("Missing job ID.")?;
-        self.db
-            .execute("UPDATE outbox SET job=?1 WHERE request=?2", (id, request))
+        let agent: Agent = receipt
+            .get("agent")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let matched = self
+            .db
+            .execute(
+                "UPDATE outbox SET job=?1 WHERE request=?2 AND agent=?3 AND (job IS NULL OR job=?1)
+             AND NOT EXISTS (SELECT 1 FROM inbox WHERE job=?1 AND agent<>?3)",
+                (id, request, agent.id()),
+            )
             .await?;
+        ensure!(matched == 1, "Receipt does not match the pending message.");
         Ok(())
+    }
+
+    // A pre-roster server rejects the extra field before accepting the request.
+    // Refresh its roster without losing this request or blocking the other queue.
+    pub(crate) async fn submit_pending(&self, item: Request) -> Result<Option<(String, Value)>> {
+        let Request::Submit {
+            agent, ref request, ..
+        } = item
+        else {
+            unreachable!()
+        };
+        let id = request.clone();
+        match self.request(item).await {
+            Ok(receipt) => Ok(Some((id, receipt))),
+            Err(e)
+                if agent != Agent::Chad
+                    && e.downcast_ref::<reqwest::Error>()
+                        .and_then(reqwest::Error::status)
+                        == Some(StatusCode::UNPROCESSABLE_ENTITY) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn flush(&self) -> Result<usize> {
         let mut sent = 0;
         while let Some(item) = self.pending().await? {
-            let Request::Submit { ref request, .. } = item else {
-                unreachable!()
+            let Some((id, receipt)) = self.submit_pending(item).await? else {
+                self.remember_agents(&[]).await?;
+                continue;
             };
-            let id = request.clone();
-            let receipt = self.request(item).await?;
             self.acknowledge(&id, receipt).await?;
             sent += 1;
         }
@@ -436,14 +629,28 @@ impl Device {
                 "Invalid job snapshot."
             );
             let result = serde_json::to_string(&job)?;
+            let agent = job.agent.id();
+            let mut conflict = tx
+                .query(
+                    "SELECT 1 FROM inbox WHERE job=?1 AND agent<>?2
+                 UNION ALL SELECT 1 FROM outbox
+                 WHERE (request=?3 AND (agent<>?2 OR job<>?1)) OR (job=?1 AND request<>?3) LIMIT 1",
+                    (job.id, agent, job.request.as_str()),
+                )
+                .await?;
+            ensure!(
+                conflict.next().await?.is_none(),
+                "Job does not match the conversation."
+            );
+            drop(conflict);
             tx.execute(
                 "UPDATE inbox SET result=NULL WHERE job=?1 AND result IS NOT NULL",
                 [job.id],
             )
             .await?;
             tx.execute(
-                "INSERT INTO inbox(seq,job,status,result) VALUES(?1,?2,?3,?4)",
-                (change.seq, job.id, job.status, result),
+                "INSERT INTO inbox(seq,job,status,result,agent) VALUES(?1,?2,?3,?4,?5)",
+                (change.seq, job.id, job.status, result, agent),
             )
             .await?;
             tx.execute(
@@ -457,7 +664,7 @@ impl Device {
     }
 
     pub async fn sync(&self, follow: bool) -> Result<Value> {
-        let sent = self.flush().await?;
+        let mut sent = self.flush().await?;
         let mut after = self.cursor().await?;
         let mut wait = follow && sent == 0;
         let mut gap_at = None;
@@ -472,14 +679,22 @@ impl Device {
                 })
                 .await?;
             wait = false;
+            let roster_changed = self.remember_agents(&page.agents).await?;
             let gap = self.apply(page.changes).await?;
             let cursor = self.cursor().await?;
+            let resumed = if !gap && roster_changed {
+                self.flush().await?
+            } else {
+                0
+            };
             if gap {
                 ensure!(
                     gap_at != Some(cursor),
                     "Persistent gap after event {cursor}."
                 );
                 gap_at = Some(cursor);
+            } else if resumed > 0 {
+                sent += resumed;
             } else if !page.more {
                 return Ok(json!({"cursor":cursor,"sent":sent}));
             } else {
@@ -490,12 +705,16 @@ impl Device {
     }
 
     pub async fn timeline(&self, limit: i64) -> Result<Vec<Job>> {
+        self.timeline_for(Agent::Chad, limit).await
+    }
+
+    pub async fn timeline_for(&self, agent: Agent, limit: i64) -> Result<Vec<Job>> {
         ensure!(limit > 0, "Invalid history limit.");
         let mut rows = self
             .db
             .query(
-                "SELECT result FROM inbox WHERE result IS NOT NULL ORDER BY job DESC LIMIT ?1",
-                [limit],
+                "SELECT result FROM inbox WHERE agent=?1 AND result IS NOT NULL ORDER BY job DESC LIMIT ?2",
+                (agent.id(), limit),
             )
             .await?;
         let mut jobs = Vec::new();
@@ -503,12 +722,20 @@ impl Device {
             jobs.push(serde_json::from_str(&row.get::<String>(0)?)?);
         }
         jobs.reverse();
-        let mut pending=self.db.query(
-            "SELECT o.request,o.prompt,o.job,a.request IS NOT NULL FROM outbox o LEFT JOIN attachments a ON a.request=o.request
-             WHERE o.job IS NULL OR NOT EXISTS (SELECT 1 FROM inbox i WHERE i.job=o.job) ORDER BY o.id",()).await?;
+        let mut pending = self
+            .db
+            .query(
+                "SELECT o.request,o.prompt,o.job,a.request IS NOT NULL FROM outbox o
+             LEFT JOIN attachments a ON a.request=o.request WHERE o.agent=?1
+             AND (o.job IS NULL OR NOT EXISTS (SELECT 1 FROM inbox i WHERE i.job=o.job))
+             ORDER BY o.id",
+                [agent.id()],
+            )
+            .await?;
         while let Some(row) = pending.next().await? {
             let id = row.get::<Option<i64>>(2)?;
             jobs.push(Job {
+                agent,
                 id: id.unwrap_or(0),
                 request: row.get(0)?,
                 prompt: row.get(1)?,
@@ -521,11 +748,16 @@ impl Device {
     }
 
     pub async fn history(&self) -> Result<Value> {
+        self.history_for(Agent::Chad).await
+    }
+
+    pub async fn history_for(&self, agent: Agent) -> Result<Value> {
         let mut rows = self
             .db
             .query(
-                "SELECT result FROM inbox WHERE result IS NOT NULL AND status IN ('complete','failed','attention') ORDER BY seq DESC LIMIT 20",
-                (),
+                "SELECT result FROM inbox WHERE agent=?1 AND result IS NOT NULL
+                 AND status IN ('complete','failed','attention') ORDER BY seq DESC LIMIT 20",
+                [agent.id()],
             )
             .await?;
         let mut jobs = Vec::new();
@@ -564,6 +796,152 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[tokio::test]
+    async fn unsupported_sales_keeps_its_queue_without_blocking_chad() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        let device = Device::open(&dir).await?;
+        let listener = tokio::net::UnixListener::bind(home.path().join("device.sock"))?;
+        let upgraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = upgraded.clone();
+        let app = Router::new().route(
+            "/v1/request",
+            post(move |Json(item): Json<Value>| {
+                let supported = flag.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    match item["op"].as_str().unwrap() {
+                        "submit" if supported => (
+                            StatusCode::OK,
+                            Json(json!({"request":item["request"],"id":2,"agent":"sales"})),
+                        ),
+                        "updates" if supported => (
+                            StatusCode::OK,
+                            Json(json!({"changes":[],"more":false,"agents":["chad","sales"]})),
+                        ),
+                        "submit" if item["agent"] == "sales" => {
+                            (StatusCode::UNPROCESSABLE_ENTITY, Json(Value::Null))
+                        }
+                        "submit" => (
+                            StatusCode::OK,
+                            Json(json!({"request":item["request"],"id":1})),
+                        ),
+                        _ => (StatusCode::OK, Json(json!({"changes":[],"more":false}))),
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        device.remember_agents(&Agent::ALL).await?;
+        let sales = device.enqueue_for(Agent::Sales, "Research", None).await?;
+        device.queue("Summarize").await?;
+        assert_eq!(device.sync(false).await?["sent"], 1);
+        assert_eq!(device.known_agents().await?, [Agent::Chad]);
+        assert!(
+            device
+                .enqueue_for(Agent::Sales, "Another", None)
+                .await
+                .is_err()
+        );
+        assert!(device.pending().await?.is_none());
+        assert!(device.request_logout().await.is_err());
+        upgraded.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(device.sync(false).await?["sent"], 1);
+        let jobs = device.timeline_for(Agent::Sales, 10).await?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].request, sales["request"]);
+        assert_eq!(jobs[0].id, 2);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_retried_sales_receipt_binds_only_its_job_and_conversation() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        let device = Device::open(&dir).await?;
+        device.remember_agents(&Agent::ALL).await?;
+        let queued = device.enqueue_for(Agent::Sales, "Review", None).await?;
+        let request = queued["request"].as_str().unwrap();
+        let receipt = json!({"request":request,"id":8,"agent":"sales"});
+        device.acknowledge(request, receipt.clone()).await?;
+        device.acknowledge(request, receipt).await?;
+        assert!(device.pending().await?.is_none());
+        assert_eq!(device.agent_for_job(8).await?, Some(Agent::Sales));
+        let chad = device.queue("Review").await?;
+        let other = chad["request"].as_str().unwrap();
+        assert!(
+            device
+                .acknowledge(other, json!({"request":other,"id":8}))
+                .await
+                .is_err()
+        );
+        let event = |agent| Change {
+            seq: 1,
+            job: Job {
+                id: 8,
+                request: request.into(),
+                agent,
+                prompt: "Review".into(),
+                status: "complete".into(),
+                output: "Done".into(),
+                has_image: false,
+            },
+        };
+        assert!(device.apply(vec![event(Agent::Chad)]).await.is_err());
+        assert_eq!(device.cursor().await?, 0);
+        device.apply(vec![event(Agent::Sales)]).await?;
+        assert_eq!(device.busy_agents().await?, [Agent::Chad]);
+        assert_eq!(
+            device.timeline_for(Agent::Sales, 1).await?[0].output,
+            "Done"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_wrong_receipt_cannot_move_or_discard_offline_work() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        let device = Device::open(&dir).await?;
+        device.remember_agents(&Agent::ALL).await?;
+        let queued = device.enqueue_for(Agent::Sales, "Review", None).await?;
+        let request = queued["request"].as_str().unwrap();
+        for wrong in [
+            json!({"request":request, "id":9}),
+            json!({"request":request, "id":9, "agent":"chad"}),
+        ] {
+            assert!(device.acknowledge(request, wrong).await.is_err());
+        }
+        device.draft("Notes").await?;
+        device.draft_for(Agent::Sales, "Prospects").await?;
+        drop(device);
+        let device = Device::open(&dir).await?;
+        let pending = serde_json::to_value(device.pending().await?.unwrap())?;
+        assert_eq!(
+            pending,
+            json!({"op":"submit","request":request,"prompt":"Review","agent":"sales"})
+        );
+        assert!(device.retire().await?);
+        let archive = fs::read_dir(home.path())?
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("unsent-"))
+            .unwrap()
+            .path();
+        assert_eq!(fs::read_to_string(archive.join("draft.txt"))?, "Notes");
+        assert_eq!(
+            fs::read_to_string(archive.join("draft-sales.txt"))?,
+            "Prospects"
+        );
+        assert_eq!(
+            read_private::<Value>(&archive.join("message-1.json"))?,
+            pending
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn revoked_device_preserves_only_unacknowledged_local_work() -> Result<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let temp = tempfile::tempdir()?;
@@ -581,7 +959,7 @@ mod tests {
         let queued = device.enqueue("Please check", Some(&pic)).await?;
         assert!(device.retire().await?);
         assert!(!dir.join("cache.db").exists());
-        assert!(!dir.join("pairing.json").exists());
+        assert!(!dir.join(pairing::CONFIRMED).exists());
         let archive = fs::read_dir(temp.path())?
             .flatten()
             .find(|e| e.file_name().to_string_lossy().starts_with("unsent-"))
@@ -615,7 +993,7 @@ mod tests {
         assert_eq!(jobs[0].status, "local");
         assert_eq!(device.preferences().await?.0, "typing");
         assert!(device.logout().await.is_err());
-        assert!(home.join("pairing.json").exists());
+        assert!(home.join(pairing::CONFIRMED).exists());
         Ok(())
     }
 
@@ -627,9 +1005,10 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let observed = calls.clone();
         let listener = tokio::net::UnixListener::bind(home.path().join("device.sock")).unwrap();
-        let app=Router::new().route("/v1/request",post(move |Json(request):Json<Value>| {
+        let app=Router::new().route("/v1/request",post(move |headers:axum::http::HeaderMap, Json(request):Json<Value>| {
             let observed=observed.clone();
             async move {
+                assert_eq!(headers["x-meeseeks-agents"], "1");
                 let mut requests=observed.lock().unwrap();
                 requests.push(request);
                 let change=|seq:i64,status:&str,output:&str|json!({"seq":seq,"job":{"id":7,"request":"x","prompt":"test","status":status,"output":output}});

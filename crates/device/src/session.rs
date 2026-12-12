@@ -1,7 +1,7 @@
 //! One device actor owns SQLite. Only network waits are interrupted by UI commands.
 use crate::reactions::Edit;
 pub use crate::reactions::{Reaction, Reactions, Side};
-use crate::{AccessDenied, AlertScope, Device, Job, Request, Updates, pairing};
+use crate::{AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, pairing};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{fs, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
@@ -15,6 +15,11 @@ mod push_tests;
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    pub agent: Agent,
+    pub agents: Vec<Agent>,
+    pub busy_agents: Vec<Agent>,
+    pub selected: Option<Agent>,
+    pub located: Option<i64>,
     pub paired: bool,
     pub sent: Option<String>,
     pub send_failed: bool,
@@ -69,6 +74,8 @@ impl Message {
 }
 
 pub enum Command {
+    Select(Agent),
+    Locate(i64),
     Pair(String),
     Send(String),
     SendImage {
@@ -247,6 +254,7 @@ impl Conversation {
         let mut session = Self {
             view: Snapshot {
                 paired: true,
+                agents: device.known_agents().await?,
                 draft,
                 notifications,
                 alert_scope: Some(device.alert_scope()),
@@ -268,8 +276,19 @@ impl Conversation {
         Ok(session)
     }
 
+    async fn select(&mut self, device: &Device, agent: Agent) -> Result<()> {
+        if self.view.agent != agent {
+            self.view.draft = device.read_draft(agent).await?;
+            self.view.agent = agent;
+            self.limit = WINDOW;
+            self.reload(device).await?;
+        }
+        Ok(())
+    }
+
     async fn reload(&mut self, device: &Device) -> Result<()> {
-        let mut jobs = device.timeline(self.limit + 1).await?;
+        self.view.busy_agents = device.busy_agents().await?;
+        let mut jobs = device.timeline_for(self.view.agent, self.limit + 1).await?;
         self.view.has_more = jobs.iter().filter(|job| job.id > 0).count() > self.limit as usize;
         if self.view.has_more {
             jobs.remove(0);
@@ -296,14 +315,14 @@ impl Conversation {
                     .context(PushSync)?;
                 return Ok(Action::Push);
             }
-            if let Some(item) = pending {
-                let Request::Submit { ref request, .. } = item else {
-                    unreachable!()
-                };
-                let id = request.clone();
-                return Ok(Action::Acknowledged(id, device.request(item).await?));
+            let refresh_roster = pending.is_some();
+            if let Some(item) = pending
+                && let Some((id, receipt)) = device.submit_pending(item).await?
+            {
+                return Ok(Action::Acknowledged(id, receipt));
             }
-            if self.reactions_after.is_some()
+            if !refresh_roster
+                && self.reactions_after.is_some()
                 && let Some(edit) = &self.pending_reaction
             {
                 let reply: Edit = device.request(Request::React(edit.clone())).await?;
@@ -314,7 +333,7 @@ impl Conversation {
                 device
                     .request(Request::Updates {
                         after: cursor,
-                        follow: self.follow,
+                        follow: self.follow && !refresh_roster,
                         seen: None,
                         stream: false,
                         reactions_after: self.reactions_after,
@@ -328,7 +347,7 @@ impl Conversation {
                 command=rx.recv()=> match command {
                     Some(Command::Draft(text))=>{
                         if self.view.draft!=text {
-                            device.draft(&text).await?;
+                            device.draft_for(self.view.agent, &text).await?;
                             self.view.draft=text;
                         }
                     }
@@ -340,7 +359,12 @@ impl Conversation {
     }
 
     async fn enqueue(&mut self, device: &Device, prompt: String, path: Option<&Path>) {
-        match device.enqueue(&prompt, path).await {
+        if !self.view.agents.contains(&self.view.agent) {
+            self.view.send_failed = true;
+            self.view.notice = Some("This agent is unavailable. Choose another agent.".into());
+            return;
+        }
+        match device.enqueue_for(self.view.agent, &prompt, path).await {
             Ok(_) => {
                 if self.view.draft == prompt {
                     self.view.draft.clear();
@@ -372,7 +396,7 @@ impl Conversation {
             return;
         }
         if side == Side::Chad && job.reply().is_none() {
-            self.view.notice = Some("Wait for Chad’s reply to finish.".into());
+            self.view.notice = Some("Wait for the full reply before reacting.".into());
             return;
         }
         let edit = Edit {
@@ -411,6 +435,24 @@ impl Conversation {
                 Ok(Action::Command(None)) => return Ok(false),
                 Ok(Action::Command(Some(cmd))) => match cmd {
                     Command::Logout => return Ok(true),
+                    Command::Select(agent) => {
+                        self.view.selected = Some(agent);
+                        if self.view.agents.contains(&agent) {
+                            self.select(device, agent).await?;
+                        } else {
+                            self.view.notice =
+                                Some("This agent is unavailable. Choose another agent.".into());
+                        }
+                    }
+                    Command::Locate(id) => {
+                        self.view.located = Some(id);
+                        if let Some(agent) = device.agent_for_job(id).await? {
+                            self.select(device, agent).await?;
+                        } else {
+                            self.follow = false;
+                            self.next = Instant::now();
+                        }
+                    }
                     Command::Older => {
                         self.limit += WINDOW;
                         reload = true;
@@ -481,6 +523,16 @@ impl Conversation {
                             self.follow = false;
                         }
                         Action::Page(page) => {
+                            let roster = if page.agents.is_empty() {
+                                &[Agent::Chad][..]
+                            } else {
+                                &page.agents
+                            };
+                            let roster_changed = self.view.agents != roster;
+                            if roster_changed {
+                                device.remember_agents(roster).await?;
+                                self.view.agents = roster.to_vec();
+                            }
                             let updates = !page.changes.is_empty();
                             let gap = device.apply(page.changes).await?;
                             if gap {
@@ -508,7 +560,7 @@ impl Conversation {
                                 device.load_reactions(&mut self.view.jobs).await?;
                             }
                             self.follow = !gap && !page.more;
-                            visible = updates || reacted || !online;
+                            visible = updates || reacted || !online || roster_changed;
                         }
                         Action::Command(_) => unreachable!(),
                     }
@@ -546,6 +598,8 @@ impl Conversation {
             }
             self.view.sent = None;
             self.view.send_failed = false;
+            self.view.selected = None;
+            self.view.located = None;
         }
     }
 }

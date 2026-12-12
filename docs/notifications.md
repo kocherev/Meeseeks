@@ -1,6 +1,6 @@
 # Notifications on Mac and iPhone
 
-Push is off unless the owner configures Apple Push Notification service (APNs) and the device opts in. Each alert carries a short status from Chad, a job number and an opaque code for that job and pairing. Prompts, answers, previews and credentials stay out of the payload. Always synchronize the conversation on resume, even if no alert arrived.
+Push is off unless the owner configures Apple Push Notification service (APNs) and the device opts in. Each alert carries a generic Meeseeks status, a job number and an opaque code for that job and pairing. The app finds the agent from the synced job. An alert cannot choose an agent or switch accounts. Prompts, answers, previews and credentials stay out of the payload. Always synchronize the conversation on resume, even if no alert arrived.
 
 The app checks the code against its saved pairing before selecting a result. This works before the network reconnects. Taps cannot select messages while signed out or while alerts are off. Alerts from earlier pairings cannot select a message after pairing again. Older servers omit the code, so updated apps skip automatic selection for those alerts. Update both the server and the apps for full protection.
 

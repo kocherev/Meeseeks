@@ -10,9 +10,9 @@ use soft_glass::{Button, Variant, icons};
 pub(super) fn pairing(s: &Chat, l: Layout) -> El {
     let t = l.t;
     let title = if l.compact {
-        "Pair this device"
+        "Pair this device".to_owned()
     } else {
-        "Meet Chad"
+        format!("Meet {}", s.latest.agent.name())
     };
     #[cfg(target_os = "ios")]
     let (file, invitation) = (
@@ -97,7 +97,7 @@ pub(super) fn pairing(s: &Chat, l: Layout) -> El {
     let mut box_ = col().w(l.width.min(350.)).gap(16.).items_center().py(18.);
     if !l.compact {
         box_ = box_.child(avatar(
-            s.appearance,
+            s.appearance(),
             s.images.as_ref(),
             MascotState::Idle,
             "chad",

@@ -11,7 +11,7 @@ make check
 ops/drill
 ```
 
-The [drill](../ops/drill) runs the actual server on loopback with the existing Rust test double for Codex. It tests a busy profile, wrong host, wrong backup key, private file permissions, two release paths, a damaged release and rollback. It restores an encrypted local backup into a clean directory. A new client must retrieve the same result and event sequence. Old devices and unused invitations must fail. A duplicate submission must keep its original ID. A new turn must resume the saved synthetic thread.
+The [drill](../ops/drill) runs the actual server on loopback with the existing Rust test double for Codex. It tests a busy profile, wrong host, wrong backup key, private file permissions, two release paths, a damaged release and rollback. It restores an encrypted local backup into a clean directory. A new client must retrieve the same result and event sequence. Old devices and unused invitations must fail. A duplicate submission must keep its original ID. New turns must resume both saved synthetic threads. Both workspaces must match the originals.
 
 This covers local recovery. Check systemd, outbound network access, off-host storage, real account recovery, notifications and phone connectivity separately.
 
@@ -50,7 +50,7 @@ install -d -m 0700 -o meeseeks -g meeseeks "$state" "$profile" "$profile/runtime
 sudo -u meeseeks touch "$profile/core.lock"
 mkdir -m 0755 "$release"
 install -m 0755 "$OUT"/{meeseeks,codex,health,maint} "$release/"
-install -m 0644 "$OUT"/{meeseeks.service,SHA256SUMS} "$release/"
+install -m 0644 "$OUT"/{meeseeks.service,PROFILE_FORMAT,SHA256SUMS} "$release/"
 (cd "$release" && sha256sum --check SHA256SUMS)
 "$release/maint" activate "$profile" "$base" "$RELEASE"
 ln -s "$base/current/meeseeks.service" /etc/systemd/system/meeseeks.service
@@ -101,7 +101,7 @@ printf '%s\n' "$snapshot"
 "${vault[@]}" restic --no-cache check --read-data
 ```
 
-Keep the full snapshot ID with the release record. The [helper](../ops/maint.rs) holds the same exclusive lock as the service while reading the database, sidecars, instructions, TLS identity, workspace and Codex runtime. [Exclusions](https://restic.readthedocs.io/en/stable/040_backup.html#excluding-files) apply only at the root of the runtime directory. They cover `auth.json*`, `.credentials.json*`, `tmp` and `cache`. Linked login files stop the backup. Matching names inside the workspace and regular files ending in `.sock` are preserved.
+Keep the full snapshot ID with the release record. The [helper](../ops/maint.rs) holds the same exclusive lock as the service while reading the database, sidecars, instructions, TLS identity, original workspace, agent workspaces under `agents/` and Codex runtime. [Exclusions](https://restic.readthedocs.io/en/stable/040_backup.html#excluding-files) apply only at the root of the runtime directory. They cover `auth.json*`, `.credentials.json*`, `tmp` and `cache`. Linked login files stop the backup. Matching names inside the workspace and regular files ending in `.sock` are preserved.
 
 The archive still contains sensitive data. Keep external credentials and backup keys separate. A [full read check](https://restic.readthedocs.io/en/stable/045_working_with_repos.html) downloads all stored packs.
 
@@ -127,6 +127,8 @@ Restic verifies the restored files. The helper rejects snapshots containing runt
 
 ## Upgrade or roll back
 
-Stage a new verified bundle under a fresh release ID. Retain the previous directory. Record `readlink /opt/meeseeks/current`, take a verified backup and keep the service stopped. Use `"$base/current/maint" activate "$profile" "$base" "$RELEASE"` to check all five artifacts and atomically switch the link. Verify the unit, reload systemd, start it and repeat the checks.
+**v0.0.5 uses profile format 2.** Take a stopped backup before the first upgrade. Use the new release’s maintenance tool for the switch. Upgrade all clients before sending work to Sales. Older workers can mistake Sales jobs for Chad’s work. Never run them on a migrated profile or reopen an upgraded device cache with an older client. To return to v0.0.4, restore its matching pre-upgrade snapshot on a separate host, reconcile later work and pair fresh clients.
+
+Stage a new verified bundle under a fresh release ID. Retain the previous directory. Record `readlink /opt/meeseeks/current`, take a verified backup and keep the service stopped. Use `"$release/maint" activate "$profile" "$base" "$RELEASE"` to check the profile format and all artifact hashes and atomically switch the link. Verify the unit, reload systemd, start it and repeat the checks.
 
 To roll back a compatible release, repeat the switch with the previous ID. Keep the latest database. For an incompatible schema, recover onto a fresh host and reconcile newer work first. Never overwrite a live profile.

@@ -1,4 +1,7 @@
+mod routing;
+use routing::Routes;
 use std::{
+    collections::HashMap,
     io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -6,6 +9,7 @@ use std::{
 };
 
 use crate::session::{Command, Session, Snapshot};
+use meeseeks_device::Agent;
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
 
 /// A development device can receive one invitation in its private container before launch.
@@ -55,6 +59,7 @@ pub struct Chat {
     pub invite: TextEdit,
     pub pairing: bool,
     pub signing_out: bool,
+    pub routes: Routes,
     pub staged: Option<StagedInvitation>,
     pub query: TextEdit,
     pub matches: Option<Rc<[usize]>>,
@@ -65,7 +70,7 @@ pub struct Chat {
     pub editor_height: f32,
     pub settings_from_roster: bool,
     pub error: Option<String>,
-    pub appearance: crate::settings::Appearance,
+    pub looks: HashMap<Agent, crate::settings::Appearance>,
     pub preferences: Option<PathBuf>,
     pub images: Option<ImageCache>,
     pub attachment: Option<(PathBuf, Image)>,
@@ -92,6 +97,7 @@ impl Chat {
             self.settings_from_roster = false;
         }
         if !data.paired && self.latest.paired {
+            self.routes.clear();
             self.close_panel();
             self.draft = TextEdit::default();
             self.pending = None;
@@ -131,12 +137,26 @@ impl Chat {
         }
     }
 
-    pub fn update(&mut self, data: Snapshot, tx: &mut Tx) {
+    pub fn update(&mut self, mut data: Snapshot, tx: &mut Tx) {
+        if !self.routes.accepts(&self.latest, &data) {
+            return;
+        }
+        data.selected = None;
+        let located = data
+            .located
+            .take()
+            .is_some_and(|id| self.reveal.as_ref().is_some_and(|link| link.job == id))
+            || self.requested_older.is_some();
+        let switched = self.latest.paired && data.paired && self.latest.agent != data.agent;
+        if switched {
+            self.change_agent(&data, tx);
+        }
         let first = !self.loaded;
         let received = data.sent.is_some();
         // Play the arrival once for a turn the user saw in progress. Restored
         // history and search results must land still.
-        if self.page == Page::Chat
+        if !switched
+            && self.page == Page::Chat
             && self.at_bottom
             && !self.offscreen
             && self.latest.connected
@@ -165,7 +185,7 @@ impl Chat {
                 self.error = Some("Paired. The temporary invitation could not be removed.".into());
             }
         }
-        self.reveal_message(tx);
+        self.reveal_message(tx, located);
         if self.page == Page::Search && self.search_all && self.latest.notice.is_none() {
             self.search_history();
         } else if received && self.page == Page::Chat {
@@ -217,11 +237,11 @@ impl Chat {
         }
     }
 
-    pub fn reveal_message(&mut self, tx: &mut Tx) {
+    pub fn reveal_message(&mut self, tx: &mut Tx, located: bool) {
         let Some(link) = self.reveal.as_ref() else {
             return;
         };
-        if !self.loaded {
+        if !self.loaded || self.blocked() {
             return;
         }
         let id = link.job;
@@ -232,6 +252,8 @@ impl Chat {
         if let Some(job) = self.latest.jobs.iter().find(|job| job.id == Some(id)) {
             tx.scroll_center_in("thread", job.request.clone());
             self.enter_chat(tx);
+        } else if !located && self.session.is_some() {
+            self.locate(id, tx);
         } else if self.first_id().is_some_and(|first| id < first) && self.latest.has_more {
             self.older();
         } else if self
@@ -247,9 +269,12 @@ impl Chat {
 
     pub fn dispatch(&mut self, action: Command) -> bool {
         let logout = matches!(action, Command::Logout);
-        if self.signing_out || (logout && !self.latest.paired) {
+        let registration = matches!(action, Command::Notifications(_) | Command::PushToken(_));
+        if self.signing_out || (self.blocked() && !registration) || (logout && !self.latest.paired)
+        {
             return false;
         }
+        let navigation = matches!(action, Command::Select(_) | Command::Locate(_));
         let result = self
             .session
             .as_ref()
@@ -259,7 +284,9 @@ impl Chat {
             self.error = Some(error);
             return false;
         }
-        self.error = None;
+        if !navigation {
+            self.error = None;
+        }
         self.signing_out = logout;
         true
     }
@@ -368,7 +395,8 @@ impl Chat {
 
     pub fn can_send(&self) -> bool {
         self.latest.paired
-            && !self.signing_out
+            && !self.blocked()
+            && self.available(self.latest.agent)
             && self.pending.is_none()
             && self
                 .attachment
@@ -397,14 +425,14 @@ impl Chat {
     }
 
     pub fn choose_attachment(&mut self, tx: &mut Tx) {
+        let origin = self.routes.generation;
         let options = FileDialogOptions::new().filter(
             "Text or image",
             &["txt", "md", "csv", "json", "png", "jpg", "jpeg"],
         );
-        tx.open_file(options, |state: &mut Self, result, tx| match result {
-            Ok(Some(path))
-                if state.latest.paired && !state.signing_out && state.pending.is_none() =>
-            {
+        tx.open_file(options, move |state: &mut Self, result, tx| match result {
+            _ if !state.current(origin) => (),
+            Ok(Some(path)) if state.latest.paired && state.pending.is_none() => {
                 if let Err(err) = state.import(&path, tx) {
                     state.error = Some(err.to_owned());
                 }

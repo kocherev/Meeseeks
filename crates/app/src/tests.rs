@@ -1,5 +1,8 @@
+mod agents;
+
 use super::*;
 use crate::session::{Message, Snapshot};
+use meeseeks_device::Agent;
 use rune::{Env, Runtime, TextEdit, accesskit::Action};
 
 fn job(index: usize) -> Message {
@@ -227,7 +230,7 @@ fn each_character_color_and_material_can_be_selected_from_settings() {
         assert!(rt.accessibility_action(key, Action::Click, None), "{key}");
         rt.frame(0.1 * (i + 1) as f64);
     }
-    let appearance = rt.state.appearance;
+    let appearance = rt.state.appearance();
     assert_eq!(appearance.character, 23);
     assert_eq!(appearance.color, 6);
     assert_eq!(appearance.material, 2);
@@ -486,6 +489,7 @@ fn offline_client_loads_older_matches_and_commits_one_send_before_restart() {
                 Change {
                     seq,
                     job: Job {
+                        agent: Agent::Chad,
                         id: seq,
                         request: m.request,
                         prompt: m.prompt,

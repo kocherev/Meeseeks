@@ -82,12 +82,16 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
             |s, _| s.attachment = None,
         );
         #[cfg(not(target_os = "ios"))]
+        let origin = s.routes.generation;
+        #[cfg(not(target_os = "ios"))]
         let remove = Button {
             disabled: s.pending.is_some(),
             ..Default::default()
         }
-        .icon(t, &icons::X, "Remove image", |s: &mut Chat| {
-            s.attachment = None
+        .icon(t, &icons::X, "Remove image", move |s: &mut Chat| {
+            if s.current(origin) {
+                s.attachment = None;
+            }
         })
         .key("remove-image");
         if l.compact {
@@ -118,7 +122,7 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
         }
     }
     #[cfg(target_os = "ios")]
-    let editor = crate::ios::draft(s, l.compact, "Message Chad")
+    let editor = crate::ios::draft(s, l.compact, &format!("Message {}", s.latest.agent.name()))
         .w(0.)
         .grow(1.);
     #[cfg(not(target_os = "ios"))]
@@ -137,17 +141,25 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
 #[cfg(not(target_os = "ios"))]
 fn draft(s: &Chat, l: Layout) -> El {
     let t = l.t;
+    // A key or click from the outgoing view can be delivered after the next agent opens.
+    let origin = s.routes.generation;
+    let submit = move |s: &mut Chat, tx: &mut rune::Tx| {
+        if s.current(origin) {
+            s.submit(tx);
+        }
+    };
+    let name = format!("Message {}", s.latest.agent.name());
     let edit = text_input(&s.draft, l.body)
         .key("message")
-        .label("Message Chad")
+        .label(&name)
         .w_full()
         .wrap_anywhere()
         .color(t.ink)
         .caret(t.ink, t.accent_soft)
-        .placeholder("Message Chad", t.ink_soft)
+        .placeholder(name, t.ink_soft)
         .on_edit(|s: &mut Chat| &mut s.draft)
         .on_input_change(Chat::changed)
-        .on_submit(Chat::submit);
+        .on_submit(submit);
     let edit = rune::auto_grow(
         edit,
         1,
@@ -175,7 +187,7 @@ fn draft(s: &Chat, l: Layout) -> El {
         .center()
         .radius(side / 2.)
         .focus_ring(2., -1., t.ring)
-        .on_press_tx(Chat::submit)
+        .on_press_tx(submit)
         .press_scale(if t.reduced_motion { 1. } else { 0.94 })
         .child(
             el().size(diameter, diameter)

@@ -10,6 +10,12 @@ New profiles use a [separate Codex home and SQLite index](https://learn.chatgpt.
 
 Run `target/debug/meeseeks start`, then `target/debug/meeseeks`. The terminal shows the last job. Send one message per line. It prints a request ID before sending, a job number after acceptance and the answer when complete. Use `/jobs` for recent receipts, `/show N` to wait for job N and `/status` for the worker status. Closing the terminal leaves accepted jobs with the service.
 
+### Switch agents
+
+Start the service. Run `target/debug/meeseeks chat --agent sales` to work with Sales. The default chat opens Chad. Each chat lists only its own jobs. Use `target/debug/meeseeks jobs` outside chat for both agents. To submit directly, run `target/debug/meeseeks submit --agent sales --id review-1 "Review the supplied records"`. A retry must keep the same agent, ID and content.
+
+The first sync learns the server’s agent list. After that, `device DIR queue --agent sales "Review"` can queue a message offline. Use `device DIR sync` to send it and `device DIR history --agent sales` to see the result. If the server lacks Sales, the saved message waits for a compatible server. It never moves to Chad.
+
 ## Try two local clients
 
 Use a running service and synthetic data. These commands create two private client directories on this computer. Store them somewhere durable if you want to keep them. Command arguments can appear in shell history.
@@ -29,7 +35,7 @@ devices="$(mktemp -d)"
 
 Use Ctrl+C to leave `follow`. Read the latest 20 cached outcomes with `"$core" device "$devices/b" history`. Use one command at a time per directory. A sync sends queued messages and catches up on available events. A follow keeps listening and reconnects automatically. A queued message stays local until sync or follow runs.
 
-`"$core" devices` lists IDs in pairing order. Run `"$core" revoke ID` with the first ID. The first client should get an access error on its next sync. The second can still sync. Revocation blocks further server access. Existing local copies remain on disk. Keep each directory private. It contains a credential in `pairing.json` and unencrypted messages in `cache.db`.
+`"$core" devices` lists IDs in pairing order. Run `"$core" revoke ID` with the first ID. The first client should get an access error on its next sync. The second can still sync. Revocation blocks further server access. Existing local copies remain on disk. Keep each directory private. It contains a credential in `pairing-v2.json` and unencrypted messages in `cache.db`.
 
 ## Test a disconnect and restart
 

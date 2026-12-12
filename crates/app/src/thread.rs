@@ -103,7 +103,7 @@ fn list(s: &Chat, l: Layout) -> El {
         let mut intro = col().w(l.width).gap(16.).items_center().py(10.);
         if !searching && !l.compact {
             intro = intro.child(avatar(
-                s.appearance,
+                s.appearance(),
                 s.images.as_ref(),
                 MascotState::Idle,
                 "welcome",
@@ -349,7 +349,7 @@ fn typing(l: Layout, job: &Message) -> El {
     reply_surface(row(), l)
         .key(format!("typing-{}", job.request))
         .role("status")
-        .label_static("Chad is working")
+        .label_static("Working")
         .h(l.body.line_height + 18.)
         .center_y()
         .gap(4.)

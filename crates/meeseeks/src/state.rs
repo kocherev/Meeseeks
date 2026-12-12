@@ -1,17 +1,20 @@
+use meeseeks_device::Agent;
 use std::env;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 
 pub struct State {
+    pub agent: Agent,
     pub workspace: PathBuf,
     pub runtime_home: Option<PathBuf>,
     pub instructions: String,
     pub thread_id: Option<String>,
     pub(crate) db: turso::Connection,
-    _lock: File,
+    pub(crate) profile_lock: Arc<File>,
 }
 
 fn private_dir(path: &Path) -> std::io::Result<()> {
@@ -102,21 +105,77 @@ impl State {
         } else {
             None
         };
-        let mut rows = db.query("SELECT thread_id FROM bot", ()).await?;
+        // Preserve the original Codex account and binding when opening a single-agent profile.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS agent_threads (
+                agent TEXT PRIMARY KEY NOT NULL,
+                thread_id TEXT NOT NULL UNIQUE CHECK (length(thread_id) > 0)
+             );
+             INSERT INTO agent_threads(agent,thread_id)
+                SELECT 'chad',thread_id FROM bot WHERE id='chief-of-staff'
+                ON CONFLICT(agent) DO NOTHING;",
+        )
+        .await?;
+        let mut rows = db
+            .query(
+                "SELECT thread_id FROM agent_threads WHERE agent=?1",
+                [Agent::Chad.id()],
+            )
+            .await?;
         let thread_id = rows.next().await?.map(|row| row.get(0)).transpose()?;
         Ok(Self {
+            agent: Agent::Chad,
             workspace,
             runtime_home,
             instructions,
             thread_id,
             db,
-            _lock: lock,
+            profile_lock: Arc::new(lock),
+        })
+    }
+
+    pub async fn specialist(&self, home: &Path, agent: Agent) -> Result<Self> {
+        let instructions = match agent {
+            Agent::Chad => anyhow::bail!("Chad already owns the original workspace."),
+            Agent::Sales => include_str!("../sales.md"),
+        };
+        let mut workspace = home.to_owned();
+        for name in ["agents", agent.id(), "workspace"] {
+            workspace.push(name);
+            private_dir(&workspace)?;
+            let meta = workspace.symlink_metadata()?;
+            ensure!(meta.is_dir(), "Expected a private agent directory.");
+            #[cfg(unix)]
+            crate::local::private_home(&workspace)?;
+        }
+        let thread_id = self
+            .db
+            .query(
+                "SELECT thread_id FROM agent_threads WHERE agent=?1",
+                [agent.id()],
+            )
+            .await?
+            .next()
+            .await?
+            .map(|row| row.get(0))
+            .transpose()?;
+        Ok(Self {
+            agent,
+            workspace,
+            runtime_home: self.runtime_home.clone(),
+            instructions: instructions.to_owned(),
+            thread_id,
+            db: self.db.clone(),
+            profile_lock: self.profile_lock.clone(),
         })
     }
 
     pub async fn remember(&mut self, id: &str) -> Result<()> {
         self.db
-            .execute("INSERT INTO bot VALUES ('chief-of-staff', ?1)", [id])
+            .execute(
+                "INSERT INTO agent_threads(agent,thread_id) VALUES (?1,?2)",
+                [self.agent.id(), id],
+            )
             .await?;
         self.thread_id = Some(id.to_owned());
         Ok(())

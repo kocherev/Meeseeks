@@ -28,6 +28,14 @@ export PATH="$root/current:$PATH"
 touch "$MEESEEKS_HOME/core.lock"
 maint="$root/releases/first/maint"
 "$maint" activate "$MEESEEKS_HOME" "$root" first
+cp -R "$root/releases/second" "$root/releases/old"
+(
+    cd "$root/releases/old"
+    rm -f PROFILE_FORMAT
+    sha256sum meeseeks codex health maint meeseeks.service >SHA256SUMS
+)
+reject "$maint" activate "$MEESEEKS_HOME" "$root" old
+[[ $(readlink "$root/current") == releases/first ]]
 
 export RESTIC_REPOSITORY="$root/vault" RESTIC_PASSWORD_FILE="$root/password" RESTIC_CACHE_DIR="$root/cache"
 unset RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND RESTIC_REPOSITORY_FILE
@@ -54,7 +62,9 @@ meeseeks join "$root/invite.meeseeks" "$root/device" >/dev/null
 meeseeks invite "$root/unused.meeseeks" >/dev/null
 meeseeks submit --id first synthetic | jq -e '.id == 1' >/dev/null
 [[ $(meeseeks wait 1) == "answered synthetic" ]]
-meeseeks device "$root/device" sync | jq -e '.cursor == 3' >/dev/null
+meeseeks submit --agent sales --id leads synthetic | jq -e '.id == 2' >/dev/null
+[[ $(meeseeks wait 2) == "sales answered synthetic" ]]
+meeseeks device "$root/device" sync | jq -e '.cursor == 6' >/dev/null
 meeseeks events >"$root/events"
 stop
 echo "Local control, pinned HTTPS, wrong-host rejection and busy-profile safeguards passed."
@@ -65,7 +75,7 @@ for file in "${credentials[@]}"; do
 done
 mkdir -p "$profile"/runtime/{tmp,cache}
 touch "$profile"/runtime/{tmp,cache}/temporary
-keep=(runtime/sessions/session.jsonl workspace/brief workspace/files/not-an-ipc.sock
+keep=(runtime/sessions/session.jsonl workspace/brief agents/sales/workspace/evidence workspace/files/not-an-ipc.sock
       workspace/stage/runtime/tmp/retain workspace/stage/runtime/cache/retain
       workspace/stage/runtime/auth.json workspace/stage/runtime/.credentials.json)
 for file in "${keep[@]}"; do
@@ -125,7 +135,7 @@ reject "$maint" activate "$MEESEEKS_HOME" "$root" ../first
 [[ $(readlink "$root/current") == releases/first ]]
 export MEESEEKS_HOME="$root/fresh/profile"
 # Ask the existing fake Codex to check for thread/resume on the next turn.
-touch "$MEESEEKS_HOME/sends"
+touch "$MEESEEKS_HOME/sends" "$MEESEEKS_HOME/sends-sales"
 start "$port"
 reject meeseeks device "$root/device" sync
 reject meeseeks join "$root/unused.meeseeks" "$root/late"
@@ -135,11 +145,15 @@ meeseeks submit --id first synthetic | jq -e '.id == 1 and .status == "complete"
 [[ $(meeseeks wait 1) == "answered synthetic" ]]
 meeseeks invite "$root/new.meeseeks" >/dev/null
 meeseeks join "$root/new.meeseeks" "$root/new-device" >/dev/null
-meeseeks device "$root/new-device" sync | jq -e '.cursor == 3' >/dev/null
+meeseeks device "$root/new-device" sync | jq -e '.cursor == 6' >/dev/null
 meeseeks device "$root/new-device" history | jq -e 'length == 1 and .[0].output == "answered synthetic\n"' >/dev/null
-[[ ! -s "$MEESEEKS_HOME/sends" ]]
-meeseeks submit --id second followup | jq -e '.id == 2' >/dev/null
-[[ $(meeseeks wait 2) == "answered followup" ]]
+meeseeks device "$root/new-device" history --agent sales | jq -e 'length == 1 and .[0].output == "sales answered synthetic\n"' >/dev/null
+[[ ! -s "$MEESEEKS_HOME/sends" && ! -s "$MEESEEKS_HOME/sends-sales" ]]
+meeseeks submit --id second followup | jq -e '.id == 3' >/dev/null
+[[ $(meeseeks wait 3) == "answered followup" ]]
+meeseeks submit --agent sales --id more followup | jq -e '.id == 4' >/dev/null
+[[ $(meeseeks wait 4) == "sales answered followup" ]]
+[[ $(cat "$MEESEEKS_HOME/sends-sales") == followup ]]
 [[ $(cat "$MEESEEKS_HOME/sends") == followup ]]
 stop
-echo "Release rollback, artifact rejection, stale access denial, exact replay and thread resume passed."
+echo "Release rollback, artifact rejection, stale access denial, exact replay and both thread resumes passed."
