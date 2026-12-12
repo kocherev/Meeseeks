@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Local, synthetic recovery drill. Never launch the installed Codex executable.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+root=$(mktemp -d /tmp/meeseeks-drill.XXXXXXXX)
+trap 'if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || :; wait "$server" || :; fi; rm -rf -- "$root"' EXIT
+reject() {
+    if "$@" >"$root/rejected" 2>&1; then
+        echo "Unexpected success for $1" >&2
+        exit 1
+    fi
+}
+
+cargo test --locked --offline -p meeseeks --test restart --no-run --message-format=json >"$root/artifacts"
+artifact() {
+    jq -er --arg name "$1" 'select(.reason=="compiler-artifact" and .target.name==$name and .executable!=null) | .executable' "$root/artifacts"
+}
+
+profile="$root/[source] * ?"
+mkdir "$root/releases" "$profile"
+ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
+reject ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
+cp -R "$root/releases/first" "$root/releases/second"
+export MEESEEKS_HOME="$profile" MEESEEKS_HOST=127.0.0.1 SCENARIO=service
+unset MEESEEKS_APNS_CONFIG
+export PATH="$root/current:$PATH"
+touch "$MEESEEKS_HOME/core.lock"
+maint="$root/releases/first/maint"
+"$maint" activate "$MEESEEKS_HOME" "$root" first
+
+export RESTIC_REPOSITORY="$root/vault" RESTIC_PASSWORD_FILE="$root/password" RESTIC_CACHE_DIR="$root/cache"
+unset RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND RESTIC_REPOSITORY_FILE
+openssl rand -hex 32 >"$RESTIC_PASSWORD_FILE"
+restic init --quiet
+
+start() {
+    PATH="$root/current" "$root/current/meeseeks" serve --listen "127.0.0.1:$1" --host "$MEESEEKS_HOST" &
+    server=$!
+    "$root/current/health" --wait
+    port=$(meeseeks status | jq -er .https_port)
+}
+stop() {
+    meeseeks stop >/dev/null
+    wait "$server"
+    unset server
+}
+start 0
+reject "$maint" activate "$MEESEEKS_HOME" "$root" second
+reject "$maint" backup "$MEESEEKS_HOME"
+reject env MEESEEKS_HOST=wrong.invalid "$root/current/health"
+meeseeks invite "$root/invite.meeseeks" >/dev/null
+meeseeks join "$root/invite.meeseeks" "$root/device" >/dev/null
+meeseeks invite "$root/unused.meeseeks" >/dev/null
+meeseeks submit --id first synthetic | jq -e '.id == 1' >/dev/null
+[[ $(meeseeks wait 1) == "answered synthetic" ]]
+meeseeks device "$root/device" sync | jq -e '.cursor == 3' >/dev/null
+meeseeks events >"$root/events"
+stop
+echo "Local control, pinned HTTPS, wrong-host rejection and busy-profile safeguards passed."
+
+credentials=(auth.json auth.json.bak .credentials.json .credentials.json.old)
+for file in "${credentials[@]}"; do
+    printf 'synthetic login\n' >"$profile/runtime/$file"
+done
+mkdir -p "$profile"/runtime/{tmp,cache}
+touch "$profile"/runtime/{tmp,cache}/temporary
+keep=(runtime/sessions/session.jsonl workspace/brief workspace/files/not-an-ipc.sock
+      workspace/stage/runtime/tmp/retain workspace/stage/runtime/cache/retain
+      workspace/stage/runtime/auth.json workspace/stage/runtime/.credentials.json)
+for file in "${keep[@]}"; do
+    mkdir -p "$profile/${file%/*}"
+    printf 'synthetic %s\n' "$file" >"$profile/$file"
+done
+ln "$profile/runtime/auth.json" "$profile/workspace/linked-login"
+reject "$maint" backup "$profile"
+grep -q 'linked or non-regular login' "$root/rejected"
+rm -- "$profile/workspace/linked-login"
+ln -s ../workspace/brief "$profile/runtime/auth.json.link"
+reject "$maint" backup "$profile"
+grep -q 'linked or non-regular login' "$root/rejected"
+rm -- "$profile/runtime/auth.json.link"
+cp "$RESTIC_PASSWORD_FILE" "$MEESEEKS_HOME/workspace/unsafe"
+reject env RESTIC_PASSWORD_FILE="$MEESEEKS_HOME/workspace/unsafe" "$maint" backup "$MEESEEKS_HOME"
+rm -- "$MEESEEKS_HOME/workspace/unsafe"
+chmod 0644 "$RESTIC_PASSWORD_FILE"
+reject "$maint" backup "$MEESEEKS_HOME"
+chmod 0600 "$RESTIC_PASSWORD_FILE"
+# Restic can inherit the shell's logical path when it resolves its exclusion patterns.
+ln -s "$profile" "$root/profile-alias"
+snapshot=$(cd "$root/profile-alias" && "$maint" backup "$profile" |
+    jq -er 'select(.message_type=="summary") | .snapshot_id')
+restic check --read-data --quiet
+reject "$maint" restore latest "$root/invalid"
+reject "$maint" restore "$snapshot" "$MEESEEKS_HOME"
+openssl rand -hex 32 >"$root/wrong"
+reject env RESTIC_PASSWORD_FILE="$root/wrong" "$maint" restore "$snapshot" "$root/bad"
+[[ ! -e "$root/bad/profile" ]]
+"$maint" restore "$snapshot" "$root/fresh"
+for f in instructions.md tls-identity.json "${keep[@]}"; do
+    cmp "$MEESEEKS_HOME/$f" "$root/fresh/profile/$f"
+done
+for f in "${credentials[@]}" cache tmp; do
+    [[ ! -e "$root/fresh/profile/runtime/$f" ]]
+done
+for file in auth.json.bak .credentials.json.old; do
+    unsafe=$(cd "$root/fresh/profile" &&
+        printf 'synthetic login\n' >"runtime/$file" &&
+        restic --no-cache backup --json core.db instructions.md tls-identity.json runtime workspace |
+        jq -er 'select(.message_type=="summary") | .snapshot_id')
+    rm -- "$root/fresh/profile/runtime/$file"
+    reject "$maint" restore "$unsafe" "$root/stale-$file"
+    grep -q 'Unexpected login in snapshot' "$root/rejected"
+    [[ ! -e "$root/stale-$file/profile" ]]
+done
+echo "Workspace lookalikes survived. Login aliases and snapshots with stale credentials were rejected."
+echo "Encrypted restore, thread data, workspace, TLS identity, login exclusion and wrong-key checks passed."
+
+"$maint" activate "$MEESEEKS_HOME" "$root" second
+[[ $(readlink "$root/current") == releases/second ]]
+"$maint" activate "$MEESEEKS_HOME" "$root" first
+printf 'tamper' >>"$root/releases/second/health"
+reject "$maint" activate "$MEESEEKS_HOME" "$root" second
+reject "$maint" activate "$MEESEEKS_HOME" "$root" ../first
+[[ $(readlink "$root/current") == releases/first ]]
+export MEESEEKS_HOME="$root/fresh/profile"
+# Ask the existing fake Codex to check for thread/resume on the next turn.
+touch "$MEESEEKS_HOME/sends"
+start "$port"
+reject meeseeks device "$root/device" sync
+reject meeseeks join "$root/unused.meeseeks" "$root/late"
+meeseeks devices | jq -e 'all(.[]; .revoked)' >/dev/null
+meeseeks events | cmp - "$root/events"
+meeseeks submit --id first synthetic | jq -e '.id == 1 and .status == "complete"' >/dev/null
+[[ $(meeseeks wait 1) == "answered synthetic" ]]
+meeseeks invite "$root/new.meeseeks" >/dev/null
+meeseeks join "$root/new.meeseeks" "$root/new-device" >/dev/null
+meeseeks device "$root/new-device" sync | jq -e '.cursor == 3' >/dev/null
+meeseeks device "$root/new-device" history | jq -e 'length == 1 and .[0].output == "answered synthetic\n"' >/dev/null
+[[ ! -s "$MEESEEKS_HOME/sends" ]]
+meeseeks submit --id second followup | jq -e '.id == 2' >/dev/null
+[[ $(meeseeks wait 2) == "answered followup" ]]
+[[ $(cat "$MEESEEKS_HOME/sends") == followup ]]
+stop
+echo "Release rollback, artifact rejection, stale access denial, exact replay and thread resume passed."

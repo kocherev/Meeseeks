@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Assemble a fresh host-native release from two reviewed executables.
+set -euo pipefail
+umask 022
+if [[ $# != 3 || ! -f $1 || ! -x $1 || ! -f $2 || ! -x $2 ]]; then
+    echo "Usage: ops/bundle MEESEEKS_BIN CODEX_BIN NEW_DIRECTORY" >&2
+    exit 2
+fi
+ops=$(dirname "$0")
+mkdir -- "$3"
+install -m 0755 "$1" "$3/meeseeks"
+install -m 0755 "$2" "$3/codex"
+install -m 0755 "$ops/health" "$3/health"
+install -m 0644 "$ops/meeseeks.service" "$3/meeseeks.service"
+rustc --edition 2024 -D warnings -O "$ops/maint.rs" -o "$3/maint"
+cd -- "$3"
+sha256sum meeseeks codex health maint meeseeks.service >SHA256SUMS

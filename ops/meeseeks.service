@@ -1,0 +1,50 @@
+[Unit]
+Description=Meeseeks private device gateway and worker
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=meeseeks
+Group=meeseeks
+UMask=0077
+StateDirectory=meeseeks
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/meeseeks
+Environment=HOME=/var/lib/meeseeks
+Environment=MEESEEKS_HOME=/var/lib/meeseeks/profile
+Environment=PATH=/opt/meeseeks/current:/usr/bin:/bin
+EnvironmentFile=/etc/meeseeks/pilot.env
+ExecStartPre=/usr/bin/test -s /var/lib/meeseeks/profile/core.db
+ExecStartPre=/usr/bin/test -d /var/lib/meeseeks/profile/runtime
+ExecStartPre=/usr/bin/test -s /var/lib/meeseeks/profile/runtime/auth.json
+ExecStartPre=/usr/bin/test -x /opt/meeseeks/current/codex
+ExecStart=/opt/meeseeks/current/meeseeks serve --listen 0.0.0.0:8443 --host ${MEESEEKS_HOST}
+ExecStartPost=/opt/meeseeks/current/health --wait
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=45
+TimeoutStopSec=20
+KillMode=mixed
+KillSignal=SIGINT
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=169.254.169.254/32
+
+[Install]
+WantedBy=multi-user.target
