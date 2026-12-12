@@ -1,7 +1,7 @@
 use crate::{
     character::avatar,
     chat::{Chat, Page},
-    reactions,
+    help, reactions,
     session::{Command, Message, Side},
     view::Layout,
 };
@@ -41,18 +41,12 @@ fn list(s: &Chat, l: Layout) -> El {
     } else {
         l.header_height()
     };
-    let below = if searching
-        || l.compact
-        || s.attachment.is_some()
-        || !s.at_bottom
-        || !s.latest.connected
-        || s.error.is_some()
-        || s.latest.notice.is_some()
-    {
-        0.
-    } else {
-        l.field_height() + 8.
-    };
+    let below =
+        if searching || l.compact || s.attachment.is_some() || !s.at_bottom || help::visible(s) {
+            0.
+        } else {
+            l.field_height() + 8.
+        };
     let mut list = col()
         .mt(-above)
         .mb(-below)
@@ -139,21 +133,21 @@ fn list(s: &Chat, l: Layout) -> El {
                 let job = &s.latest.jobs[index(i)];
                 let live = s.latest.connected && !s.offscreen;
                 let version = (
-                    l.width.to_bits(),
-                    l.body.size.to_bits(),
-                    l.small,
+                    (l.width.to_bits(), l.body.size.to_bits(), l.small),
                     job.id,
                     &job.status,
                     &job.prompt,
-                    job.reply(),
+                    &job.output,
                     job.has_image,
                     job.reactions,
                     live,
                     searching,
-                    (t.is_dark(), t.reduced_motion),
+                    (t.is_dark(), t.reduced_motion, l.opaque, l.phone),
+                    matches!(job.status.as_str(), "failed" | "attention")
+                        .then(|| (s.appearance(), s.routes.generation, help::can_edit(s))),
                 );
                 memo(&job.request, version, || {
-                    let pair = turn(job, l, live);
+                    let pair = turn(s, job, l, live);
                     if !searching {
                         return pair;
                     }
@@ -187,7 +181,7 @@ fn list(s: &Chat, l: Layout) -> El {
     }
 }
 
-fn turn(job: &Message, l: Layout, live: bool) -> El {
+fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
     let t = l.t;
     let owner_width = (l.width * 0.88).min(560.);
     let mut owner = col()
@@ -240,7 +234,10 @@ fn turn(job: &Message, l: Layout, live: bool) -> El {
                 .scroll_wide(true)
                 .on_link_tx(|s: &mut Chat, url, tx| {
                     if tx.open_url(url).is_err() {
-                        s.error = Some("Can’t open this link.".into());
+                        s.error = Some(crate::help::Help::new(
+                            "Can’t open this link",
+                            "Copy the message to check the address.",
+                        ));
                     }
                 })
                 .render(&style)
@@ -279,9 +276,9 @@ fn turn(job: &Message, l: Layout, live: bool) -> El {
         "queued" => ("Queued", GlyphState::Queued),
         "running" if live => ("Working", GlyphState::Working),
         "running" => ("Waiting for an update", GlyphState::Idle),
-        "attention" => ("Needs your attention", GlyphState::NeedsYou),
+        "failed" if help::stopped(job) => ("Stopped", GlyphState::Idle),
         "cancelled" | "canceled" => ("Stopped", GlyphState::Idle),
-        _ => ("Couldn’t finish", GlyphState::Failed),
+        _ => return pair.child(help::recovery(s, l, job)),
     };
     let mut activity = row()
         .key(format!("state-{}", job.request))

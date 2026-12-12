@@ -13,7 +13,7 @@ enum Target {
 struct Editor {
     draft: TextEdit,
     attachment: Option<(PathBuf, Image)>,
-    error: Option<String>,
+    error: Option<crate::help::Help>,
 }
 
 #[derive(Default)]
@@ -52,6 +52,20 @@ impl Routes {
 }
 
 impl Chat {
+    // A fatal storage error closes the session. Only local text is available to copy out.
+    pub(super) fn keep_local_text(&mut self) {
+        for (agent, mut editor) in self.routes.parked.drain() {
+            if !editor.draft.text.is_empty() {
+                self.recovery
+                    .insert(agent, mem::take(&mut editor.draft.text));
+            }
+        }
+        if !self.draft.text.is_empty() {
+            self.recovery
+                .insert(self.latest.agent, mem::take(&mut self.draft.text));
+        }
+    }
+
     pub fn available(&self, agent: Agent) -> bool {
         self.latest.agents.contains(&agent)
             || (self.latest.agents.is_empty() && agent == Agent::Chad)
@@ -116,6 +130,7 @@ impl Chat {
                         .notice
                         .take()
                         .filter(|_| self.latest.send_failed)
+                        .map(Into::into)
                 }),
             },
         );

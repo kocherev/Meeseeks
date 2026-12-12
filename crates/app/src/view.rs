@@ -2,18 +2,18 @@ mod composer;
 mod pairing;
 
 use self::{composer::composer, pairing::pairing};
+pub(crate) use crate::help::notice;
 use crate::{
     character::avatar,
     chat::{Chat, Page},
     reactions, roster,
-    session::Command,
     settings::settings,
     thread,
 };
 use rune::{Cx, El, Icon, TextStyle, Tx, col, el, row, text};
 #[cfg(not(target_os = "ios"))]
 use rune::{icon, text_input};
-use soft_glass::{Button, MascotState, Size, Theme, Variant, icons};
+use soft_glass::{MascotState, Theme, icons};
 
 const SEARCH: Icon = Icon::svg(
     "find",
@@ -300,7 +300,9 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
             .child(header(s, l, chrome).paint_order(2));
         let pane = match s.page {
             Page::Settings | Page::SignOut => pane.child(settings(s, l)),
-            Page::Search => pane.child(thread::history(s, l)),
+            Page::Search => pane
+                .child(thread::history(s, l))
+                .children(notice(s, l).map(|n| col().w(l.width).pb(10.).child(n))),
             Page::Chat | Page::Roster => pane
                 .child(thread::history(s, l))
                 .child(composer(s, l).paint_order(2)),
@@ -355,7 +357,11 @@ fn agents(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
         }
         pane = pane.child(bar);
     }
-    pane.child(roster::roster(s, l, split, width))
+    pane = pane.child(roster::roster(s, l, split, width));
+    if !split && let Some(message) = notice(s, l) {
+        pane = pane.child(col().w_full().px(12.).pb(12.).child(message));
+    }
+    pane
 }
 
 fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
@@ -433,7 +439,7 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
             end = end.child(l.settings());
         }
     }
-    let center = match notice(s, l).filter(|_| l.compact) {
+    let center = match l.compact.then(|| notice(s, l)).flatten() {
         Some(status) => row()
             .key("status")
             .w(0.)
@@ -534,70 +540,4 @@ fn search_field(s: &Chat, l: Layout) -> El {
             .child(icon(&SEARCH, 18.).color(t.ink_soft))
             .child(field),
     )
-}
-
-pub fn notice(s: &Chat, l: Layout) -> Option<El> {
-    let t = l.t;
-    let unavailable = (s.latest.paired && !s.available(s.latest.agent)).then(|| {
-        format!(
-            "{} is unavailable. Choose another agent to send.",
-            s.latest.agent.name()
-        )
-    });
-    let message = s
-        .error
-        .as_deref()
-        .or(s.latest.notice.as_deref())
-        .or(unavailable.as_deref());
-    let offline = s.latest.paired && !s.latest.connected;
-    if !offline && message.is_none() {
-        return None;
-    }
-    let label = message.unwrap_or(if l.compact {
-        "Offline. Messages will queue."
-    } else {
-        "Offline. Messages will send when you reconnect."
-    });
-    let mut line = row()
-        .key("notice")
-        .w_full()
-        .center_y()
-        .gap(10.)
-        .px(6.)
-        .py(4.)
-        .child(
-            text(label)
-                .color(if message.is_some() {
-                    t.danger
-                } else {
-                    t.ink_soft
-                })
-                .font(l.label)
-                .wrap_anywhere()
-                .w(0.)
-                .grow(1.),
-        );
-    if offline {
-        line = line.child(
-            Button {
-                size: Size::Sm,
-                ..Default::default()
-            }
-            .view(t, "Retry", |s: &mut Chat| {
-                s.dispatch(Command::Retry);
-            })
-            .key("retry"),
-        );
-    } else if s.error.is_some() {
-        line = line.child(
-            Button {
-                size: Size::Sm,
-                variant: Variant::Ghost,
-                ..Default::default()
-            }
-            .icon(t, &icons::X, "Dismiss", |s: &mut Chat| s.error = None)
-            .key("dismiss"),
-        );
-    }
-    Some(line)
 }

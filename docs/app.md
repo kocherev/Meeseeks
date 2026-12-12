@@ -11,6 +11,8 @@ Each agent has one conversation. Each device has a private cache. A message mark
 
 Three dots mean the selected agent is working. **Stop** requests cancellation. Each finished reply appears as one message. The apps keep unfinished text out of chat, search and reactions. Restored messages appear immediately. Reduce Motion keeps new replies in place as they fade in.
 
+If a message fails, **Edit** puts the text back in an empty draft. Review it before you send. An interrupted reply may have finished on the server. Check the result first. **Retry** reconnects the device. It does not repeat a model turn. If the app cannot save your draft, copy the text before closing it. Free some space, then choose **Save**. If storage stops working during a chat, copy out each draft before closing the app. The copy controls show the agent’s name and keep the text off the error screen.
+
 Hold a message on iPhone or use a secondary click on Mac. Choose 👍, 👎, ❤️, 😂, 😮 or ❓. Tap the badge to change it. Choose the same reaction again to remove it. You can react to your own message and the agent’s reply separately. Wait for a reply to finish before reacting. Use the copy button in the same menu to copy text.
 
 Reactions sync after reconnecting. If two devices edit the same reaction while offline, the last edit accepted by the server wins. Replaying a request with its original operation ID cannot undo a later edit. Reactions never start a model turn or send an alert.
@@ -49,11 +51,15 @@ The **preview** build uses fixtures and a separate app identifier. It opens no d
 proof=$(mktemp -d)
 cargo run --offline --locked --features preview -- --scene chat --theme dark --size 393x852 --scale 2 --at 1 --snap "$proof/chat.png"
 cargo run --offline --locked --features preview -- --scene landscape --theme dark --size 750x198 --scale 2 --at 1 --snap "$proof/landscape.png"
+cargo run --offline --locked --features preview -- --scene pair --theme light --size 393x852 --scale 2 --fps 60 --frames 154 --script checks/invitation.json --pointer --video "$proof/invitation.mp4"
+cargo run --offline --locked --features preview -- --scene no-reply --theme dark --size 393x852 --scale 2 --fps 60 --frames 128 --script checks/recovery.json --pointer --video "$proof/recovery.mp4"
 cargo run --offline --locked --features preview -- --scene arrival --theme dark --size 920x750 --scale 2 --fps 60 --frames 180 --video "$proof/arrival.mp4"
 cargo run --offline --locked --features preview -- --scene chat --theme dark --size 920x750 --scale 2 --fps 60 --frames 180 --script checks/react.json --pointer --video "$proof/reaction.mp4"
 cargo run --offline --locked --features preview -- --scene busy --theme light --size 920x750 --scale 2 --fps 60 --frames 390 --script checks/chat.json --pointer --video "$proof/chat.mp4"
 cargo run --offline --locked --features preview -- --scene chat --theme dark --size 393x852 --scale 2 --fps 60 --frames 525 --script checks/appearance.json --pointer --video "$proof/appearance.mp4"
 ```
+
+Check that an invalid invitation stays masked. The field and button stay in place as Chad tilts his head once. Reduce Motion disables the tilt. In the Sales recording, **Edit** must restore the text without sending a message. Use the `saved-offline`, `draft-error`, `interrupted`, `file-error` and `locked` scenes for still checks.
 
 The landscape viewport models the space above the keyboard. The image, removal control, three lines of text and Send must all be visible. The arrival fixture delivers three partial updates followed by the final reply at 1.7 seconds. Only the finished bubble should appear. The reaction fixture selects the first reply with a secondary click and gives it a thumbs up. The other recordings show typing, changing characters, searching for a reply and returning to the draft. These are scripted renders. Check the keyboard, camera cutout, rotation, reconnects, locked-screen alerts and cold-start taps separately on the target devices. See the [connection tests](connectivity.md).
 

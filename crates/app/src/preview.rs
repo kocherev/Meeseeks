@@ -57,6 +57,55 @@ pub const SCENES: &[Scene] = &[
         s.latest.connected = false;
         s.draft = TextEdit::new("Keep the full list too.");
     }),
+    ("saved-offline", |s| {
+        chat(s);
+        s.latest.connected = false;
+        let last = s.latest.jobs.last_mut().unwrap();
+        last.id = None;
+        last.status = "local".into();
+        last.output.clear();
+    }),
+    ("invite-error", |s| {
+        s.apply(Snapshot::default());
+        s.invite = TextEdit::new("invalid").secure();
+        s.pair();
+    }),
+    ("draft-error", |s| {
+        chat(s);
+        s.draft = TextEdit::new("Keep the full list too.");
+        s.latest.draft_unsaved = true;
+    }),
+    ("locked-drafts", |s| {
+        chat(s);
+        s.draft = TextEdit::new("A local note");
+        s.apply(Snapshot {
+            notice: Some(session::Notice::CannotOpen),
+            ..Snapshot::default()
+        });
+    }),
+    ("locked", |s| {
+        s.apply(Snapshot {
+            notice: Some(session::Notice::CannotOpen),
+            ..Snapshot::default()
+        });
+    }),
+    ("interrupted", |s| {
+        chat(s);
+        let job = s.latest.jobs.last_mut().unwrap();
+        job.status = "attention".into();
+        job.output = "Work interrupted. Check the original conversation before retrying.".into();
+    }),
+    ("no-reply", |s| {
+        s.apply(conversation(Agent::Sales));
+        let job = s.latest.jobs.last_mut().unwrap();
+        job.status = "failed".into();
+        job.output = "Codex stopped the turn. No automatic retry.".into();
+    }),
+    ("file-error", |s| {
+        chat(s);
+        s.draft = TextEdit::new("Keep the full list too.");
+        s.error = Some(Help::FILE_LIMIT);
+    }),
     ("landscape", |s| {
         chat(s);
         s.latest.connected = false;

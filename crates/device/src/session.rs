@@ -4,14 +4,34 @@ pub use crate::reactions::{Reaction, Reactions, Side};
 use crate::{AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, pairing};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::{fs, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
+use std::{collections::HashMap, fs, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
 use tokio::time::Instant;
 
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 #[cfg(test)]
+mod draft_tests;
+#[cfg(test)]
 mod push_tests;
+
+/// Facts about the device. The client chooses wording and recovery actions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Notice {
+    CannotOpen,
+    PairingUnconfirmed,
+    InvitationRejected,
+    AccessRemoved { recovered: bool },
+    LogoutFailed,
+    AgentUnavailable,
+    SendFailed,
+    DraftSaveFailed,
+    ReplyPending,
+    ReactionFailed,
+    ReactionLocal,
+    StopUnconfirmed,
+    PushPending { enabled: bool },
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
@@ -26,7 +46,8 @@ pub struct Snapshot {
     pub logout_failed: bool,
     pub connected: bool,
     pub draft: String,
-    pub notice: Option<String>,
+    pub draft_unsaved: bool,
+    pub notice: Option<Notice>,
     pub jobs: Vec<Message>,
     pub notifications: bool,
     pub push_ready: bool,
@@ -58,11 +79,9 @@ pub struct Message {
 }
 
 impl Message {
-    /// A draft generated during a turn is neither readable nor actionable.
+    /// Only a finished answer belongs in chat, reactions and search.
     pub fn reply(&self) -> Option<&str> {
-        (matches!(self.status.as_str(), "complete" | "attention" | "failed")
-            && !self.output.trim().is_empty())
-        .then_some(&self.output)
+        (self.status == "complete" && !self.output.trim().is_empty()).then_some(&self.output)
     }
 
     pub fn reaction(&self, side: Side) -> Option<Reaction> {
@@ -86,6 +105,7 @@ pub enum Command {
     Logout,
     Retry,
     Draft(String),
+    SaveDraft(String),
     Cancel(i64),
     React {
         request: String,
@@ -109,7 +129,10 @@ impl Session {
                 .map_err(anyhow::Error::from)
                 .and_then(|rt| rt.block_on(run(&home, &mut rx, &notify)));
             if result.is_err() {
-                notify(Snapshot{notice:Some("Couldn’t open the private conversation. Check storage and close any other copy.".into()),..Snapshot::default()});
+                notify(Snapshot {
+                    notice: Some(Notice::CannotOpen),
+                    ..Snapshot::default()
+                });
             }
         });
         Self(tx)
@@ -120,9 +143,9 @@ impl Session {
     }
 }
 
-fn unpaired(publish: &Publish, reason: Option<&str>) {
+fn unpaired(publish: &Publish, reason: Option<Notice>) {
     publish(Snapshot {
-        notice: reason.map(str::to_owned),
+        notice: reason,
         ..Snapshot::default()
     })
 }
@@ -140,7 +163,7 @@ async fn run(
     let mut notice = None;
     loop {
         if !pairing::confirmed(&dir).await.unwrap_or_else(|_| {
-            notice = Some("Pairing unconfirmed. Reconnect and open the invitation again.");
+            notice = Some(Notice::PairingUnconfirmed);
             false
         }) {
             unpaired(publish, notice.take());
@@ -152,7 +175,7 @@ async fn run(
                     fs::remove_dir(&dir)?;
                 }
                 if pairing::import(&input, &dir).await.is_err() {
-                    notice = Some("Couldn’t pair. Check the address or open a new invitation.");
+                    notice = Some(Notice::InvitationRejected);
                 }
             }
             continue;
@@ -165,10 +188,8 @@ async fn run(
             match state.listen(&device, rx, publish).await {
                 Ok(false) => return Ok(()),
                 Err(err) if err.is::<AccessDenied>() => {
-                    notice = Some(if device.retire().await? {
-                        "Access removed. Unsent work is saved in a private recovery folder on this device."
-                    } else {
-                        "Access removed. Pair again with a new invitation."
+                    notice = Some(Notice::AccessRemoved {
+                        recovered: device.retire(state.unsaved).await?,
                     });
                     break;
                 }
@@ -182,7 +203,7 @@ async fn run(
             // Only this response may release a pending sign-out on a paired client.
             publish(Snapshot {
                 logout_failed: true,
-                notice: Some("Couldn’t sign out. Reconnect and sync unsent messages first.".into()),
+                notice: Some(Notice::LogoutFailed),
                 ..state.view.clone()
             });
         }
@@ -205,6 +226,7 @@ impl From<Job> for Message {
 
 enum Action {
     Command(Option<Command>),
+    DraftStatus,
     Acknowledged(String, Value),
     Reacted(Edit),
     Page(Updates),
@@ -238,6 +260,7 @@ impl PendingPush {
 const WINDOW: i64 = 200;
 struct Conversation {
     view: Snapshot,
+    unsaved: HashMap<Agent, String>,
     limit: i64,
     next: Instant,
     backoff: Duration,
@@ -246,6 +269,24 @@ struct Conversation {
     pending_push: Option<PendingPush>,
     reactions_after: Option<i64>,
     pending_reaction: Option<Edit>,
+}
+
+async fn save_draft(
+    device: &Device,
+    view: &mut Snapshot,
+    unsaved: &mut HashMap<Agent, String>,
+    text: String,
+) {
+    let agent = view.agent;
+    if text == view.draft || device.draft_for(agent, &text).await.is_ok() {
+        view.draft = text;
+        unsaved.remove(&agent);
+        view.draft_unsaved = false;
+    } else {
+        // On revocation the local recovery copy must include the last edit, even a deletion.
+        unsaved.insert(agent, text);
+        view.draft_unsaved = true;
+    }
 }
 
 impl Conversation {
@@ -260,6 +301,7 @@ impl Conversation {
                 alert_scope: Some(device.alert_scope()),
                 ..Snapshot::default()
             },
+            unsaved: HashMap::new(),
             limit: WINDOW,
             next: Instant::now(),
             backoff: Duration::from_millis(150),
@@ -280,6 +322,7 @@ impl Conversation {
         if self.view.agent != agent {
             self.view.draft = device.read_draft(agent).await?;
             self.view.agent = agent;
+            self.view.draft_unsaved = self.unsaved.contains_key(&agent);
             self.limit = WINDOW;
             self.reload(device).await?;
         }
@@ -346,9 +389,11 @@ impl Conversation {
             tokio::select! {
                 command=rx.recv()=> match command {
                     Some(Command::Draft(text))=>{
-                        if self.view.draft!=text {
-                            device.draft_for(self.view.agent, &text).await?;
-                            self.view.draft=text;
+                        let previous = self.view.draft_unsaved;
+                        save_draft(device, &mut self.view, &mut self.unsaved, text).await;
+                        // Only a change of save state should interrupt the network wait.
+                        if self.view.draft_unsaved != previous {
+                            return Ok(Action::DraftStatus);
                         }
                     }
                     other=>return Ok(Action::Command(other)),
@@ -361,8 +406,17 @@ impl Conversation {
     async fn enqueue(&mut self, device: &Device, prompt: String, path: Option<&Path>) {
         if !self.view.agents.contains(&self.view.agent) {
             self.view.send_failed = true;
-            self.view.notice = Some("This agent is unavailable. Choose another agent.".into());
+            self.view.notice = Some(Notice::AgentUnavailable);
             return;
+        }
+        if self.view.draft_unsaved {
+            // Otherwise a prior saved draft can reappear after this message is sent.
+            save_draft(device, &mut self.view, &mut self.unsaved, prompt.clone()).await;
+            if self.view.draft_unsaved {
+                self.view.send_failed = true;
+                self.view.notice = Some(Notice::SendFailed);
+                return;
+            }
         }
         match device.enqueue_for(self.view.agent, &prompt, path).await {
             Ok(_) => {
@@ -375,9 +429,7 @@ impl Conversation {
             }
             Err(_) => {
                 self.view.send_failed = true;
-                self.view.notice = Some(
-                    "Couldn’t save this message. Check its size and the available storage.".into(),
-                );
+                self.view.notice = Some(Notice::SendFailed);
             }
         }
     }
@@ -396,7 +448,7 @@ impl Conversation {
             return;
         }
         if side == Side::Chad && job.reply().is_none() {
-            self.view.notice = Some("Wait for the full reply before reacting.".into());
+            self.view.notice = Some(Notice::ReplyPending);
             return;
         }
         let edit = Edit {
@@ -406,7 +458,7 @@ impl Conversation {
             reaction,
         };
         if device.queue_reaction(&edit).await.is_err() {
-            self.view.notice = Some("Couldn’t save the reaction. Check storage.".into());
+            self.view.notice = Some(Notice::ReactionFailed);
             return;
         }
         job.reactions.apply(&edit);
@@ -414,8 +466,7 @@ impl Conversation {
         self.next = Instant::now();
         self.follow = false;
         if self.view.connected && self.reactions_after.is_none() {
-            self.view.notice =
-                Some("Saved on this device. Update the server to sync reactions.".into());
+            self.view.notice = Some(Notice::ReactionLocal);
         }
     }
 
@@ -432,16 +483,22 @@ impl Conversation {
             let mut visible = true;
             self.view.notice = None;
             match next {
+                Ok(Action::DraftStatus) => {}
                 Ok(Action::Command(None)) => return Ok(false),
                 Ok(Action::Command(Some(cmd))) => match cmd {
                     Command::Logout => return Ok(true),
+                    Command::SaveDraft(text) => {
+                        save_draft(device, &mut self.view, &mut self.unsaved, text).await;
+                        if self.view.draft_unsaved {
+                            self.view.notice = Some(Notice::DraftSaveFailed);
+                        }
+                    }
                     Command::Select(agent) => {
                         self.view.selected = Some(agent);
                         if self.view.agents.contains(&agent) {
                             self.select(device, agent).await?;
                         } else {
-                            self.view.notice =
-                                Some("This agent is unavailable. Choose another agent.".into());
+                            self.view.notice = Some(Notice::AgentUnavailable);
                         }
                     }
                     Command::Locate(id) => {
@@ -467,8 +524,7 @@ impl Conversation {
                     }
                     Command::Cancel(id) => {
                         if device.cancel(id).await.is_err() {
-                            self.view.notice =
-                                Some("Stop wasn’t confirmed. Check the latest status.".into());
+                            self.view.notice = Some(Notice::StopUnconfirmed);
                         }
                         self.follow = false;
                     }
@@ -562,7 +618,7 @@ impl Conversation {
                             self.follow = !gap && !page.more;
                             visible = updates || reacted || !online || roster_changed;
                         }
-                        Action::Command(_) => unreachable!(),
+                        Action::Command(_) | Action::DraftStatus => unreachable!(),
                     }
                 }
                 Err(err) => {
@@ -574,12 +630,9 @@ impl Conversation {
                     {
                         // Keep syncing the conversation even if the provider is disabled.
                         push.due = Instant::now() + Duration::from_secs(30);
-                        let message = if self.view.notifications {
-                            "Notifications are waiting for confirmation. We’ll retry."
-                        } else {
-                            "Alerts may still arrive until the server confirms. We’ll retry."
-                        };
-                        self.view.notice = Some(message.into());
+                        self.view.notice = Some(Notice::PushPending {
+                            enabled: self.view.notifications,
+                        });
                         self.view.push_ready = false;
                     } else {
                         self.reactions_after = None;

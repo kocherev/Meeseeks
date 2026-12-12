@@ -122,7 +122,7 @@ async fn revocation_keeps_unsent_edits_out_of_the_next_pairing() -> Result<()> {
             .to_string()
             .contains("unsent")
     );
-    assert!(device.retire().await?);
+    assert!(device.retire(Default::default()).await?);
     let recovery = fs::read_dir(home.path())?
         .flatten()
         .find(|f| f.file_name().to_string_lossy().starts_with("unsent-"))

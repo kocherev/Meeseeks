@@ -8,6 +8,7 @@ use std::{
     rc::Rc,
 };
 
+use crate::help::Help;
 use crate::session::{Command, Session, Snapshot};
 use meeseeks_device::Agent;
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
@@ -55,6 +56,7 @@ pub struct Chat {
     pub latest: Snapshot,
     pub loaded: bool,
     pub draft: TextEdit,
+    pub recovery: HashMap<Agent, String>,
     pub pending: Option<String>,
     pub invite: TextEdit,
     pub pairing: bool,
@@ -69,7 +71,7 @@ pub struct Chat {
     #[cfg(target_os = "ios")]
     pub editor_height: f32,
     pub settings_from_roster: bool,
-    pub error: Option<String>,
+    pub error: Option<Help>,
     pub looks: HashMap<Agent, crate::settings::Appearance>,
     pub preferences: Option<PathBuf>,
     pub images: Option<ImageCache>,
@@ -85,6 +87,10 @@ impl Chat {
         if !data.paired || data.logout_failed {
             self.signing_out = false;
         }
+        let failed = data.notice == Some(crate::session::Notice::CannotOpen);
+        if !failed {
+            self.recovery.clear();
+        }
         if data.paired && !self.latest.paired {
             self.draft = TextEdit::new(&data.draft);
             self.invite = TextEdit::default().secure();
@@ -97,6 +103,9 @@ impl Chat {
             self.settings_from_roster = false;
         }
         if !data.paired && self.latest.paired {
+            if failed {
+                self.keep_local_text();
+            }
             self.routes.clear();
             self.close_panel();
             self.draft = TextEdit::default();
@@ -182,7 +191,10 @@ impl Chat {
                     self.staged = Some(staged);
                 }
             } else if !first && self.latest.paired && staged.consume().is_err() {
-                self.error = Some("Paired. The temporary invitation could not be removed.".into());
+                self.error = Some(Help::new(
+                    "Paired, with one loose end",
+                    "Remove the temporary invitation from this device.",
+                ));
             }
         }
         self.reveal_message(tx, located);
@@ -275,13 +287,15 @@ impl Chat {
             return false;
         }
         let navigation = matches!(action, Command::Select(_) | Command::Locate(_));
-        let result = self
+        if self
             .session
             .as_ref()
-            .ok_or_else(|| "The local session is unavailable.".to_owned())
-            .and_then(|session| session.send(action));
-        if let Err(error) = result {
-            self.error = Some(error);
+            .is_none_or(|session| session.send(action).is_err())
+        {
+            self.error = Some(Help::new(
+                "The session closed",
+                "Copy any unsent text, then reopen Meeseeks.",
+            ));
             return false;
         }
         if !navigation {
@@ -354,7 +368,7 @@ impl Chat {
         let secret = self.invite.text.trim().to_owned();
         self.invite = TextEdit::default().secure();
         if !secret.starts_with('{') || !secret.ends_with('}') {
-            self.error = Some("Paste the invitation text or open its file.".into());
+            self.error = Some(Help::INVALID_INVITATION);
             return;
         }
         self.pairing = self.dispatch(Command::Pair(secret));
@@ -371,7 +385,10 @@ impl Chat {
             self.invite = TextEdit::default().secure();
             self.pairing = self.dispatch(Command::Pair(file.to_owned()));
         } else {
-            self.error = Some("Select a .meeseeks invitation.".into());
+            self.error = Some(Help::new(
+                "That file isn’t an invite",
+                "Choose a file that ends in .meeseeks.",
+            ));
         }
     }
 
@@ -381,7 +398,10 @@ impl Chat {
             Ok(Some(path)) => state.open_file(path),
             Ok(None) => (),
             Err(_) => {
-                state.error = Some("Couldn’t read the invitation. You can paste it instead.".into())
+                state.error = Some(Help::new(
+                    "Can’t read that invite",
+                    "Paste the invitation text instead.",
+                ))
             }
         });
     }
@@ -434,35 +454,47 @@ impl Chat {
             _ if !state.current(origin) => (),
             Ok(Some(path)) if state.latest.paired && state.pending.is_none() => {
                 if let Err(err) = state.import(&path, tx) {
-                    state.error = Some(err.to_owned());
+                    state.error = Some(err);
                 }
             }
             Ok(_) => (),
-            Err(_) => state.error = Some("Couldn’t open the file picker.".into()),
+            Err(_) => {
+                state.error = Some(Help::new(
+                    "Can’t open the file picker",
+                    "Try again or paste the text in your message.",
+                ))
+            }
         });
     }
 
-    fn import(&mut self, path: &Path, tx: &mut Tx) -> Result<(), &'static str> {
+    fn import(&mut self, path: &Path, tx: &mut Tx) -> Result<(), Help> {
         let extension = path
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
-        let info = path
-            .symlink_metadata()
-            .map_err(|_| "The file is unavailable.")?;
+        let info = path.symlink_metadata().map_err(|_| {
+            Help::new(
+                "Can’t find that file",
+                "Check its location and choose it again.",
+            )
+        })?;
         if !info.is_file() {
-            return Err("Choose a regular file.");
+            return Err(Help::new(
+                "That’s not a file",
+                "Choose a PNG, JPEG or text file.",
+            ));
         }
+        self.error = None;
         match extension.as_str() {
             "png" | "jpg" | "jpeg" => {
                 if info.len() > meeseeks_device::image::MAX_BYTES as u64 {
-                    return Err("Choose an image up to 5 MiB.");
+                    return Err(Help::new(
+                        "That image is too big",
+                        "Choose a PNG or JPEG up to 5 MiB.",
+                    ));
                 }
-                let cache = self
-                    .images
-                    .as_ref()
-                    .ok_or("The image preview is unavailable.")?;
+                let cache = self.images.as_ref().ok_or(Help::IMAGE)?;
                 let limits = rune::ImageLimits::new().with_max_source_pixels(20_000_000);
                 let preview = cache.file_scaled_with_limits(path, 48., 3., limits);
                 self.attachment = Some((path.to_owned(), preview));
@@ -473,7 +505,12 @@ impl Chat {
                 let mut contents = String::new();
                 std::fs::File::open(path)
                     .and_then(|f| f.take(LIMIT as u64 + 1).read_to_string(&mut contents))
-                    .map_err(|_| "Choose a UTF-8 text file.")?;
+                    .map_err(|_| {
+                        Help::new(
+                            "Can’t read that text",
+                            "Save the file as UTF-8 and try again.",
+                        )
+                    })?;
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -484,17 +521,26 @@ impl Chat {
                     "\n\n"
                 };
                 if self.draft.text.len() + name.len() + sep.len() + 1 + contents.len() > LIMIT {
-                    return Err("This file and your message must fit in 48 KiB.");
+                    return Err(Help::FILE_LIMIT);
                 }
                 self.draft = TextEdit::new(format!("{}{sep}{name}\n{contents}", self.draft.text));
                 self.changed(tx);
             }
-            _ => return Err("Choose a PNG, JPEG or text file."),
+            _ => {
+                return Err(Help::new(
+                    "Can’t use that format",
+                    "Choose a PNG, JPEG or text file.",
+                ));
+            }
         }
+        self.focus_draft(tx);
+        Ok(())
+    }
+
+    pub fn focus_draft(&self, _tx: &mut Tx) {
         #[cfg(not(target_os = "ios"))]
-        tx.focus("message", false);
+        _tx.focus("message", false);
         #[cfg(target_os = "ios")]
         crate::ios::focus_draft();
-        Ok(())
     }
 }

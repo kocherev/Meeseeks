@@ -1,6 +1,7 @@
 use super::{Layout, notice};
-use crate::{character::avatar, chat::Chat};
-use rune::{El, ScrollSpec, col, el, text};
+use crate::{character::avatar, chat::Chat, help::Help, session::Notice};
+use meeseeks_device::Agent;
+use rune::{Beat, El, ScrollSpec, Sequence, Tx, col, el, text};
 #[cfg(not(target_os = "ios"))]
 use rune::{row, text_input};
 use soft_glass::MascotState;
@@ -9,6 +10,71 @@ use soft_glass::{Button, Variant, icons};
 
 pub(super) fn pairing(s: &Chat, l: Layout) -> El {
     let t = l.t;
+    if s.latest.notice == Some(Notice::CannotOpen) {
+        let help = if s.recovery.is_empty() {
+            s.error.unwrap_or_else(|| Notice::CannotOpen.into())
+        } else {
+            Help::new(
+                "Can’t save your drafts",
+                "Copy each draft before closing the app. Then check free space and reopen Meeseeks.",
+            )
+        };
+        return col()
+            .key("open-failed")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .items_center()
+            .scroll(ScrollSpec::default())
+            .window_drag()
+            .child(el().grow(1.))
+            .child(
+                col()
+                    .w(l.width.min(350.))
+                    .items_center()
+                    .gap(12.)
+                    .py(12.)
+                    .child(avatar(
+                        s.appearance(),
+                        s.images.as_ref(),
+                        MascotState::Idle,
+                        "chad",
+                        true,
+                        t,
+                    ))
+                    .child(
+                        text(help.title)
+                            .font(l.heading())
+                            .color(t.ink)
+                            .wrap()
+                            .align(rune::Align::Center),
+                    )
+                    .child(
+                        text(help.detail)
+                            .role("status")
+                            .font(l.body)
+                            .color(t.ink_soft)
+                            .wrap()
+                            .align(rune::Align::Center),
+                    ),
+            )
+            .children(
+                Agent::ALL
+                    .into_iter()
+                    .filter(|agent| s.recovery.contains_key(agent))
+                    .map(|agent| {
+                        let label = format!("Copy {} draft", agent.name());
+                        crate::help::pill(l, &format!("copy-{}", agent.id()), &label, &label)
+                            .mt(10.)
+                            .on_press_tx(move |s: &mut Chat, tx: &mut Tx| {
+                                if let Some(draft) = s.recovery.get(&agent) {
+                                    tx.copy(draft);
+                                }
+                            })
+                    }),
+            )
+            .child(el().grow(1.));
+    }
     let title = if l.compact {
         "Pair this device".to_owned()
     } else {
@@ -96,14 +162,27 @@ pub(super) fn pairing(s: &Chat, l: Layout) -> El {
     };
     let mut box_ = col().w(l.width.min(350.)).gap(16.).items_center().py(18.);
     if !l.compact {
-        box_ = box_.child(avatar(
+        let tilt = !t.reduced_motion
+            && (s.error == Some(Help::INVALID_INVITATION)
+                || s.latest.notice == Some(Notice::InvitationRejected));
+        let mut face = avatar(
             s.appearance(),
             s.images.as_ref(),
             MascotState::Idle,
             "chad",
             true,
             t,
-        ));
+        );
+        if tilt {
+            const PUZZLED: &[Beat] = &[
+                Beat::new(0.),
+                Beat::new(0.12).rotate(-0.14).translate(0., -1.),
+                Beat::new(0.22).rotate(-0.1),
+                Beat::new(0.36),
+            ];
+            face = face.sequence(Sequence::new(PUZZLED).fps(60.));
+        }
+        box_ = box_.child(face);
     }
     let panel = box_
         .child(text(title).font(l.heading()).color(t.ink))
@@ -116,7 +195,17 @@ pub(super) fn pairing(s: &Chat, l: Layout) -> El {
         )
         .child(file)
         .child(invitation)
-        .children(notice(s, l));
+        // Leave room for a hint so a rejected invitation doesn't move the controls.
+        .child(
+            col()
+                .w_full()
+                .min_h(if l.compact {
+                    0.
+                } else {
+                    l.label.line_height * 3. + 22.
+                })
+                .children(notice(s, l)),
+        );
     let join = col()
         .key("join")
         .w_full()
