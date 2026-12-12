@@ -1,0 +1,84 @@
+name: Meeseeks
+options:
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+settings:
+  base:
+    ARCHS: arm64
+    CURRENT_PROJECT_VERSION: 3
+    MARKETING_VERSION: "0.0.4"
+    DEBUG_INFORMATION_FORMAT: dwarf
+    COPY_PHASE_STRIP: NO
+    STRIP_INSTALLED_PRODUCT: NO
+    BUNDLE_IDENTIFIER: com.kocherev.meeseeks
+targetTemplates:
+  Application:
+    type: application
+    settings:
+      base:
+        PRODUCT_NAME: Meeseeks
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_IDENTIFIER)
+        CODE_SIGN_ENTITLEMENTS: $(MEESEEKS_ENTITLEMENTS)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    sources:
+      - path: Assets.xcassets
+      - path: OpenBotAvatar-LICENSE
+        buildPhase: resources
+    postBuildScripts:
+      - name: Embed the Rust application before signing
+        inputFiles: ["$(SRCROOT)/meeseeks-app"]
+        outputFiles: ["$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"]
+        script: |
+          set -eu
+          install -m 755 "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+targets:
+  Phone:
+    templates: [Application]
+    platform: iOS
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: 1
+    info:
+      path: iPhone.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CADisableMinimumFrameDurationOnPhone: true
+        NSLocalNetworkUsageDescription: Meeseeks connects to your private server when it is on this network.
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: RuneIosSceneDelegate
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.kocherev.meeseeks.invitation
+            UTTypeDescription: Meeseeks invitation
+            UTTypeConformsTo: [public.json]
+            UTTypeTagSpecification:
+              public.filename-extension: [meeseeks]
+  Mac:
+    templates: [Application]
+    platform: macOS
+    info:
+      path: Mac.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSHighResolutionCapable: true
+        LSApplicationCategoryType: public.app-category.productivity
+schemes:
+  MeeseeksPhone:
+    build:
+      targets:
+        Phone: all
+  MeeseeksMac:
+    build:
+      targets:
+        Mac: all

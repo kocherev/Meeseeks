@@ -1,7 +1,15 @@
-# Next assignment · Prove the network path
+# Next assignment · Verify the Apple pilot
 
-**Baseline** · Core v0.0.3 has a private local HTTP gateway, independent device queues and cursors, and an owner-only control socket. Read the [local guide](local.md) and run `make check`. The [offline test](../crates/meeseeks/tests/support/service.rs) uses a Rust stand-in for Codex. Test the isolated ChatGPT login and restart separately with a synthetic conversation.
+Core v0.0.4 supports paired clients over TLS. Read the [connectivity contract](connectivity.md) and [app guide](app.md). Run `make check` for Core and run the separate app checks with access to its pinned dependencies.
 
-**Next** · Exercise the same request and replay rules over authenticated, encrypted transport on loopback. Keep owner commands off the device API. Use an expiring, single-use pairing invitation and verify the server identity before transmitting credentials. Test expiration, replay of the invitation, revocation during a pending read and sign-out that clears the device cache. Do not expose the local Unix sockets through a public proxy.
+## Release checks
 
-Before a deployment, confirm the server and domain with the owner. Use the [device test plan](connectivity.md) on the real Mac and iPhone clients. Measure network recovery separately from inference. Preserve the local control path for recovery.
+- Use an isolated account and synthetic prompts. Record the server release, app build, device, OS and network. Keep invitations and private captures outside Git.
+- Run the [reply fixture](app.md#reproduce-the-ui-checks). Verify one finished bubble, no intermediate words, and no replay after reconnecting. Compare the saved answer with the final answer when the runtime also emits progress notes.
+- Open the same chat from both devices. Hold a reply, choose a reaction, change it on the other device and clear it. Repeat offline and after restarting. Verify one message and one model turn.
+- Compare the attachment circle and message field on both platforms. Check empty, single-line, multiline, keyboard, split and compact layouts. Check alternate characters, dark appearance, reduced motion, larger type and reduced transparency.
+- Switch between Wi-Fi and cellular with a request in flight. Resume after closing both apps. Measure the [delivery targets](connectivity.md#release-targets) separately from model latency.
+- Verify [notifications](notifications.md) from opt-in through delivery and tap. Confirm a disabled or revoked device stops receiving new alerts.
+- Follow the [recovery guide](operations.md) on an isolated host. Verify saved work, account continuity and rollback. Never connect a restored worker to real side effects during a drill.
+
+Keep issues open until their evidence is reproducible. After the pilot passes, test one read-only business workflow from input to reviewed output. See the [roadmap](../PLAN.md).

@@ -40,7 +40,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
     let mut retry = None;
     if interactive {
         println!(
-            "Meeseeks {} · Chief of Staff · read-only",
+            "Meeseeks {} · Chad · Chief of Staff · read-only",
             env!("CARGO_PKG_VERSION")
         );
         println!("Type a message, /status or /exit. Ctrl+C stops a reply.");
@@ -77,7 +77,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
                 line = previous;
             }
             "/status" => {
-                println!("Chief of Staff · read-only");
+                println!("Chad · Chief of Staff · read-only");
                 println!("Workspace  {}", state.workspace.display());
                 println!(
                     "Thread     {}",
@@ -108,14 +108,14 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
         };
         let thread = state.thread_id.as_deref().context("Missing thread ID.")?;
         if interactive {
-            print!("Chief of Staff › ");
+            print!("Chad · Chief of Staff › ");
             io::stdout().flush()?;
         }
-        let outcome = turn::reply(codex, thread, &line, io::stdout().lock())
+        let outcome = turn::reply(codex, thread, &line, io::stdout().lock(),None,None)
             .await
             .context("Reply incomplete. Check the conversation before retrying. Meeseeks did not resend your message.")?;
         retry = match outcome {
-            turn::Outcome::Done | turn::Outcome::Interrupted => None,
+            turn::Outcome::Done(_) | turn::Outcome::Interrupted => None,
             turn::Outcome::Stalled if interactive => {
                 eprintln!(
                     "Codex confirmed the stop. Use /retry to send it again or type a new message."

@@ -1,0 +1,472 @@
+use std::{
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use crate::session::{Command, Session, Snapshot};
+use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
+
+/// A development device can receive one invitation in its private container before launch.
+pub struct StagedInvitation {
+    path: PathBuf,
+    original: std::fs::Metadata,
+}
+
+impl StagedInvitation {
+    pub fn find(directory: &Path) -> Option<Self> {
+        let path = directory.join("pending.meeseeks");
+        let original = path.symlink_metadata().ok()?;
+        (original.is_file()
+            && original.nlink() == 1
+            && original.mode() & 0o022 == 0
+            && original.uid() == directory.metadata().ok()?.uid()
+            && original.len() <= meeseeks_device::REQUEST_LIMIT as u64)
+            .then_some(Self { path, original })
+    }
+
+    pub fn consume(self) -> std::io::Result<()> {
+        let current = self.path.symlink_metadata()?;
+        if (current.dev(), current.ino()) != (self.original.dev(), self.original.ino()) {
+            return Err(std::io::Error::other("Invitation changed."));
+        }
+        std::fs::remove_file(self.path)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    Chat,
+    Roster,
+    Search,
+    Settings,
+    SignOut,
+}
+
+#[derive(Default)]
+pub struct Chat {
+    pub session: Option<Session>,
+    pub latest: Snapshot,
+    pub loaded: bool,
+    pub draft: TextEdit,
+    pub pending: Option<String>,
+    pub invite: TextEdit,
+    pub pairing: bool,
+    pub signing_out: bool,
+    pub staged: Option<StagedInvitation>,
+    pub query: TextEdit,
+    pub matches: Option<Rc<[usize]>>,
+    pub search_all: bool,
+    pub page: Page,
+    pub picker: Option<crate::reactions::Picker>,
+    #[cfg(target_os = "ios")]
+    pub editor_height: f32,
+    pub settings_from_roster: bool,
+    pub error: Option<String>,
+    pub appearance: crate::settings::Appearance,
+    pub preferences: Option<PathBuf>,
+    pub images: Option<ImageCache>,
+    pub attachment: Option<(PathBuf, Image)>,
+    pub offscreen: bool,
+    pub reveal: Option<crate::notifications::Destination>,
+    pub requested_older: Option<i64>,
+    pub at_bottom: bool,
+}
+
+impl Chat {
+    pub fn apply(&mut self, mut data: Snapshot) {
+        if !data.paired || data.logout_failed {
+            self.signing_out = false;
+        }
+        if data.paired && !self.latest.paired {
+            self.draft = TextEdit::new(&data.draft);
+            self.invite = TextEdit::default().secure();
+            self.at_bottom = true;
+        }
+        if !data.paired {
+            self.reveal = None;
+            self.requested_older = None;
+            self.picker = None;
+            self.settings_from_roster = false;
+        }
+        if !data.paired && self.latest.paired {
+            self.close_panel();
+            self.draft = TextEdit::default();
+            self.pending = None;
+            self.attachment = None;
+            self.error = None;
+        }
+        if let Some(receipt) = data.sent.take() {
+            // A later keystroke can arrive before the local database acknowledges the send.
+            if self.pending.as_ref() == Some(&receipt) {
+                if self.draft.text == receipt {
+                    self.draft = TextEdit::default();
+                }
+                self.pending = None;
+                self.attachment = None;
+            }
+        } else if data.send_failed {
+            self.pending = None;
+        }
+        self.loaded = true;
+        self.pairing = false;
+        self.latest = data;
+        if self.page == Page::Search {
+            self.filter();
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.message(self).is_none())
+        {
+            self.picker = None;
+        }
+        if self.requested_older != self.first_id()
+            || !self.latest.has_more
+            || self.latest.notice.is_some()
+        {
+            self.requested_older = None;
+        }
+    }
+
+    pub fn update(&mut self, data: Snapshot, tx: &mut Tx) {
+        let first = !self.loaded;
+        let received = data.sent.is_some();
+        // Play the arrival once for a turn the user saw in progress. Restored
+        // history and search results must land still.
+        if self.page == Page::Chat
+            && self.at_bottom
+            && !self.offscreen
+            && self.latest.connected
+            && data.connected
+            && let Some(reply) = data.jobs.iter().rev().find(|job| job.status == "complete")
+            && let Some(prior) = self
+                .latest
+                .jobs
+                .iter()
+                .rev()
+                .find(|job| job.request == reply.request)
+            && matches!(prior.status.as_str(), "local" | "queued" | "running")
+        {
+            tx.animated();
+        } else {
+            tx.instant();
+        }
+        self.apply(data);
+        if let Some(staged) = self.staged.take() {
+            if first && !self.latest.paired && self.latest.notice.is_none() {
+                self.open_file(staged.path.clone());
+                if self.pairing {
+                    self.staged = Some(staged);
+                }
+            } else if !first && self.latest.paired && staged.consume().is_err() {
+                self.error = Some("Paired. The temporary invitation could not be removed.".into());
+            }
+        }
+        self.reveal_message(tx);
+        if self.page == Page::Search && self.search_all && self.latest.notice.is_none() {
+            self.search_history();
+        } else if received && self.page == Page::Chat {
+            tx.scroll_to_bottom("thread");
+        }
+    }
+
+    fn filter(&mut self) {
+        let needle = self.query.text.trim().to_lowercase();
+        self.matches = (!needle.is_empty()).then(|| {
+            self.latest
+                .jobs
+                .iter()
+                .enumerate()
+                .rev()
+                .filter_map(|(i, m)| {
+                    (m.prompt.to_lowercase().contains(&needle)
+                        || m.reply()
+                            .is_some_and(|text| text.to_lowercase().contains(&needle)))
+                    .then_some(i)
+                })
+                .collect()
+        });
+    }
+
+    pub fn query_changed(&mut self, tx: &mut Tx) {
+        self.picker = None;
+        self.search_all = false;
+        self.filter();
+        tx.scroll_to_y("results", 0.);
+    }
+
+    pub fn search_history(&mut self) {
+        self.search_all = self.latest.has_more && self.matches.is_some();
+        self.older();
+    }
+
+    fn first_id(&self) -> Option<i64> {
+        self.latest.jobs.iter().find_map(|job| job.id)
+    }
+
+    pub fn older(&mut self) {
+        if self.requested_older.is_none()
+            && self.latest.has_more
+            && let Some(first) = self.first_id()
+            && self.dispatch(Command::Older)
+        {
+            self.requested_older = Some(first);
+        }
+    }
+
+    pub fn reveal_message(&mut self, tx: &mut Tx) {
+        let Some(link) = self.reveal.as_ref() else {
+            return;
+        };
+        if !self.loaded {
+            return;
+        }
+        let id = link.job;
+        if !self.latest.accepts_alert(id, &link.route) {
+            self.reveal = None;
+            return;
+        }
+        if let Some(job) = self.latest.jobs.iter().find(|job| job.id == Some(id)) {
+            tx.scroll_center_in("thread", job.request.clone());
+            self.enter_chat(tx);
+        } else if self.first_id().is_some_and(|first| id < first) && self.latest.has_more {
+            self.older();
+        } else if self
+            .latest
+            .jobs
+            .iter()
+            .any(|job| job.id.is_some_and(|n| n > id))
+        {
+            // Never open a different record for an expired or inaccessible alert.
+            self.reveal = None;
+        }
+    }
+
+    pub fn dispatch(&mut self, action: Command) -> bool {
+        let logout = matches!(action, Command::Logout);
+        if self.signing_out || (logout && !self.latest.paired) {
+            return false;
+        }
+        let result = self
+            .session
+            .as_ref()
+            .ok_or_else(|| "The local session is unavailable.".to_owned())
+            .and_then(|session| session.send(action));
+        if let Err(error) = result {
+            self.error = Some(error);
+            return false;
+        }
+        self.error = None;
+        self.signing_out = logout;
+        true
+    }
+
+    pub fn enter_chat(&mut self, tx: &mut Tx) {
+        self.settings_from_roster = false;
+        self.dismiss(tx);
+    }
+
+    pub fn dismiss(&mut self, tx: &mut Tx) {
+        self.close_panel();
+        tx.instant();
+        tx.blur();
+    }
+
+    pub fn show_roster(&mut self, tx: &mut Tx) {
+        self.enter_chat(tx);
+        self.page = Page::Roster;
+        #[cfg(target_os = "ios")]
+        crate::ios::blur();
+    }
+
+    pub fn show_settings(&mut self, tx: &mut Tx) {
+        if !matches!(self.page, Page::Settings | Page::SignOut) {
+            self.settings_from_roster = self.page == Page::Roster;
+        }
+        self.reveal = None;
+        self.picker = None;
+        self.search_all = false;
+        self.matches = None;
+        self.page = Page::Settings;
+        tx.blur();
+    }
+
+    pub fn show_search(&mut self, tx: &mut Tx) {
+        tx.instant();
+        self.settings_from_roster = false;
+        self.reveal = None;
+        self.picker = None;
+        self.page = Page::Search;
+        self.filter();
+        #[cfg(not(target_os = "ios"))]
+        tx.focus_when_shown("query", false);
+        #[cfg(target_os = "ios")]
+        tx.blur();
+    }
+
+    fn close_panel(&mut self) {
+        self.reveal = None;
+        self.picker = None;
+        self.page = if std::mem::take(&mut self.settings_from_roster) {
+            Page::Roster
+        } else {
+            Page::Chat
+        };
+        self.query = TextEdit::default();
+        self.matches = None;
+        self.search_all = false;
+    }
+
+    pub fn pair(&mut self) {
+        if self.latest.paired || self.pairing || self.invite.text.trim().is_empty() {
+            return;
+        }
+        let secret = self.invite.text.trim().to_owned();
+        self.invite = TextEdit::default().secure();
+        if !secret.starts_with('{') || !secret.ends_with('}') {
+            self.error = Some("Paste the invitation text or open its file.".into());
+            return;
+        }
+        self.pairing = self.dispatch(Command::Pair(secret));
+    }
+
+    pub fn open_file(&mut self, path: PathBuf) {
+        if self.latest.paired || self.pairing {
+            return;
+        }
+        if path.extension().and_then(|s| s.to_str()) == Some("meeseeks")
+            && path.is_absolute()
+            && let Some(file) = path.to_str()
+        {
+            self.invite = TextEdit::default().secure();
+            self.pairing = self.dispatch(Command::Pair(file.to_owned()));
+        } else {
+            self.error = Some("Select a .meeseeks invitation.".into());
+        }
+    }
+
+    pub fn choose_invitation(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions::new().filter("Invitation", &["meeseeks"]);
+        tx.open_file(options, |state: &mut Self, result, _| match result {
+            Ok(Some(path)) => state.open_file(path),
+            Ok(None) => (),
+            Err(_) => {
+                state.error = Some("Couldn’t read the invitation. You can paste it instead.".into())
+            }
+        });
+    }
+
+    pub fn changed(&mut self, _: &mut Tx) {
+        self.reveal = None;
+        if self.session.is_some() && self.latest.paired && !self.draft.is_composing() {
+            self.dispatch(Command::Draft(self.draft.text.clone()));
+        }
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.latest.paired
+            && !self.signing_out
+            && self.pending.is_none()
+            && self
+                .attachment
+                .as_ref()
+                .is_none_or(|(_, image)| image.is_ready() && image.error().is_none())
+            && !self.draft.is_composing()
+            && (!self.draft.text.trim().is_empty() || self.attachment.is_some())
+    }
+
+    pub fn submit(&mut self, tx: &mut Tx) {
+        if tx.key_repeat() || !self.can_send() {
+            return;
+        }
+        let message = self.draft.text.clone();
+        let action = match &self.attachment {
+            Some((path, _)) => Command::SendImage {
+                prompt: message.clone(),
+                path: path.clone(),
+            },
+            None => Command::Send(message.clone()),
+        };
+        if self.dispatch(action) {
+            self.reveal = None;
+            self.pending = Some(message);
+        }
+    }
+
+    pub fn choose_attachment(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions::new().filter(
+            "Text or image",
+            &["txt", "md", "csv", "json", "png", "jpg", "jpeg"],
+        );
+        tx.open_file(options, |state: &mut Self, result, tx| match result {
+            Ok(Some(path))
+                if state.latest.paired && !state.signing_out && state.pending.is_none() =>
+            {
+                if let Err(err) = state.import(&path, tx) {
+                    state.error = Some(err.to_owned());
+                }
+            }
+            Ok(_) => (),
+            Err(_) => state.error = Some("Couldn’t open the file picker.".into()),
+        });
+    }
+
+    fn import(&mut self, path: &Path, tx: &mut Tx) -> Result<(), &'static str> {
+        let extension = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let info = path
+            .symlink_metadata()
+            .map_err(|_| "The file is unavailable.")?;
+        if !info.is_file() {
+            return Err("Choose a regular file.");
+        }
+        match extension.as_str() {
+            "png" | "jpg" | "jpeg" => {
+                if info.len() > meeseeks_device::image::MAX_BYTES as u64 {
+                    return Err("Choose an image up to 5 MiB.");
+                }
+                let cache = self
+                    .images
+                    .as_ref()
+                    .ok_or("The image preview is unavailable.")?;
+                let limits = rune::ImageLimits::new().with_max_source_pixels(20_000_000);
+                let preview = cache.file_scaled_with_limits(path, 48., 3., limits);
+                self.attachment = Some((path.to_owned(), preview));
+            }
+            "txt" | "md" | "csv" | "json" => {
+                // Inline text so the user can inspect exactly what leaves the device.
+                const LIMIT: usize = 48 * 1024;
+                let mut contents = String::new();
+                std::fs::File::open(path)
+                    .and_then(|f| f.take(LIMIT as u64 + 1).read_to_string(&mut contents))
+                    .map_err(|_| "Choose a UTF-8 text file.")?;
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Document");
+                let sep = if self.draft.text.is_empty() {
+                    ""
+                } else {
+                    "\n\n"
+                };
+                if self.draft.text.len() + name.len() + sep.len() + 1 + contents.len() > LIMIT {
+                    return Err("This file and your message must fit in 48 KiB.");
+                }
+                self.draft = TextEdit::new(format!("{}{sep}{name}\n{contents}", self.draft.text));
+                self.changed(tx);
+            }
+            _ => return Err("Choose a PNG, JPEG or text file."),
+        }
+        #[cfg(not(target_os = "ios"))]
+        tx.focus("message", false);
+        #[cfg(target_os = "ios")]
+        crate::ios::focus_draft();
+        Ok(())
+    }
+}

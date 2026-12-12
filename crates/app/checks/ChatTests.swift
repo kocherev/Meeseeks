@@ -1,0 +1,146 @@
+import XCTest
+
+@MainActor
+final class ChatTests: XCTestCase {
+  private let app = XCUIApplication(bundleIdentifier: "com.kocherev.meeseeks.preview")
+
+  private func open(_ scene: String) {
+    app.launchArguments = ["--scene", scene]
+    app.launch()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+  }
+
+  private func shot(_ name: String) {
+    let item = XCTAttachment(screenshot: app.screenshot())
+    item.name = name
+    item.lifetime = .keepAlways
+    add(item)
+  }
+
+  private func wait(_ element: XCUIElement, _ name: String) -> Bool {
+    if element.waitForExistence(timeout: 6) { return true }
+    if app.state == .runningForeground { shot("missing-" + name) }
+    XCTFail("Missing " + name)
+    return false
+  }
+
+  func testNativeDraft() {
+    open("chat")
+    let field = app.textViews["message"]
+    guard wait(field, "message") else { return }
+    let plus = app.buttons["file"]
+    let send = app.buttons["send"]
+    guard wait(plus, "file"), wait(send, "send") else { return }
+    shot("chat")
+    XCTAssertEqual(plus.frame.width, 44, accuracy: 0.5)
+    XCTAssertEqual(plus.frame.height, 44, accuracy: 0.5)
+    XCTAssertEqual(field.frame.height, 44, accuracy: 0.5)
+    XCTAssertEqual(plus.frame.minY, field.frame.minY, accuracy: 0.5)
+    XCTAssertEqual(plus.frame.maxY, field.frame.maxY, accuracy: 0.5)
+    XCTAssertEqual(send.frame.width, 44, accuracy: 0.5)
+    XCTAssertEqual(send.frame.height, 44, accuracy: 0.5)
+    XCTAssertEqual(send.frame.midY, plus.frame.midY, accuracy: 0.5)
+    XCTAssertEqual(field.frame.minX - plus.frame.maxX, 9, accuracy: 0.5)
+    XCTAssertEqual(send.frame.minX, field.frame.maxX, accuracy: 0.5)
+    XCTAssertFalse(send.isEnabled)
+    field.tap()
+    field.typeText("Keep this")
+    XCTAssertEqual(plus.frame.minY, field.frame.minY, accuracy: 0.5)
+    XCTAssertTrue(send.isEnabled)
+    shot("typing")
+    field.typeText("\nLine two\nLine three")
+    XCTAssertTrue((field.value as? String)?.contains("Line three") == true)
+    XCTAssertGreaterThan(field.frame.height, 44)
+    XCTAssertEqual(plus.frame.midY, send.frame.midY, accuracy: 1)
+    XCTAssertEqual(plus.frame.maxY, field.frame.maxY, accuracy: 1)
+    if app.keyboards.firstMatch.exists {
+      XCTAssertLessThanOrEqual(field.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+    }
+    shot("multiline")
+    let search = app.buttons["search"]
+    guard wait(search, "search") else { return }
+    search.tap()
+    let query = app.textFields["query"]
+    guard wait(query, "query") else { return }
+    query.tap()
+    query.typeText("Bayside")
+    XCTAssertEqual(query.value as? String, "Bayside")
+    XCTAssertTrue(app.buttons["locate-preview-2"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["locate-preview-1"].exists)
+    shot("search")
+    app.buttons["close-search"].tap()
+    guard wait(field, "draft-retained") else { return }
+    XCTAssertTrue((field.value as? String)?.contains("Keep this") == true)
+    app.buttons["profile"].tap()
+    let toggle = app.switches["notifications"]
+    guard wait(toggle, "notifications") else { return }
+    shot("settings")
+    app.buttons["done"].tap()
+    guard wait(field, "return") else { return }
+    XCTAssertTrue((field.value as? String)?.contains("Line three") == true)
+    shot("returned")
+  }
+
+  func testReactions() {
+    open("chat")
+    guard wait(app.textViews["message"], "message") else { return }
+    let answer = app.staticTexts.matching(
+      NSPredicate(format: "label CONTAINS %@", "Bayside Dental")
+    ).firstMatch
+    guard wait(answer, "answer") else { return }
+    shot("reply-before")
+    answer.press(forDuration: 0.75)
+    let up = app.buttons["Thumbs up"]
+    guard wait(up, "react") else { return }
+    shot("menu")
+    up.tap()
+    shot("reacted")
+    XCTAssertFalse(app.buttons["history-area"].exists)
+    let badge = app.buttons["badge-chad-preview-2"]
+    guard wait(badge, "badge") else { return }
+    badge.tap()
+    let remove = app.buttons["react-0"]
+    guard wait(remove, "remove") else { return }
+    XCTAssertEqual(remove.label.lowercased(), "remove thumbs up")
+    remove.tap()
+    XCTAssertTrue(badge.waitForNonExistence(timeout: 3))
+    shot("removed")
+  }
+
+  func testPairing() {
+    open("pair")
+    let field = app.secureTextFields["invite"]
+    guard wait(field, "secure-invitation") else { return }
+    XCTAssertTrue(field.isEnabled)
+    shot("pair")
+    field.tap()
+    field.typeText("unusable")
+    let masked = field.value as? String ?? ""
+    XCTAssertFalse(masked.contains("unusable"))
+    XCTAssertFalse(masked.isEmpty)
+    XCTAssertEqual(masked, String(repeating: "•", count: "unusable".count))
+    XCTAssertTrue(app.buttons["pair"].isEnabled)
+    shot("secure")
+  }
+
+  func testRoster() {
+    open("roster")
+    let tile = app.buttons["agent-chad"]
+    guard wait(tile, "roster") else { return }
+    XCTAssertTrue(tile.label.contains("Chad"))
+    shot("roster")
+    tile.tap()
+    guard wait(app.textViews["message"], "selected") else { return }
+    shot("selected")
+  }
+
+  func testCompletedReply() {
+    open("arrival")
+    let answer = app.staticTexts.matching(
+      NSPredicate(format: "label CONTAINS %@", "who makes sure they get an appointment?"))
+    guard wait(answer.firstMatch, "reply") else { return }
+    XCTAssertEqual(answer.count, 1)
+    XCTAssertFalse(app.buttons["stop-4"].exists)
+    shot("finished")
+  }
+}

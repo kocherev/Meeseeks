@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::Write;
 use std::time::Duration;
 
@@ -13,7 +15,7 @@ const RETRY_WAIT: Duration = Duration::from_secs(90);
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
 pub enum Outcome {
-    Done,
+    Done(String),
     Stalled,
     Interrupted,
 }
@@ -47,9 +49,14 @@ pub async fn reply(
     thread: &str,
     text: &str,
     mut out: impl Write,
+    image: Option<&str>,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Outcome> {
+    if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Ok(Outcome::Interrupted);
+    }
     let turn = tokio::select! {
-        result = codex.start_turn(thread, text) => result?,
+        result = codex.start_turn(thread, text,image) => result?,
         _ = tokio::signal::ctrl_c() => bail!("Stopped while waiting for Codex to accept the message."),
     };
     let accepted = Instant::now();
@@ -65,6 +72,12 @@ pub async fn reply(
                 ensure!(stopping.is_none(), "Stopped before Codex confirmed the interruption.");
                 None
             }
+            _ = async {
+                match cancel.as_mut() {
+                    Some(rx)=>{let _=rx.wait_for(|stop|*stop).await;},
+                    None=>std::future::pending::<()>().await,
+                }
+            }, if stopping.is_none()=>None,
             _ = sleep_until(wait.stop) => {
                 ensure!(stopping.is_none(), "Codex did not confirm the interruption. Turn outcome unknown.");
                 eprintln!("\nNo reply progress. Stopping this turn…");
@@ -74,7 +87,7 @@ pub async fn reply(
             _ = sleep_until(wait.check), if stopping.is_none() => {
                 wait.check = Instant::now() + Duration::from_secs(20);
                 eprintln!("\nWaiting for {}. Ctrl+C stops this turn.", if wait.retrying { "Codex to retry" } else { "reply text" });
-                if probe.is_none() && reply.item.is_none() {
+                if probe.is_none() && !reply.has_answer() {
                     probe = Some(timeout(Duration::from_secs(2), codex.latest_turn(thread))
                         .await.context("Codex did not accept a status check.")??);
                 }
@@ -102,7 +115,7 @@ pub async fn reply(
                     writeln!(out)?;
                     timing("accepted to recovered reply", accepted);
                     eprintln!("Recovered the completed reply from Codex.");
-                    return Ok(Outcome::Done);
+                    return reply.answer();
                 }
                 if saved["id"] == turn && saved["status"] == "inProgress" {
                     eprintln!("Codex reports this turn is still running.");
@@ -141,19 +154,31 @@ pub async fn reply(
 struct Reply {
     item: Option<String>,
     shown: String,
+    // Deltas carry only an item ID. Either boundary can identify a progress message.
+    progress: HashSet<String>,
     tokens: Value,
 }
 
 impl Reply {
-    fn finish(&mut self, out: &mut impl Write, turn: &Value, stalled: bool) -> Result<Outcome> {
+    fn has_answer(&self) -> bool {
+        self.item
+            .as_ref()
+            .is_some_and(|id| !self.progress.contains(id))
+    }
+
+    fn answer(self) -> Result<Outcome> {
+        ensure!(self.has_answer(), "Codex returned no reply.");
+        Ok(Outcome::Done(self.shown))
+    }
+
+    fn finish(mut self, out: &mut impl Write, turn: &Value, stalled: bool) -> Result<Outcome> {
         if turn["status"] == "completed" {
             self.final_answer(out, turn)?;
         }
         writeln!(out)?;
         self.usage();
         match turn["status"].as_str() {
-            Some("completed") if self.item.is_some() => Ok(Outcome::Done),
-            Some("completed") => bail!("Codex returned no reply."),
+            Some("completed") => self.answer(),
             Some("interrupted") if stalled && self.item.is_none() => Ok(Outcome::Stalled),
             Some("interrupted") if stalled => bail!("Codex stopped after a partial reply."),
             Some("interrupted") => {
@@ -179,8 +204,13 @@ impl Reply {
             Some("item/agentMessage/delta") => {
                 self.show(out, &params["itemId"], &params["delta"], false)?
             }
-            Some("item/completed") if params["item"]["type"] == "agentMessage" => {
-                self.show(out, &params["item"]["id"], &params["item"]["text"], true)?
+            Some("item/started" | "item/completed") if params["item"]["type"] == "agentMessage" => {
+                let item = &params["item"];
+                self.record_phase(item);
+                if msg["method"] == "item/started" {
+                    return Ok(false);
+                }
+                self.show(out, &item["id"], &item["text"], true)?
             }
             Some("thread/tokenUsage/updated") => {
                 self.tokens = params["tokenUsage"]["last"].clone();
@@ -192,21 +222,47 @@ impl Reply {
     }
 
     fn restore(&mut self, out: &mut impl Write, turn: &str, saved: &Value) -> Result<bool> {
-        if self.item.is_some() || saved["id"] != turn || saved["status"] != "completed" {
+        if self.has_answer() || saved["id"] != turn || saved["status"] != "completed" {
             return Ok(false);
         }
         self.final_answer(out, saved)
     }
 
+    fn record_phase(&mut self, item: &Value) {
+        let Some(id) = item["id"].as_str() else {
+            return;
+        };
+        match item["phase"].as_str() {
+            Some("commentary" | "partial_answer") => {
+                self.progress.insert(id.to_owned());
+            }
+            Some("final_answer") => {
+                self.progress.remove(id);
+            }
+            _ => (),
+        }
+    }
+
     fn final_answer(&mut self, out: &mut impl Write, saved: &Value) -> Result<bool> {
-        let Some(item) = saved["items"].as_array().and_then(|items| {
-            items
-                .iter()
-                .rev()
-                .find(|i| i["type"] == "agentMessage" && i["phase"] != "commentary")
-        }) else {
+        let Some(items) = saved["items"].as_array() else {
             return Ok(false);
         };
+        let mut answer = None;
+        for item in items.iter().rev().filter(|i| i["type"] == "agentMessage") {
+            self.record_phase(item);
+            if item["phase"] == "final_answer" {
+                answer = Some(item);
+                break;
+            }
+            if item["phase"].is_null()
+                && !item["id"]
+                    .as_str()
+                    .is_some_and(|id| self.progress.contains(id))
+            {
+                answer.get_or_insert(item);
+            }
+        }
+        let Some(item) = answer else { return Ok(false) };
         self.show(out, &item["id"], &item["text"], true)
     }
 
@@ -219,6 +275,15 @@ impl Reply {
     ) -> Result<bool> {
         let id = id.as_str().context("Missing message ID.")?;
         let text = text.as_str().context("Missing reply text.")?;
+        // Compare and save exactly what a terminal can safely display, even if a
+        // control character arrived in its own delta.
+        let visible = |c: char| !c.is_control() || matches!(c, '\n' | '\t');
+        let clean = if text.chars().all(visible) {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(text.chars().filter(|&c| visible(c)).collect::<String>())
+        };
+        let text = clean.as_ref();
         // A completion can repeat the stream or supply a missing suffix.
         let text = if complete && self.item.as_deref() == Some(id) {
             text.strip_prefix(&self.shown)
@@ -226,10 +291,7 @@ impl Reply {
         } else {
             text
         };
-        if !text
-            .chars()
-            .any(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        {
+        if text.is_empty() {
             return Ok(false);
         }
         if self.item.as_deref() != Some(id) {
@@ -240,10 +302,7 @@ impl Reply {
             self.shown.clear();
         }
         self.shown.push_str(text);
-        // Keep terminal control sequences out of streamed model output.
-        for part in text.split(|c: char| c.is_control() && !matches!(c, '\n' | '\t')) {
-            out.write_all(part.as_bytes())?;
-        }
+        out.write_all(text.as_bytes())?;
         out.flush()?;
         Ok(true)
     }
@@ -315,14 +374,117 @@ mod tests {
 
     #[test]
     fn completed_turn_can_supply_a_missing_answer() -> Result<()> {
-        let mut reply = Reply::default();
+        let reply = Reply::default();
         let mut out = Vec::new();
         let turn = json!({"id":"t","status":"completed","items":[
             {"type":"userMessage","id":"u","text":"PRIVATE"},
             {"type":"agentMessage","id":"a","text":"ref007"}
         ]});
-        reply.finish(&mut out, &turn, false)?;
+        let outcome = reply.finish(&mut out, &turn, false)?;
+        assert!(matches!(outcome, Outcome::Done(text) if text == "ref007"));
         assert_eq!(out, b"ref007\n");
+        Ok(())
+    }
+
+    #[test]
+    fn progress_messages_are_never_a_completed_answer() -> Result<()> {
+        for (phase, only_in_turn) in [("commentary", false), ("partial_answer", true)] {
+            let mut reply = Reply::default();
+            let mut out = Vec::new();
+            let item =
+                json!({"type":"agentMessage","id":"progress","phase":phase,"text":"Checking"});
+            let delta = json!({"method":"item/agentMessage/delta","params":{
+                "itemId":"progress","delta":"Checking"
+            }});
+            assert!(reply.update(&mut out, &delta)?);
+            let turn = if only_in_turn {
+                json!({"status":"completed","items":[item]})
+            } else {
+                assert!(!reply.update(
+                    &mut out,
+                    &json!({"method":"item/completed","params":{"item":item}})
+                )?);
+                json!({"status":"completed","items":[]})
+            };
+            assert!(reply.finish(&mut out, &turn, false).is_err(), "{phase}");
+            assert_eq!(out, b"Checking\n");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn history_prefers_a_final_answer_over_progress() -> Result<()> {
+        let mut reply = Reply::default();
+        let mut out = Vec::new();
+        let saved = json!({"id":"t","status":"completed","items":[
+            {"type":"agentMessage","id":"a","text":"Answer","phase":"final_answer"},
+            {"type":"agentMessage","id":"p","text":"Draft","phase":"partial_answer"},
+            {"type":"agentMessage","id":"c","text":"Checking","phase":"commentary"}
+        ]});
+        assert!(reply.restore(&mut out, "t", &saved)?);
+        assert_eq!(out, b"Answer");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_completion_after_commentary_can_recover_the_answer() -> Result<()> {
+        let mut reply = Reply::default();
+        let mut out = Vec::new();
+        let start = json!({"method":"item/started","params":{"item":{
+            "type":"agentMessage","id":"progress","phase":"commentary"
+        }}});
+        let delta = json!({"method":"item/agentMessage/delta","params":{
+            "itemId":"progress","delta":"Checking"
+        }});
+        assert!(!reply.update(&mut out, &start)?);
+        assert!(reply.update(&mut out, &delta)?);
+        let saved = json!({"id":"t","status":"completed","items":[
+            {"type":"agentMessage","id":"progress","text":"Checking"},
+            {"type":"agentMessage","id":"a","text":"Answer","phase":"final_answer"}
+        ]});
+        assert!(reply.restore(&mut out, "t", &saved)?);
+        assert_eq!(out, b"Checking\nAnswer");
+        assert!(matches!(reply.answer()?, Outcome::Done(text) if text == "Answer"));
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_streams_progress_but_chat_receives_only_the_clean_answer() -> Result<()> {
+        let mut reply = Reply::default();
+        let mut out = Vec::new();
+        let progress =
+            json!({"type":"agentMessage","id":"c","phase":"commentary","text":"Checking"});
+        let answer = json!({"type":"agentMessage","id":"a","phase":"final_answer","text":"O\u{1b}K\t🌊\nDone\u{7}"});
+        for msg in [
+            json!({"method":"item/completed","params":{"item":progress}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"O"}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"\u{1b}"}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"K"}}),
+            json!({"method":"item/completed","params":{"item":answer}}),
+        ] {
+            reply.update(&mut out, &msg)?;
+        }
+        let turn = json!({"status":"completed","items":[progress,answer]});
+        let Outcome::Done(text) = reply.finish(&mut out, &turn, false)? else {
+            panic!("missing reply");
+        };
+        assert_eq!(text, "OK\t🌊\nDone");
+        assert_eq!(out, "Checking\nOK\t🌊\nDone\n".as_bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_terminal_event_keeps_the_last_legacy_or_delta_only_answer() -> Result<()> {
+        for msg in [
+            json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a","text":"Answer"}}}),
+            json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"Answer"}}),
+        ] {
+            let mut reply = Reply::default();
+            let mut out = Vec::new();
+            reply.update(&mut out, &msg)?;
+            let outcome = reply.finish(&mut out, &json!({"status":"completed"}), false)?;
+            assert!(matches!(outcome, Outcome::Done(text) if text == "Answer"));
+        }
         Ok(())
     }
 

@@ -1,0 +1,12 @@
+{"events":[
+  {"t":0.4,"type":"tap","key":"message","hold":0.06},
+  {"t":0.7,"type":"type","text":"Show me"},
+  {"t":1.0,"type":"type","text":" the notes."},
+  {"t":1.6,"type":"tap","key":"settings","hold":0.09},
+  {"t":2.2,"type":"tap","key":"face-1","hold":0.08},
+  {"t":2.8,"type":"tap","key":"face-0","hold":0.08},
+  {"t":3.4,"type":"tap","key":"done","hold":0.06},
+  {"t":4.1,"type":"tap","key":"search","hold":0.07},
+  {"t":4.5,"type":"type","text":"Bayside"},
+  {"t":5.6,"type":"tap","key":"close-search","hold":0.07}
+]}

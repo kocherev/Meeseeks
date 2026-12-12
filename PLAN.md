@@ -1,6 +1,6 @@
 # Meeseeks project plan
 
-**Decision · 12 December 2026** · Start with one Chief of Staff, one owner and one continuous conversation. Build a local Rust application directly on [Codex App Server](https://learn.chatgpt.com/docs/app-server).
+**Decision · 12 December 2026** · Start with one Chief of Staff, one owner and one continuous conversation. Run the Rust core locally or on a dedicated server, directly on [Codex App Server](https://learn.chatgpt.com/docs/app-server).
 
 ## Core v0.0.1 · The first useful conversation
 
@@ -32,13 +32,23 @@ New profiles have a dedicated Codex home. Existing threads retain their original
 
 **Evidence.** Run the [offline reconnect trials](docs/local.md#verify-offline). They measure local synchronization with a synthetic model. Network recovery, phone behavior and cross-device sign-out still need tests.
 
-**Next.** Test encrypted loopback connections and one-time pairing before any rollout. See the [next assignment](docs/NEXT.md).
+## Core v0.0.4 · Private Apple pilot
+
+One owner pairs a Mac and an iPhone with a dedicated server. Each client saves its own draft, receives updates and resumes from durable cursors. Chad is the only agent. Reactions record the owner's feedback on an individual message. They do not start a model turn or change Chad's instructions.
+
+- Keep the server's Codex session and administrative socket private. Issue a short-lived invitation for each device. Verify the server's identity before sending a credential.
+- Open the conversation from the roster. Show both panes on a wide screen. Keep the message field and attachment button aligned when the keyboard appears. Use system controls on iOS and respect accessibility settings.
+- Show three dots while Chad works. Deliver each final answer as one message. Keep progress notes and partial text out of the saved answer. Show restored history without replaying the entrance.
+- Protect notification content. Registration, acceptance by Apple, display on a locked device and tap recovery are four separate checks.
+- Keep the public Core build independent of the private Soft Glass dependency. Resolve distribution rights and a clean installation path before a public Apple release.
+
+See the [pilot checks](docs/NEXT.md), [app guide](docs/app.md), [notifications](docs/notifications.md) and [operations guide](docs/operations.md).
 
 ## Build order
 
 1. **Chief of Staff.** Prove Core v0.0.1 in the terminal. Keep test automation offline and run the live conversation as a separate check.
 2. **Persistent execution.** Keep the core running independently of clients. Record requests, jobs and events. Verify that retrying after a lost acknowledgement returns the same job. Reconcile uncertain external effects before retrying.
-3. **Connectivity.** Add authenticated device access with Tokio and Axum. Evaluate the existing Rune client and design system when available. Test the [delivery and recovery contract](docs/connectivity.md) on iPhone and Mac with a deterministic job, then the real Chief of Staff. Measure reconnect time separately from inference.
+3. **Connectivity.** Use Tokio and Axum for authenticated device access. Keep the Rune app independent of model execution. Test the [delivery and recovery contract](docs/connectivity.md) on iPhone and Mac with a deterministic job, then the real Chief of Staff. Measure reconnect time separately from inference.
 4. **Memory and scheduling.** Connect [Hindsight](https://hindsight.ai/oss/developer/api/memory-banks) for scoped recall. Verify relevance and isolation. Use one scheduler for recurring work. Check the pinned runtime before adding a timer. If needed, persist each intended run time and submit through the same request path as chat.
 5. **Business proof.** Qualify a read-only lead batch. Preserve rejected records and reasons, reconcile all inputs and require evidence for recommendations. Measure accepted results per hour of owner review, tokens and actual buyer conversations. Keep external actions approval-bound.
 6. **Distribution.** Document a reproducible installation, recovery, upgrade and rollback. Publish synthetic benchmarks and known failures. Decide on hosted accounts only after independent installations work.
@@ -53,4 +63,4 @@ New profiles have a dedicated Codex home. Existing threads retain their original
 
 ## Release conditions
 
-Before publishing, select a license and private vulnerability channel, review dependencies and scan for private data and secrets. Before using live business data, demonstrate access revocation, backup restoration on a fresh host, rollback and safe handling of uncertain external actions. Before hosted use, verify model access terms and isolation for each customer.
+Before publishing a release, select a license and private vulnerability channel, review dependencies and scan for private data and secrets. Before using live business data, demonstrate access revocation, backup restoration on a fresh host, rollback and safe handling of uncertain external actions. Before hosted use, verify model access terms and isolation for each customer.

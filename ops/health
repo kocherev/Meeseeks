@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Check the owner socket and TLS listener without storing a device credential.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+host=${MEESEEKS_HOST:?Set MEESEEKS_HOST}
+[[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || exit 2
+identity=${MEESEEKS_HOME:?Set MEESEEKS_HOME}/tls-identity.json
+if [[ ${1:-} == --wait ]]; then
+    for ((i=0; i<100; i++)); do
+        if [[ -S "$MEESEEKS_HOME/core.sock" ]] && meeseeks status >/dev/null 2>&1; then break; fi
+        sleep 0.1
+    done
+fi
+[[ -S "$MEESEEKS_HOME/core.sock" ]] || { echo "Owner socket missing." >&2; exit 1; }
+port=$(meeseeks status | jq -er '.https_port | select(type=="number" and .>0 and .<=65535)')
+cert=$(mktemp)
+trap 'rm -f -- "$cert"' EXIT
+jq -er '.certificate[]' <"$identity" | awk '{printf "%c",$1}' | openssl x509 -inform DER -out "$cert"
+pin=$(openssl x509 -in "$cert" -noout -pubkey | openssl pkey -pubin -outform DER |
+    openssl dgst -sha256 -binary | openssl base64 -A)
+status=$(curl --disable --silent --show-error --noproxy '*' --max-time 5 --tlsv1.3 \
+    --cacert "$cert" --pinnedpubkey "sha256//$pin" --resolve "$host:$port:127.0.0.1" \
+    --header 'Content-Type: application/json' --data '{"op":"jobs"}' \
+    --output /dev/null --write-out '%{response_code}' "https://$host:$port/v1/request")
+if [[ $status != 401 ]]; then
+    echo "Expected denial from device gateway, got HTTP $status." >&2
+    exit 1
+fi
+echo "Owner API responsive. Pinned device gateway denied anonymous access."

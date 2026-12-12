@@ -1,0 +1,23 @@
+[package]
+name = "meeseeks-device"
+version = "0.0.4"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+imagesize = {version="0.15",default-features=false,features=["png","jpeg"]}
+replay = { path = "../replay" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-manual-roots"] }
+rustix = { version = "1", features = ["process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+turso = { version = "0.8.4", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
+tempfile = "3"

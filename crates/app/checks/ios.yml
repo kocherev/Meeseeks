@@ -1,0 +1,28 @@
+include:
+  - project.yml
+settings:
+  base:
+    BUNDLE_IDENTIFIER: com.kocherev.meeseeks.preview
+targets:
+  ChatTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ChatTests.swift]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.kocherev.meeseeks.preview.tests
+        SWIFT_VERSION: "5.0"
+        TEST_TARGET_NAME: Phone
+        TARGETED_DEVICE_FAMILY: 1
+    dependencies:
+      - target: Phone
+schemes:
+  CheckChat:
+    build:
+      targets:
+        Phone: all
+        ChatTests: [test]
+    test:
+      targets:
+        - ChatTests

@@ -31,7 +31,8 @@ pub struct Codex {
 impl Codex {
     pub fn command(state: &crate::state::State) -> Command {
         let mut cmd = Command::new("codex");
-        cmd.current_dir(&state.workspace);
+        cmd.current_dir(&state.workspace)
+            .env_remove("MEESEEKS_APNS_CONFIG");
         if let Some(home) = &state.runtime_home {
             cmd.env("CODEX_HOME", home).env("CODEX_SQLITE_HOME", home);
         }
@@ -102,7 +103,7 @@ impl Codex {
             "cwd":workspace, "sandbox":"read-only", "approvalPolicy":"never",
             "modelProvider":"openai", "config":self.disabled_integrations().await?,
             "developerInstructions":format!(
-                "You are Meeseeks, my Chief of Staff. This is a read-only conversation. \
+                "You are Chad, my Chief of Staff in Meeseeks. This is a read-only conversation. \
                 Work from what I share here. Never claim to have acted, checked a source, \
                 or scheduled anything without evidence.\n\n{instructions}")
         });
@@ -244,12 +245,21 @@ impl Codex {
         response.with_context(|| format!("Codex timed out during {method}."))?
     }
 
-    pub async fn start_turn(&mut self, thread: &str, text: &str) -> Result<String> {
+    pub async fn start_turn(
+        &mut self,
+        thread: &str,
+        text: &str,
+        image: Option<&str>,
+    ) -> Result<String> {
+        let mut input = vec![json!({"type":"text","text":text})];
+        if let Some(url) = image {
+            input.push(json!({"type":"image","url":url}));
+        }
         let started = self
             .call(
                 "turn/start",
                 json!({
-                    "threadId":thread, "input":[{"type":"text","text":text}]
+                    "threadId":thread, "input":input
                 }),
             )
             .await?;

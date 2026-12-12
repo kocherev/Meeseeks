@@ -1,0 +1,103 @@
+#!/bin/bash
+# Xcode owns bundle assembly, signing, and entitlements. The executable is pure Rust.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+platform=${1:-mac}
+profile=${2:-release}
+case "$platform" in
+    mac) scheme=MeeseeksMac; sdk=macosx; run_on='platform=macOS,arch=arm64'; rust_target=(); products= ;;
+    simulator) scheme=MeeseeksPhone; sdk=iphonesimulator; run_on='generic/platform=iOS Simulator'; rust_target=(--target aarch64-apple-ios-sim); products=-iphonesimulator ;;
+    iphone) scheme=MeeseeksPhone; sdk=iphoneos; run_on='generic/platform=iOS'; rust_target=(--target aarch64-apple-ios); products=-iphoneos ;;
+    *) echo "Usage: apple/bundle [mac|simulator|iphone] [release|debug|preview]" >&2; exit 2 ;;
+esac
+case "$profile" in
+    release) config=Release; directory=release; features=(--release) ;;
+    debug) config=Debug; directory=debug; features=() ;;
+    preview) config=Debug; directory=debug; features=(--features preview) ;;
+    *) echo "Unknown profile" >&2; exit 2 ;;
+esac
+# Keep the Rust executable's minimum OS in sync with the Xcode app.
+if [[ "$platform" == mac ]]; then
+    export MACOSX_DEPLOYMENT_TARGET=14.0
+else
+    export IPHONEOS_DEPLOYMENT_TARGET=17.0
+fi
+base=${CARGO_TARGET_DIR:-"$PWD/target"}
+mkdir -p "$base"
+base=$(cd "$base" && pwd)
+stage="$base/apple/$platform/$profile"
+mkdir -p "$stage"
+export CARGO_TARGET_DIR="$base"
+# Apple's shell can drop inherited dyld paths. Keep the toolchain LLVM visible to rust-objcopy.
+DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}" \
+    cargo build --locked ${rust_target[@]+"${rust_target[@]}"} ${features[@]+"${features[@]}"}
+cp apple/project.yml "$stage/"
+spec=project.yml
+if [[ "$platform" == simulator && "$profile" == preview ]]; then
+    cp checks/{ios.yml,ChatTests.swift} "$stage/"
+    spec=ios.yml
+fi
+cp avatars/LICENSE "$stage/OpenBotAvatar-LICENSE"
+cp "$base/${rust_target[1]:-}/$directory/meeseeks-app" "$stage/meeseeks-app"
+if [[ ! -s apple/Icon.png ]]; then
+    echo "Missing apple/Icon.png" >&2
+    exit 2
+else
+    icons="$stage/Assets.xcassets/AppIcon.appiconset"
+    mkdir -p "$icons"
+    echo '{"info":{"author":"xcode","version":1}}' >"$stage/Assets.xcassets/Contents.json"
+    if [[ "$platform" == mac ]]; then
+        echo '{"images":[' >"$icons/Contents.json"
+        for size in 16 32 128 256 512; do
+            for scale in 1 2; do
+                pixels=$((size*scale))
+                file="Icon-$size-@$scale.png"
+                sips --resampleWidth "$pixels" apple/Icon.png --out "$icons/$file" >/dev/null
+                [[ "$size" == 16 && "$scale" == 1 ]] || echo ',' >>"$icons/Contents.json"
+                printf '{"filename":"%s","idiom":"mac","size":"%sx%s","scale":"%sx"}' "$file" "$size" "$size" "$scale" >>"$icons/Contents.json"
+            done
+        done
+        echo '],"info":{"author":"xcode","version":1}}' >>"$icons/Contents.json"
+    else
+        cp apple/Icon.png "$icons/"
+        echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' >"$icons/Contents.json"
+    fi
+fi
+cd "$stage"
+xcodegen generate --no-env --spec "$spec"
+settings=()
+signed=false
+if [[ "$profile" == preview ]]; then
+    settings+=("BUNDLE_IDENTIFIER=com.kocherev.meeseeks.preview")
+fi
+if [[ -n "${MEESEEKS_TEAM:-}" && "$platform" != simulator && "$profile" != preview ]]; then
+    signed=true
+    key=aps-environment
+    if [[ "$platform" == mac ]]; then key=com.apple.developer.aps-environment; fi
+    plutil -create xml1 Push.entitlements
+    /usr/libexec/PlistBuddy -c "Add :$key string development" Push.entitlements
+    settings+=("DEVELOPMENT_TEAM=$MEESEEKS_TEAM" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" MEESEEKS_ENTITLEMENTS=Push.entitlements)
+elif [[ "$platform" == iphone ]]; then
+    settings+=(CODE_SIGNING_ALLOWED=NO)
+else
+    settings+=(CODE_SIGN_IDENTITY=-)
+fi
+xcodebuild -quiet -jobs 2 -project Meeseeks.xcodeproj -scheme "$scheme" -sdk "$sdk" -destination "$run_on" -configuration "$config" -derivedDataPath "$stage/build" "${settings[@]}" build
+app="$stage/build/Build/Products/$config$products/Meeseeks.app"
+test -d "$app"
+if [[ "$platform" != iphone || "$signed" == true ]]; then
+    codesign --verify --strict "$app"
+fi
+if [[ "$signed" == true ]]; then
+    codesign --display --entitlements - --xml "$app" 2>/dev/null >Signed.entitlements
+    push=$(/usr/libexec/PlistBuddy -c "Print :$key" Signed.entitlements)
+    if [[ "$push" != development ]]; then
+        echo "The signed app needs a development push profile." >&2
+        exit 1
+    fi
+fi
+resources="$app"
+if [[ "$platform" == mac ]]; then resources="$app/Contents/Resources"; fi
+cmp -s OpenBotAvatar-LICENSE "$resources/OpenBotAvatar-LICENSE"
+echo "$app"

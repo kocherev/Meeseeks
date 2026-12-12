@@ -9,17 +9,24 @@ use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+mod active;
+use active::Active;
 mod gateway;
+mod invitations;
+mod push;
 use gateway::Devices;
 
 struct Store {
     ledger: Ledger,
     devices: Devices,
-    active: bool,
+    push: push::Outbox,
+    invitations: invitations::Invitations,
+    active: Option<Active>,
     stopping: Option<UnixStream>,
 }
 
 struct Service {
+    endpoint: Option<Endpoint>,
     store: Mutex<Store>,
     work: Notify,
     changed: watch::Sender<()>,
@@ -39,18 +46,53 @@ fn bind(path: &Path) -> Result<UnixListener> {
         .context("Cannot bind local socket. Try a shorter private MEESEEKS_HOME.")
 }
 
-pub async fn serve(home: &Path) -> Result<()> {
+fn now() -> Result<i64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?)
+}
+
+pub async fn reset_devices(home: &Path) -> Result<Value> {
+    let state = State::open(home).await?;
+    Devices::open(state.db.clone()).await?;
+    invitations::Invitations::open(state.db.clone()).await?;
+    state
+        .db
+        .execute_batch(
+            "BEGIN IMMEDIATE; UPDATE devices SET revoked=1; DELETE FROM invitations; COMMIT;",
+        )
+        .await?;
+    Ok(json!({"devices_reset":true}))
+}
+
+pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>) -> Result<()> {
     private_home(home)?;
     let mut state = State::open(home).await?;
+    let https = match network {
+        Some((addr, host)) => Some(tls::Listener::listen(home, addr, host).await?),
+        None => None,
+    };
     let path = home.join("core.sock");
     let device_path = home.join("device.sock");
     let mut ledger = Ledger::open(state.db.clone()).await?;
+    let devices = Devices::open(state.db.clone()).await?;
+    let apns = meeseeks_notify::Apns::from_env()?;
+    let push = push::Outbox::open(state.db.clone(), apns.is_some()).await?;
     ledger.recover().await?;
     let service = Arc::new(Service {
+        endpoint: https.as_ref().map(|listener| Endpoint {
+            host: listener.host.clone(),
+            port: listener.port(),
+            certificate: listener.certificate().to_owned(),
+        }),
         store: Mutex::new(Store {
             ledger,
-            devices: Devices::open(state.db.clone()).await?,
-            active: false,
+            devices,
+            push,
+            invitations: invitations::Invitations::open(state.db.clone()).await?,
+            active: None,
             stopping: None,
         }),
         work: Notify::new(),
@@ -68,7 +110,8 @@ pub async fn serve(home: &Path) -> Result<()> {
     let mut runtime = None;
     let result = tokio::select! {
         result = service.listen(listener) => result,
-        result = gateway::serve(device_listener, service.clone()) => result,
+        result = push::dispatch(&service,apns) => result,
+        result = gateway::serve(device_listener, https, service.clone()) => result,
         result = service.worker(&mut state, &mut runtime) => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
     };
@@ -111,7 +154,7 @@ impl Service {
                 };
                 let response: Response = if matches!(request, Request::Stop) {
                     let mut store = server.store.lock().await;
-                    if store.active {
+                    if store.active.is_some() {
                         Err("Work is active. Wait for completion before stopping.".into())
                     } else if store.stopping.is_some() {
                         Err("Service is stopping.".into())
@@ -144,6 +187,11 @@ impl Service {
                     matches!(
                         request,
                         Request::Submit { .. }
+                            | Request::Updates { .. }
+                            | Request::React(_)
+                            | Request::Cancel { .. }
+                            | Request::Push { .. }
+                            | Request::Logout
                             | Request::Job { .. }
                             | Request::Jobs
                             | Request::Events { .. }
@@ -152,10 +200,30 @@ impl Service {
                 );
             }
             let expired = tokio::time::Instant::now() >= deadline;
+            let mut progress = None;
             match &request {
                 Request::Status => {
-                    return Ok(json!({"pid":std::process::id(),"active":store.active,
-                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}));
+                    return Ok(
+                        json!({"pid":std::process::id(),"active":store.active.is_some(),
+                        "https_port":self.endpoint.as_ref().map(|endpoint|endpoint.port),
+                        "notifications":store.push.status().await?,
+                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}),
+                    );
+                }
+                Request::Invite { digest } => {
+                    let endpoint = self.endpoint.as_ref().context(
+                        "Start the service with --https PORT before issuing an invitation.",
+                    )?;
+                    store.invitations.issue(digest, now()?).await?;
+                    return Ok(serde_json::to_value(endpoint)?);
+                }
+                Request::Logout => {
+                    let result = store
+                        .devices
+                        .revoke(device.context("Logout requires a paired device.")?)
+                        .await?;
+                    self.changed.send_replace(());
+                    return Ok(result);
                 }
                 Request::Pair { id } => return store.devices.pair(id).await,
                 Request::Devices => return store.devices.list().await,
@@ -164,8 +232,73 @@ impl Service {
                     self.changed.send_replace(());
                     return Ok(result);
                 }
+                Request::Push { token } => {
+                    return store
+                        .push
+                        .register(
+                            device.context("Push requires a paired device.")?,
+                            token.as_deref(),
+                        )
+                        .await;
+                }
+                Request::Cancel { id } => {
+                    if let Some(active) = store.active.as_ref().filter(|a| a.id == *id) {
+                        active.cancel.send_replace(true);
+                    } else if store.ledger.cancel_queued(*id).await? {
+                        self.changed.send_replace(());
+                    } else {
+                        let job = store.ledger.get(*id).await?.context("Unknown job.")?;
+                        return Ok(summary(job));
+                    }
+                    return Ok(json!({"id":id,"stopping":true}));
+                }
+                Request::React(edit) => {
+                    if store.ledger.react(edit).await? {
+                        self.changed.send_replace(());
+                    }
+                    return Ok(serde_json::to_value(edit)?);
+                }
+                Request::Updates {
+                    after,
+                    follow,
+                    seen,
+                    stream,
+                    reactions_after,
+                } => {
+                    let mut page = store.ledger.changes(*after).await?;
+                    // Leave the full reply budget available to existing timelines.
+                    let reactions = match reactions_after {
+                        Some(cursor) if page.changes.is_empty() => {
+                            store.ledger.reactions(*cursor).await?
+                        }
+                        _ => Vec::new(),
+                    };
+                    let reacted = !reactions.is_empty();
+                    page.more |= reactions.len() == PAGE as usize;
+                    page.reactions = Some(reactions);
+                    if *stream
+                        && !page.more
+                        && let Some(active) = &store.active
+                    {
+                        let (fragment, subscription) = active.follow(*seen);
+                        page.live = fragment;
+                        progress = Some(subscription);
+                    }
+                    if !follow
+                        || expired
+                        || !page.changes.is_empty()
+                        || page.live.is_some()
+                        || reacted
+                    {
+                        return Ok(serde_json::to_value(page)?);
+                    }
+                }
                 Request::Stop => unreachable!("stop transfers the client socket to serve"),
-                Request::Submit { request, prompt } => {
+                Request::Submit {
+                    request,
+                    prompt,
+                    image,
+                } => {
                     ensure!(
                         request.len() <= 128
                             && request
@@ -173,7 +306,11 @@ impl Service {
                                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
                         "Use a request ID with up to 128 letters, digits, dots, underscores or hyphens."
                     );
-                    let job = store.ledger.accept(request, prompt).await?;
+                    ensure!(prompt.len() < REQUEST_LIMIT, "Message too large.");
+                    let job = store
+                        .ledger
+                        .accept_with_image(request, prompt, image.as_deref())
+                        .await?;
                     if job.status == "queued" {
                         self.work.notify_one();
                         self.changed.send_replace(());
@@ -201,7 +338,16 @@ impl Service {
                 .map(|_| self.device_waiters.try_acquire())
                 .transpose()?;
             drop(store);
-            let _ = tokio::time::timeout_at(deadline, changes.changed()).await;
+            // Only explicit stream readers should wake and query the ledger on each token.
+            let wait = tokio::time::timeout_at(deadline, changes.changed());
+            if let Some(mut progress) = progress {
+                tokio::select! {
+                    _ = wait => (),
+                    _ = progress.changed() => (),
+                }
+            } else {
+                let _ = wait.await;
+            }
         }
     }
 
@@ -216,11 +362,26 @@ impl Service {
                 self.work.notified().await;
                 continue;
             };
-            store.active = true;
+            let (active, cancel) = Active::start(job.id);
+            let image = if job.has_image {
+                store.ledger.image(job.id).await?
+            } else {
+                None
+            };
+            store.active = Some(active.clone());
             drop(store);
             self.changed.send_replace(());
 
-            let (status, output) = self.execute(state, runtime, &job.prompt).await;
+            let (status, output) = self
+                .execute(
+                    state,
+                    runtime,
+                    &job.prompt,
+                    active,
+                    cancel,
+                    image.as_deref(),
+                )
+                .await;
             if status != "complete"
                 && let Some(codex) = runtime.take()
             {
@@ -228,7 +389,12 @@ impl Service {
             }
             let mut store = self.store.lock().await;
             store.ledger.finish(job.id, status, &output).await?;
-            store.active = false;
+            if status == "failed" && store.active.as_ref().is_some_and(|a| *a.cancel.borrow()) {
+                store.push.suppress(job.id).await?;
+            } else {
+                store.push.wake();
+            }
+            store.active = None;
             self.changed.send_replace(());
         }
     }
@@ -238,6 +404,9 @@ impl Service {
         state: &mut State,
         runtime: &mut Option<Codex>,
         prompt: &str,
+        output: Active,
+        cancel: watch::Receiver<bool>,
+        image: Option<&str>,
     ) -> (&'static str, String) {
         if runtime.is_none() {
             let opened = async {
@@ -261,14 +430,18 @@ impl Service {
                 return ("failed", format!("Could not open Codex. {err}"));
             }
         }
-        let mut output = Vec::new();
         let (Some(codex), Some(thread)) = (runtime.as_mut(), state.thread_id.as_deref()) else {
             return ("failed", "Missing Codex conversation.".into());
         };
-        let result = turn::reply(codex, thread, prompt, &mut output).await;
+        let result = turn::reply(codex, thread, prompt, output, image, Some(cancel)).await;
         match result {
-            Ok(turn::Outcome::Done) => ("complete", String::from_utf8_lossy(&output).into_owned()),
-            Ok(turn::Outcome::Stalled | turn::Outcome::Interrupted) => (
+            Ok(turn::Outcome::Done(mut answer)) => {
+                // Keep the line ending expected by the terminal and exported history.
+                answer.push('\n');
+                ("complete", answer)
+            }
+            Ok(turn::Outcome::Interrupted) => ("failed", "Stopped by you.".into()),
+            Ok(turn::Outcome::Stalled) => (
                 "failed",
                 "Codex stopped the turn. No automatic retry.".into(),
             ),
