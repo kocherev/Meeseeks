@@ -74,6 +74,13 @@ meeseeks device "$root/device" sync | jq -e '.cursor == 6' >/dev/null
 meeseeks submit --id monday '/qualify demo' | jq -e '.id == 3' >/dev/null
 meeseeks wait 3 | grep -q '1 qualified'
 meeseeks report 3 >"$root/qualified"
+printf '%s\n' 'Yellow' | meeseeks memory set chad label > /dev/null
+printf '%s\n' 'Blue' | meeseeks memory set sales label > /dev/null
+printf '%s\n' 'North' | meeseeks memory set company market > /dev/null
+meeseeks memory recall chad 'market label' >"$root/chad-notes"
+meeseeks memory recall sales 'market label' >"$root/sales-notes"
+jq -e 'map(.text) | sort == ["North","Yellow"]' "$root/chad-notes" > /dev/null
+jq -e 'map(.text) | sort == ["Blue","North"]' "$root/sales-notes" > /dev/null
 jq -e '[.result.rows[].verdict] == ["qualified","rejected","duplicate","review"]' "$root/qualified" >/dev/null
 meeseeks events >"$root/events"
 stop
@@ -153,6 +160,9 @@ meeseeks devices | jq -e 'all(.[]; .revoked)' >/dev/null
 meeseeks events | cmp - "$root/events"
 meeseeks submit --id monday '/qualify demo' | jq -e '.id == 3 and .status == "complete"' >/dev/null
 meeseeks report 3 | cmp - "$root/qualified"
+meeseeks memory recall chad 'market label' | cmp - "$root/chad-notes"
+meeseeks memory recall sales 'market label' | cmp - "$root/sales-notes"
+echo "The restored notes match both agent scopes and the shared company decision."
 meeseeks submit --id first synthetic | jq -e '.id == 1 and .status == "complete"' >/dev/null
 [[ $(meeseeks wait 1) == "answered synthetic" ]]
 meeseeks invite "$root/new.meeseeks" >/dev/null

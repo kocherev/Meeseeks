@@ -5,6 +5,7 @@ use crate::{
     turn,
 };
 use meeseeks::ledger::{Assignment, Job, Ledger};
+use meeseeks::memory::Notebook;
 use meeseeks_device::{Agent, batch};
 use serde_json::json;
 use std::collections::HashMap;
@@ -24,6 +25,7 @@ use gateway::Devices;
 
 struct Store {
     ledger: Ledger,
+    notes: Notebook,
     devices: Devices,
     push: push::Outbox,
     invitations: invitations::Invitations,
@@ -101,6 +103,7 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
         }),
         store: Mutex::new(Store {
             ledger,
+            notes: Notebook::open(state.db.clone()).await?,
             devices,
             push,
             invitations: invitations::Invitations::open(state.db.clone()).await?,
@@ -365,6 +368,33 @@ impl Service {
                     return Ok(summary(job));
                 }
                 Request::Report { id } => return store.ledger.report(*id).await,
+                Request::MemorySet {
+                    scope,
+                    key,
+                    version,
+                    text,
+                } => {
+                    let note = store.notes.set(scope, key, *version, Some(text)).await?;
+                    return Ok(json!({"scope":scope, "key":key, "revision":note.revision}));
+                }
+                Request::MemoryRetire {
+                    scope,
+                    key,
+                    version,
+                } => {
+                    let note = store.notes.set(scope, key, *version, None).await?;
+                    return Ok(
+                        json!({"scope":scope, "key":key, "revision":note.revision, "retired":true}),
+                    );
+                }
+                Request::MemoryList { scope } => {
+                    return Ok(serde_json::to_value(store.notes.list(scope).await?)?);
+                }
+                Request::MemoryRecall { agent, question } => {
+                    return Ok(serde_json::to_value(
+                        store.notes.recall(*agent, question).await?,
+                    )?);
+                }
                 Request::Job { id, wait, agent } => {
                     let job = store.ledger.get(*id).await?.context("No such job.")?;
                     ensure!(
@@ -425,16 +455,16 @@ impl Service {
             } else {
                 None
             };
-            store.active.insert(agent, active.clone());
-            drop(store);
-            self.changed.send_replace(());
-
+            let question;
             let input = match &assignment {
-                Assignment::Chat => Some(Input {
-                    text: &job.prompt,
-                    image: image.as_deref(),
-                    schema: None,
-                }),
+                Assignment::Chat => {
+                    question = store.notes.prompt(agent, &job.prompt).await?;
+                    Some(Input {
+                        text: &question,
+                        image: image.as_deref(),
+                        schema: None,
+                    })
+                }
                 Assignment::Structured(work) => Some(Input {
                     text: &work.prompt,
                     image: None,
@@ -442,6 +472,9 @@ impl Service {
                 }),
                 Assignment::NeedsReview => None,
             };
+            store.active.insert(agent, active.clone());
+            drop(store);
+            self.changed.send_replace(());
             let (status, output) = match input {
                 Some(turn) => {
                     self.execute(&mut state, runtime, turn, active, cancel)

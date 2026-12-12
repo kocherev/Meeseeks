@@ -107,6 +107,24 @@ pub enum Request {
     Report {
         id: i64,
     },
+    MemorySet {
+        scope: String,
+        key: String,
+        version: i64,
+        text: String,
+    },
+    MemoryRetire {
+        scope: String,
+        key: String,
+        version: i64,
+    },
+    MemoryList {
+        scope: String,
+    },
+    MemoryRecall {
+        agent: Agent,
+        question: String,
+    },
     Job {
         #[serde(default = "legacy_chat")]
         agent: Option<Agent>,

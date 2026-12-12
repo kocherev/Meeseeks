@@ -10,6 +10,8 @@ New profiles use a [separate Codex home and SQLite index](https://learn.chatgpt.
 
 Run `target/debug/meeseeks start`, then `target/debug/meeseeks`. The terminal shows the last job. Send one message per line. It prints a request ID before sending, a job number after acceptance and the answer when complete. Use `/jobs` for recent receipts, `/show N` to wait for job N and `/status` for the worker status. Closing the terminal leaves accepted jobs with the service.
 
+Use [approved notes](memory.md) for facts that apply to one agent or the company.
+
 ### Switch agents
 
 Start the service. Run `target/debug/meeseeks chat --agent sales` to work with Sales. The default chat opens Chad. Each chat lists only its own jobs. Use `target/debug/meeseeks jobs` outside chat for both agents. To submit directly, run `target/debug/meeseeks submit --agent sales --id review-1 "Review the supplied records"`. A retry must keep the same agent, ID and content.
