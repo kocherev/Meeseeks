@@ -46,6 +46,10 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)
   meeseeks submit '/qualify demo'   Ask Sales to check leads and Chad to review them
   meeseeks report N              Read the full batch, evidence and decisions as JSON
+  meeseeks memory set SCOPE TOPIC [VERSION]     Save an approved note from stdin
+  meeseeks memory retire SCOPE TOPIC VERSION    Stop using a note
+  meeseeks memory list SCOPE                   Show current notes and versions
+  meeseeks memory recall AGENT QUESTION        Preview relevant notes
   meeseeks jobs                  List the latest 20 receipts
   meeseeks job N | wait N        Read job details or wait for the answer
   meeseeks events [AFTER] [--follow]    Replay status changes from a cursor";
@@ -141,6 +145,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         ["stop"] => exchange(home, Request::Stop).await?,
         ["jobs"] => exchange(home, Request::Jobs { agent: None }).await?,
         ["report", id] => exchange(home, Request::Report { id: id.parse()? }).await?,
+        ["memory", rest @ ..] => exchange(home, memory_request(rest)?).await?,
         ["job", id] => {
             exchange(
                 home,
@@ -186,6 +191,40 @@ pub async fn run(args: &[String]) -> Result<()> {
     };
     println!("{response}");
     Ok(())
+}
+
+fn memory_request(args: &[&str]) -> Result<Request> {
+    Ok(match args {
+        ["set", scope, key, version @ ..] if version.len() <= 1 => {
+            let version = version.first().map(|s| s.parse()).transpose()?.unwrap_or(0);
+            ensure!(
+                !io::stdin().is_terminal(),
+                "Pipe the approved note into meeseeks memory set."
+            );
+            let mut text = String::new();
+            io::stdin().take(515).read_to_string(&mut text)?;
+            ensure!(text.len() < 515, "Use one line of up to 512 bytes.");
+            Request::MemorySet {
+                scope: scope.to_string(),
+                key: key.to_string(),
+                version,
+                text,
+            }
+        }
+        ["retire", scope, key, version] => Request::MemoryRetire {
+            scope: scope.to_string(),
+            key: key.to_string(),
+            version: version.parse()?,
+        },
+        ["list", scope] => Request::MemoryList {
+            scope: scope.to_string(),
+        },
+        ["recall", agent, question] => Request::MemoryRecall {
+            agent: agent.parse()?,
+            question: question.to_string(),
+        },
+        _ => bail!("Use memory set, retire, list or recall. See meeseeks help."),
+    })
 }
 
 async fn start(home: &Path, port: Option<u16>) -> Result<Value> {

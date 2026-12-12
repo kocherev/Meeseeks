@@ -56,6 +56,10 @@ Chad hands one [read-only batch](docs/qualification.md) to Sales. Core filters d
 
 **Acceptance.** Verify one outcome per input. Refuse a fabricated quote. Stop a run from Chad’s chat. Drop a receipt, restart between steps and confirm that each agent ran once. Restore the private report from an encrypted backup and compare it with the original. Keep outreach off.
 
+## Approved notes
+
+The owner can [save a fact](docs/memory.md) for one agent or the company. Only relevant topics enter ordinary chat. Never learn automatically from messages or reactions. Preserve the latest revision on restart and reject stale edits. Keep source records and workflow instructions separate from recalled facts.
+
 ## Build order
 
 1. **Chief of Staff.** Prove Core v0.0.1 in the terminal. Keep test automation offline and run the live conversation as a separate check.

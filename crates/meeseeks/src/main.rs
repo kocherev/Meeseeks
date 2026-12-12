@@ -36,6 +36,7 @@ async fn main() -> Result<()> {
 }
 
 async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
+    let notes = meeseeks::memory::Notebook::open(state.db.clone()).await?;
     let interactive = io::stdin().is_terminal();
     let mut retry = None;
     if interactive {
@@ -115,7 +116,13 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             print!("Chad · Chief of Staff › ");
             io::stdout().flush()?;
         }
-        let outcome = turn::reply(codex, thread, codex::Input{text:&line,image:None,schema:None}, io::stdout().lock(),None)
+        let question = notes.prompt(state.agent, &line).await?;
+        let input = codex::Input {
+            text: &question,
+            image: None,
+            schema: None,
+        };
+        let outcome = turn::reply(codex, thread, input, io::stdout().lock(),None)
             .await
             .context("Reply incomplete. Check the conversation before retrying. Meeseeks did not resend your message.")?;
         retry = match outcome {

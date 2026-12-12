@@ -1,0 +1,79 @@
+use super::*;
+
+fn put(home: &Path, scope: &str, key: &str, text: &str) {
+    let mut cmd = cli(home)
+        .args(["memory", "set", scope, key])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(cmd.stdin.take().unwrap(), "{text}").unwrap();
+    let output = cmd.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let saved: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(saved["revision"], 1);
+    assert!(!saved.to_string().contains(text));
+}
+
+pub(super) fn check() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
+    let server = serve(home);
+    let dir = home.join("phone");
+    let phone = dir.to_str().unwrap();
+    run(home, &["pair", phone]);
+    put(home, "chad", "review", "CHAD_CANARY");
+    put(home, "sales", "review", "SALES_CANARY");
+    put(home, "company", "market", "SHARED_CANARY");
+    put(home, "company", "florida", "BATCH_CANARY");
+    assert_eq!(
+        query(home, &["memory", "recall", "chad", "market-review"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(query(home, &["jobs"]), json!([]));
+    for body in [
+        json!({"op":"memory_list","scope":"chad"}),
+        json!({"op":"memory_set","scope":"chad","key":"review","version":1,"text":"unapproved"}),
+        json!({"op":"memory_recall","agent":"sales","question":"review"}),
+    ] {
+        device_request(home, phone, body, 401);
+    }
+    drop(server);
+    let mut server = serve(home);
+    for (agent, allowed, blocked) in [
+        ("chad", "CHAD_CANARY", "SALES_CANARY"),
+        ("sales", "SALES_CANARY", "CHAD_CANARY"),
+    ] {
+        let receipt = query(home, &["submit", "--agent", agent, "market-review"]);
+        let id = receipt["id"].to_string();
+        assert!(run(home, &["wait", &id]).contains("answered facts"));
+        let input = fs::read_to_string(home.join(format!("context-{agent}"))).unwrap();
+        assert!(input.contains(allowed) && input.contains("SHARED_CANARY"));
+        assert!(!input.contains(blocked));
+        assert_eq!(query(home, &["job", &id])["prompt"], "market-review");
+    }
+    run(home, &["submit", "/qualify demo"]);
+    assert!(run(home, &["wait", "3"]).contains("1 qualified"));
+    run(home, &["device", phone, "sync"]);
+    for agent in ["chad", "sales"] {
+        assert!(!run(home, &["device", phone, "history", "--agent", agent]).contains("CANARY"));
+    }
+    assert_eq!(
+        query(home, &["memory", "retire", "chad", "review", "1"])["revision"],
+        2
+    );
+    assert_eq!(
+        query(home, &["memory", "list", "chad"])[0]["text"],
+        Value::Null
+    );
+    run(home, &["stop"]);
+    until(|| server.0.try_wait().unwrap().is_some());
+    println!(
+        "Scoped notes survived restart. Device administration was denied. Ordinary chats and the qualification input stayed separate."
+    );
+}

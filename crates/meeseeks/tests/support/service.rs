@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 #[path = "handoff.rs"]
 mod handoff;
+#[path = "memory.rs"]
+mod memory;
 
 struct Server(Child);
 
@@ -687,6 +689,7 @@ fn agents() {
 }
 
 pub fn check() {
+    memory::check();
     handoff::check();
     agents();
     secure_clients();
@@ -931,10 +934,23 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             thread == "thread-review",
             "Batch used a private chat thread"
         );
+        let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
         let text = if structured {
+            assert!(!prompt.contains("CANARY"));
             "batch"
+        } else if prompt.ends_with("market-review") {
+            fs::write(
+                home.join(if sales {
+                    "context-sales"
+                } else {
+                    "context-chad"
+                }),
+                prompt,
+            )
+            .unwrap();
+            "facts"
         } else {
-            request["params"]["input"][0]["text"].as_str().unwrap()
+            prompt
         };
         let answer = if structured {
             handoff::reply(&home, sales, &request["params"])
