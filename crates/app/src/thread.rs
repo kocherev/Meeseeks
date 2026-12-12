@@ -140,7 +140,7 @@ fn list(s: &Chat, l: Layout) -> El {
                     &job.output,
                     job.has_image,
                     job.reactions,
-                    (live, s.latest.qualification),
+                    (live, s.latest.commands),
                     searching,
                     (t.is_dark(), t.reduced_motion, l.opaque, l.phone),
                     matches!(job.status.as_str(), "failed" | "attention" | "local")
@@ -273,11 +273,7 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
     let reviewing = job.status == "queued" && meeseeks_device::batch::body(&job.prompt).is_some();
     let (label, state) = match job.status.as_str() {
         "complete" => return pair,
-        "local"
-            if live
-                && !s.latest.qualification
-                && meeseeks_device::batch::body(&job.prompt).is_some() =>
-        {
+        "local" if live && !s.latest.commands.supports(&job.prompt) => {
             return pair.child(help::recovery(s, l, job));
         }
         "local" => ("Saved on this device", GlyphState::Idle),

@@ -37,7 +37,7 @@ cp -R "$root/releases/second" "$root/releases/old"
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 (
     cd "$root/releases/old"
-    printf '2\n' >PROFILE_FORMAT
+    printf '3\n' >PROFILE_FORMAT
     sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old

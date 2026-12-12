@@ -127,7 +127,7 @@ Restic verifies the restored files. The helper rejects snapshots containing runt
 
 ## Upgrade or roll back
 
-**v0.0.6 uses profile format 3.** Take a stopped backup before upgrading. Use the new release’s maintenance tool to switch the server first. Upgrade all clients before using Sales or sending a lead batch. Older workers can run linked jobs out of order or treat a list as chat. Never start them on a migrated profile or reopen an upgraded device cache with an older client. To return to an earlier format, restore its matching pre-upgrade snapshot on a separate host, reconcile later work and pair fresh clients.
+**v0.0.7 uses profile format 4.** Take a stopped backup before upgrading. Use the new release’s maintenance tool to switch the server first. Upgrade all clients before using Sales, sending a lead batch or asking for [notes](memory.md). Older workers can run linked jobs out of order or send a search command as ordinary chat. Keep optional Hindsight configuration outside the profile. Review the destination and retained notes before reconnecting a restored copy. Never start them on a migrated profile or reopen an upgraded device cache with an older client. To return to an earlier format, restore its matching pre-upgrade snapshot on a separate host, reconcile later work and pair fresh clients.
 
 Stage a new verified bundle under a fresh release ID. Retain the previous directory. Record `readlink /opt/meeseeks/current`, take a verified backup and keep the service stopped. Use `"$release/maint" activate "$profile" "$base" "$RELEASE"` to check the profile format and all artifact hashes and atomically switch the link. Verify the unit, reload systemd, start it and repeat the checks.
 

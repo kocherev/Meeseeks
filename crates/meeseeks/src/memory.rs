@@ -5,6 +5,8 @@ use serde::Serialize;
 use std::borrow::Cow;
 use turso::{Connection, Row};
 use uuid::Uuid;
+mod index;
+pub use index::{Hits, Publication};
 
 pub struct Notebook {
     db: Connection,
@@ -59,6 +61,14 @@ impl Notebook {
                 body TEXT,
                 document TEXT NOT NULL UNIQUE,
                 PRIMARY KEY(scope,name)
+             );
+             CREATE TABLE IF NOT EXISTS memory_banks (
+                scope TEXT NOT NULL, bank TEXT NOT NULL UNIQUE, destination TEXT NOT NULL,
+                PRIMARY KEY(scope,destination)
+             );
+             CREATE TABLE IF NOT EXISTS note_index (
+                document TEXT NOT NULL, bank TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(document,bank)
              );",
         )
         .await?;
@@ -149,7 +159,12 @@ impl Notebook {
         })
     }
 
-    async fn select(&self, agent: Agent, question: &str) -> Result<(Vec<Note>, String)> {
+    async fn select(
+        &self,
+        agent: Agent,
+        question: &str,
+        hits: &Hits,
+    ) -> Result<(Vec<Note>, String)> {
         let query = words(question);
         let mut rows = self
             .db
@@ -172,6 +187,8 @@ impl Notebook {
                 break;
             }
         }
+        drop(rows);
+        self.add_hits(agent, hits, &mut notes).await?;
         if notes.is_empty() {
             return Ok((notes, String::new()));
         }
@@ -195,15 +212,31 @@ impl Notebook {
     }
 
     pub async fn recall(&self, agent: Agent, question: &str) -> Result<Vec<Note>> {
-        Ok(self.select(agent, question).await?.0)
+        self.search(agent, question, &Hits::default()).await
+    }
+
+    pub async fn search(&self, agent: Agent, question: &str, hits: &Hits) -> Result<Vec<Note>> {
+        Ok(self.select(agent, question, hits).await?.0)
     }
 
     pub async fn prompt<'a>(&self, agent: Agent, question: &'a str) -> Result<Cow<'a, str>> {
-        let (_, mut context) = self.select(agent, question).await?;
+        Ok(self
+            .prompt_with_hits(agent, question, &Hits::default())
+            .await?
+            .map_or(Cow::Borrowed(question), Cow::Owned))
+    }
+
+    pub async fn prompt_with_hits(
+        &self,
+        agent: Agent,
+        question: &str,
+        hits: &Hits,
+    ) -> Result<Option<String>> {
+        let (_, mut context) = self.select(agent, question, hits).await?;
         if context.is_empty() {
-            return Ok(Cow::Borrowed(question));
+            return Ok(None);
         }
         context.push_str(question);
-        Ok(Cow::Owned(context))
+        Ok(Some(context))
     }
 }

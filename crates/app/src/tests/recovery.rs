@@ -290,8 +290,26 @@ fn a_saved_batch_explains_the_wait_until_the_server_upgrades() {
     assert!(contains(&rt, "Update the server"));
     assert!(rt.presented("recovery-local-1").is_some());
     assert!(rt.presented("edit-local-1").is_none());
-    rt.update(|s, _| s.latest.qualification = true);
+    rt.update(|s, _| s.latest.commands.qualification = true);
     settle(&mut rt);
     assert!(!contains(&rt, "Update the server"));
     assert!(contains(&rt, "Saved on this device"));
+}
+
+#[test]
+fn a_missed_lookup_explains_how_to_search_again_without_exposing_internal_errors() {
+    for (message, title) in [
+        (meeseeks_device::recall::EMPTY, "No matching note"),
+        (
+            meeseeks_device::recall::UNAVAILABLE,
+            "Local notes are still here",
+        ),
+        (meeseeks_device::recall::INVALID, "One question at a time"),
+    ] {
+        let mut rt = failure("failed", message);
+        rt.update(|s, _| s.latest.jobs[0].prompt = "/recall onboarding".into());
+        settle(&mut rt);
+        assert!(contains(&rt, title));
+        assert!(rt.presented("edit-local-1").is_some());
+    }
 }

@@ -37,6 +37,10 @@ impl Ledger {
                 output TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS job_queue ON jobs(status, id);
+            CREATE TABLE IF NOT EXISTS lookup_jobs (
+                job INTEGER PRIMARY KEY REFERENCES jobs(id),
+                destination TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS qualifications (
                 chad INTEGER PRIMARY KEY REFERENCES jobs(id),
                 sales INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
@@ -125,6 +129,50 @@ impl Ledger {
         Ok(Self::insert(&self.db, agent, request, prompt, image, None)
             .await?
             .0)
+    }
+
+    /// Bind permission to the original receipt. A replay cannot opt in a legacy message.
+    pub async fn accept_lookup(
+        &mut self,
+        agent: Agent,
+        request: &str,
+        prompt: &str,
+        destination: &str,
+    ) -> Result<Job> {
+        use meeseeks_device::recall::{question, valid_question};
+        ensure!(!request.trim().is_empty(), "Missing request ID.");
+        ensure!(
+            !request.starts_with(meeseeks_device::batch::SALES_REQUEST),
+            "Reserved request ID."
+        );
+        ensure!(
+            question(prompt).is_some_and(valid_question) && !destination.is_empty(),
+            "Invalid note search."
+        );
+        let tx = self.db.unchecked_transaction().await?;
+        let (job, inserted) = Self::insert(&tx, agent, request, prompt, None, None).await?;
+        if inserted {
+            tx.execute(
+                "INSERT INTO lookup_jobs(job,destination) VALUES(?1,?2)",
+                (job.id, destination),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(job)
+    }
+
+    pub async fn allows_lookup(&self, job: i64, destination: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .query(
+                "SELECT 1 FROM lookup_jobs WHERE job=?1 AND destination=?2",
+                (job, destination),
+            )
+            .await?
+            .next()
+            .await?
+            .is_some())
     }
 
     async fn insert(

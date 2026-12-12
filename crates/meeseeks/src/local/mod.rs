@@ -1,5 +1,6 @@
 //! The local owner and paired HTTP clients use separate private sockets.
 mod client;
+mod hindsight;
 mod service;
 mod tls;
 

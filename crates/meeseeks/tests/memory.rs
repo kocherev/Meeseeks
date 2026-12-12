@@ -157,3 +157,142 @@ async fn longer_topics_win_and_retiring_an_override_restores_the_shared_fact() -
     assert_eq!(fallback[0].scope, "company");
     Ok(())
 }
+
+#[tokio::test]
+async fn search_hits_must_match_the_bank_the_current_version_and_an_explicit_index_request()
+-> Result<()> {
+    use meeseeks::memory::Hits;
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let shared = notes
+        .set("company", "region", 0, Some("Local shared fact"))
+        .await?;
+    let chad = notes.set("chad", "plan", 0, Some("Chad only")).await?;
+    let sales = notes.set("sales", "plan", 0, Some("Sales only")).await?;
+    let private = notes
+        .set("sales", "notes", 0, Some("No index approval"))
+        .await?;
+    let hits = Hits {
+        destination: "first".to_string(),
+        agent: vec![
+            chad.id.clone(),
+            shared.id.clone(),
+            sales.id.clone(),
+            private.id.clone(),
+        ],
+        company: vec![sales.id.clone(), shared.id.clone()],
+    };
+    let q = "Which goals are active?";
+    assert!(notes.search(Agent::Sales, q, &hits).await?.is_empty());
+    assert!(
+        notes
+            .approve_index("company", "region", 2, "first")
+            .await
+            .is_err()
+    );
+    let draft = notes.approve_index("company", "region", 1, "first").await?;
+    assert!(!draft.indexed);
+    assert!(notes.search(Agent::Sales, q, &hits).await?.is_empty());
+    notes.confirm_index(&draft).await?;
+    let retry = notes.approve_index("company", "region", 1, "first").await?;
+    assert!(retry.indexed);
+    assert_eq!(retry.bank, draft.bank);
+    assert_eq!(retry.document, shared.id);
+    let second = notes.approve_index("sales", "plan", 1, "first").await?;
+    notes.confirm_index(&second).await?;
+    assert_ne!(second.bank, draft.bank);
+    let other = notes.approve_index("chad", "plan", 1, "first").await?;
+    notes.confirm_index(&other).await?;
+    let selected = notes.search(Agent::Sales, q, &hits).await?;
+    assert_eq!(selected, [sales.clone(), shared.clone()]);
+    assert_eq!(notes.search(Agent::Chad, q, &hits).await?, [chad, shared]);
+    let wrong_banks = Hits {
+        destination: "first".to_string(),
+        agent: vec![draft.document.clone()],
+        company: vec![second.document.clone()],
+    };
+    assert!(
+        notes
+            .search(Agent::Sales, q, &wrong_banks)
+            .await?
+            .is_empty()
+    );
+    let integrated = notes
+        .prompt_with_hits(Agent::Sales, q, &hits)
+        .await?
+        .expect("approved hit");
+    assert!(integrated.contains("Sales only") && integrated.contains("Local shared fact"));
+    assert!(!integrated.contains("Chad only") && !integrated.contains("No index approval"));
+    notes
+        .set("company", "region", 1, Some("New shared fact"))
+        .await?;
+    notes.set("sales", "plan", 1, None).await?;
+    assert!(notes.confirm_index(&draft).await.is_err());
+    assert!(notes.confirm_index(&second).await.is_err());
+    assert!(notes.search(Agent::Sales, q, &hits).await?.is_empty());
+    assert_eq!(
+        notes.search(Agent::Sales, "region", &hits).await?[0]
+            .text
+            .as_deref(),
+        Some("New shared fact")
+    );
+    assert!(
+        notes
+            .approve_index("sales", "plan", 2, "first")
+            .await
+            .is_err()
+    );
+    assert_eq!(notes.banks(Agent::Sales, "first").await?, [None, None]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_company_scope_uses_distinct_banks_on_two_independent_profiles() -> Result<()> {
+    let db = database().await?;
+    let mut original = Notebook::open(db.connect()?).await?;
+    original.set("company", "review", 0, Some("Monday")).await?;
+    let intent = original
+        .approve_index("company", "review", 1, "first")
+        .await?;
+    drop(original);
+    let mut original = Notebook::open(db.connect()?).await?;
+    let resumed = original
+        .approve_index("company", "review", 1, "first")
+        .await?;
+    assert_eq!(resumed.bank, intent.bank);
+    assert_eq!(resumed.document, intent.document);
+    assert!(!resumed.indexed);
+    let db2 = database().await?;
+    let mut second = Notebook::open(db2.connect()?).await?;
+    second.set("company", "review", 0, Some("Monday")).await?;
+    let fresh = second
+        .approve_index("company", "review", 1, "first")
+        .await?;
+    assert_ne!(fresh.bank, intent.bank);
+    assert_ne!(fresh.document, intent.document);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retry_or_server_restart_cannot_grant_more_permission_for_a_queued_search() -> Result<()>
+{
+    use meeseeks::ledger::Ledger;
+    let db = database().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let legacy = ledger.accept("chat", "/recall topic").await?;
+    let permitted = ledger
+        .accept_lookup(Agent::Chad, "lookup", "/recall topic", "first")
+        .await?;
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    ledger
+        .accept_lookup(Agent::Chad, "chat", "/recall topic", "first")
+        .await?;
+    ledger
+        .accept_lookup(Agent::Chad, "lookup", "/recall topic", "second")
+        .await?;
+    assert!(!ledger.allows_lookup(legacy.id, "first").await?);
+    assert!(!ledger.allows_lookup(permitted.id, "second").await?);
+    assert!(ledger.allows_lookup(permitted.id, "first").await?);
+    Ok(())
+}

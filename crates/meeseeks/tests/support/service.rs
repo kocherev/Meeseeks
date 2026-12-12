@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 mod handoff;
 #[path = "memory.rs"]
 mod memory;
+#[path = "search.rs"]
+mod search;
 
 struct Server(Child);
 
@@ -23,7 +25,8 @@ impl Drop for Server {
 
 fn cli(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_meeseeks"));
-    cmd.env("MEESEEKS_HOME", home)
+    cmd.env_remove("MEESEEKS_HINDSIGHT_CONFIG")
+        .env("MEESEEKS_HOME", home)
         .env("SCENARIO", "service")
         .env("PATH", home)
         .stdin(Stdio::null());
@@ -689,6 +692,7 @@ fn agents() {
 }
 
 pub fn check() {
+    search::check();
     memory::check();
     handoff::check();
     agents();
@@ -938,7 +942,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         let text = if structured {
             assert!(!prompt.contains("CANARY"));
             "batch"
-        } else if prompt.ends_with("market-review") {
+        } else if prompt.ends_with("market-review") || prompt.ends_with("vantage") {
             fs::write(
                 home.join(if sales {
                     "context-sales"

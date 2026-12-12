@@ -13,6 +13,8 @@ Three dots mean the selected agent is working. **Stop** requests cancellation. E
 
 Send `/qualify demo` to Chad for a [read-only review](qualification.md) with Sales. Use **Stop** to cancel pending work.
 
+Send `/recall target market` to either agent to ask about an [approved note](memory.md). Use one short line with no files. Check the source in the reply. The owner can enable Hindsight for these questions. If no note matches, **Edit** returns your question to the input field.
+
 If a message fails, **Edit** puts the text back in an empty draft. Review it before you send. An interrupted reply may have finished on the server. Check the result first. **Retry** reconnects the device. It does not repeat a model turn. If the app cannot save your draft, copy the text before closing it. Free some space, then choose **Save**. If storage stops working during a chat, copy out each draft before closing the app. The copy controls show the agent’s name and keep the text off the error screen.
 
 Hold a message on iPhone or use a secondary click on Mac. Choose 👍, 👎, ❤️, 😂, 😮 or ❓. Tap the badge to change it. Choose the same reaction again to remove it. You can react to your own message and the agent’s reply separately. Wait for a reply to finish before reacting. Use the copy button in the same menu to copy text.
@@ -61,7 +63,7 @@ cargo run --offline --locked --features preview -- --scene busy --theme light --
 cargo run --offline --locked --features preview -- --scene chat --theme dark --size 393x852 --scale 2 --fps 60 --frames 525 --script checks/appearance.json --pointer --video "$proof/appearance.mp4"
 ```
 
-Check that an invalid invitation stays masked. The field and button stay in place as Chad tilts his head once. Reduce Motion disables the tilt. In the Sales recording, **Edit** must restore the text without sending a message. Use the `saved-offline`, `draft-error`, `interrupted`, `file-error` and `locked` scenes for still checks. Use `lead-update`, `lead-check`, `lead-problem`, `lead-review` and `lead-results` for the batch states.
+Check that an invalid invitation stays masked. The field and button stay in place as Chad tilts his head once. Reduce Motion disables the tilt. In the Sales recording, **Edit** must restore the text without sending a message. Use the `saved-offline`, `draft-error`, `interrupted`, `file-error` and `locked` scenes for still checks. Use `lead-update`, `lead-check`, `lead-problem`, `lead-review` and `lead-results` for the batch states. Compare `note-empty` with `note-offline` for a missing topic and an unavailable search service.
 
 The landscape viewport models the space above the keyboard. The image, removal control, three lines of text and Send must all be visible. The arrival fixture delivers three partial updates followed by the final reply at 1.7 seconds. Only the finished bubble should appear. The reaction fixture selects the first reply with a secondary click and gives it a thumbs up. The other recordings show typing, changing characters, searching for a reply and returning to the draft. These are scripted renders. Check the keyboard, camera cutout, rotation, reconnects, locked-screen alerts and cold-start taps separately on the target devices. See the [connection tests](connectivity.md).
 

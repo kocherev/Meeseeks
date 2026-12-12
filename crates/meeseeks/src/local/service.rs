@@ -20,6 +20,7 @@ mod active;
 use active::Active;
 mod gateway;
 mod invitations;
+mod notes;
 mod push;
 use gateway::Devices;
 
@@ -34,6 +35,8 @@ struct Store {
 }
 
 struct Service {
+    hindsight: Option<hindsight::Client>,
+    indexing: Mutex<()>,
     endpoint: Option<Endpoint>,
     store: Mutex<Store>,
     work: HashMap<Agent, Notify>,
@@ -95,7 +98,18 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
     let apns = meeseeks_notify::Apns::from_env()?;
     let push = push::Outbox::open(state.db.clone(), apns.is_some()).await?;
     ledger.recover().await?;
+    let hindsight = std::env::var_os("MEESEEKS_HINDSIGHT_CONFIG").and_then(|path| {
+        hindsight::Client::open(Path::new(&path), home)
+            .map_err(|_| {
+                eprintln!(
+                    "Check the private Hindsight configuration. Local notes are still available."
+                );
+            })
+            .ok()
+    });
     let service = Arc::new(Service {
+        hindsight,
+        indexing: Mutex::new(()),
         endpoint: https.as_ref().map(|listener| Endpoint {
             host: listener.host.clone(),
             port: listener.port(),
@@ -184,7 +198,7 @@ impl Service {
                 };
                 let response: Response = if matches!(request, Request::Stop) {
                     let mut store = server.store.lock().await;
-                    if !store.active.is_empty() {
+                    if !store.active.is_empty() || server.indexing.try_lock().is_err() {
                         Err("Work is active. Wait for completion before stopping.".into())
                     } else if store.stopping.is_some() {
                         Err("Service is stopping.".into())
@@ -236,7 +250,7 @@ impl Service {
             match &request {
                 Request::Status => {
                     return Ok(
-                        json!({"pid":std::process::id(),"active":!store.active.is_empty(),
+                        json!({"pid":std::process::id(),"active":!store.active.is_empty() || self.indexing.try_lock().is_err(),
                         "https_port":self.endpoint.as_ref().map(|endpoint|endpoint.port),
                         "notifications":store.push.status().await?,
                         "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}),
@@ -304,7 +318,7 @@ impl Service {
                 } => {
                     let mut page = store.ledger.changes(*after).await?;
                     page.agents = Agent::ALL.to_vec();
-                    page.qualification = true;
+                    page.commands = meeseeks_device::Commands::ALL;
                     // Leave the full reply budget available to existing timelines.
                     let reactions = match reactions_after {
                         Some(cursor) if page.changes.is_empty() => {
@@ -339,7 +353,13 @@ impl Service {
                     prompt,
                     image,
                     qualification,
+                    recall,
                 } => {
+                    use meeseeks_device::recall::{question, valid_question};
+                    ensure!(
+                        recall.is_none() || question(prompt).is_some(),
+                        "Expected a note search."
+                    );
                     ensure!(
                         !*qualification || batch::body(prompt).is_some(),
                         "Expected a lead batch."
@@ -352,10 +372,21 @@ impl Service {
                         "Use a request ID with up to 128 letters, digits, dots, underscores or hyphens."
                     );
                     ensure!(prompt.len() < REQUEST_LIMIT, "Message too large.");
-                    let job = store
-                        .ledger
-                        .accept_for(*agent, request, prompt, image.as_deref())
-                        .await?;
+                    let job = if *recall == Some(true)
+                        && image.is_none()
+                        && question(prompt).is_some_and(valid_question)
+                        && let Some(client) = self.hindsight.as_ref().filter(|c| c.chat_queries)
+                    {
+                        store
+                            .ledger
+                            .accept_lookup(*agent, request, prompt, &client.destination)
+                            .await?
+                    } else {
+                        store
+                            .ledger
+                            .accept_for(*agent, request, prompt, image.as_deref())
+                            .await?
+                    };
                     if job.status == "queued" {
                         if batch::body(prompt).is_some() {
                             self.work[&Agent::Sales].notify_one();
@@ -386,6 +417,26 @@ impl Service {
                     return Ok(
                         json!({"scope":scope, "key":key, "revision":note.revision, "retired":true}),
                     );
+                }
+                Request::MemoryIndex {
+                    scope,
+                    key,
+                    version,
+                } => {
+                    drop(store);
+                    return self.index_note(scope, key, *version).await;
+                }
+                Request::MemorySearch { agent, question } => {
+                    drop(store);
+                    let lookup = self.lookup(*agent, question, None).await?;
+                    let notes = self
+                        .store
+                        .lock()
+                        .await
+                        .notes
+                        .search(*agent, question, &lookup.hits)
+                        .await?;
+                    return Ok(json!({"notes": notes, "source":lookup.source}));
                 }
                 Request::MemoryList { scope } => {
                     return Ok(serde_json::to_value(store.notes.list(scope).await?)?);
@@ -455,32 +506,45 @@ impl Service {
             } else {
                 None
             };
-            let question;
-            let input = match &assignment {
-                Assignment::Chat => {
-                    question = store.notes.prompt(agent, &job.prompt).await?;
-                    Some(Input {
-                        text: &question,
-                        image: image.as_deref(),
-                        schema: None,
-                    })
-                }
-                Assignment::Structured(work) => Some(Input {
-                    text: &work.prompt,
-                    image: None,
-                    schema: Some(&work.schema),
-                }),
-                Assignment::NeedsReview => None,
-            };
             store.active.insert(agent, active.clone());
             drop(store);
             self.changed.send_replace(());
-            let (status, output) = match input {
-                Some(turn) => {
-                    self.execute(&mut state, runtime, turn, active, cancel)
+            let (status, output) = match &assignment {
+                Assignment::Chat => match self.prepare_chat(&job).await? {
+                    notes::Prepared::Missing(detail) => {
+                        if *cancel.borrow() {
+                            ("failed", "Stopped by you.".to_owned())
+                        } else {
+                            ("failed", detail.to_owned())
+                        }
+                    }
+                    notes::Prepared::Prompt(question, source) => {
+                        let input = Input {
+                            text: &question,
+                            image: image.as_deref(),
+                            schema: None,
+                        };
+                        let (status, mut answer) = self
+                            .execute(&mut state, runtime, input, active, cancel)
+                            .await;
+                        if status == "complete"
+                            && let Some(origin) = source
+                        {
+                            answer.push_str(&format!("\n{}\n", origin.detail()));
+                        }
+                        (status, answer)
+                    }
+                },
+                Assignment::Structured(work) => {
+                    let input = Input {
+                        text: &work.prompt,
+                        image: None,
+                        schema: Some(&work.schema),
+                    };
+                    self.execute(&mut state, runtime, input, active, cancel)
                         .await
                 }
-                None => ("attention", batch::UNCERTAIN.to_owned()),
+                Assignment::NeedsReview => ("attention", batch::UNCERTAIN.to_owned()),
             };
             let mut store = self.store.lock().await;
             store.ledger.finish(job.id, status, &output).await?;

@@ -153,6 +153,7 @@ fn server() {
         json!({"config":{"mcp_servers":{"demo":{}},"plugins":{"test":{}}}}),
     );
 
+    assert!(env::var_os("MEESEEKS_HINDSIGHT_CONFIG").is_none());
     let opening = next();
     let params = &opening["params"];
     assert_eq!(params["cwd"], env::current_dir().unwrap().to_str().unwrap());
