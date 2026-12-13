@@ -19,6 +19,16 @@ The [three schedule types](scheduling.md) shipped to the pilot in 0.0.9. Verify 
 5. Have one agent check a condition that is false. Check that both clients stay quiet, the server records the result and the next message still syncs. Interrupt a different test task. Verify a visible failure and a paused schedule.
 6. Ask a question about reminders, quote a request and leave out the time. Check for zero new timers. Repeat after revoking a test device and after losing a receipt. Reconcile any unknown outcome before retrying.
 
+## Repeat the iPhone upgrade on a simulator
+
+Use a disposable iOS Simulator. Set `MEESEEKS_HOME` to a new private directory for both versions of Core. Leave the signing team, Codex login and live notification service unset. Use only synthetic messages.
+
+1. At `a1cb5790` and `ea250563`, build Core with `cargo build --locked -p meeseeks`. Build the [app](app.md#build) from `crates/app` with `apple/bundle simulator release`. Keep both versions. Start the older Core with `serve --https 0`. Note the loopback port from `status`. Install build 7 and use a fresh [test invitation](app.md#pair-and-use). Use `meeseeks submit --agent sales "/remind in 50m Review the quote"` once and send two different reminders to Chad. Add a different draft in each chat and react to a reply. Wait for sync.
+2. Quit the test app and stop Core. Using the older Core binary, run `meeseeks device DIR queue --agent sales "/remind list"` with the test app’s `Library/Application Support/Meeseeks/device` directory as `DIR`. With the app closed, check the queued request ID, the two drafts and the reaction in a read-only copy of the test cache. Keep pairing files private.
+3. Install build 16 over build 7. Keep Core offline for the first launch. Wait for the app to open, then quit it. Inspect the cache only after the app releases its lock. Check that schema 3 advanced to 7 and the same rows survived. The pending message must have no new tool grant.
+4. Start the newer Core with the same profile and loopback port. Reopen the app. Check that one Sales message reached Core. Add a specialist and make it the main agent with the [owner controls](agents.md#local-owner-controls). Check the roster on the phone. Restart both processes. Verify the same main agent, pairing and job count. After the roster syncs, stop both. Open the app offline once more. Check which agent is selected.
+5. Stop the test app, Core and the dedicated simulator. Check that the test port closed. Verify physical delivery and taps separately on the paired hardware.
+
 ## Local regression checks
 
 Run `make check`, the [app checks](app.md) and the [restore drill](operations.md). Use synthetic prompts in a disposable signed-in profile for real model tests. Read the ledger and both clients. Record calls, token use, latency and delivery counts. Archive only the test threads.
