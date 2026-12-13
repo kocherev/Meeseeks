@@ -4,9 +4,11 @@ use meeseeks_device::Agent;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use turso::{Connection, Row};
+mod admission;
 mod changes;
 mod history;
 mod index;
+pub use admission::validate_capture;
 pub use changes::{Action, Capture, Origin, Reason, Receipt, Revision};
 pub use index::{Hits, Publication};
 
