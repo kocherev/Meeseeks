@@ -50,9 +50,21 @@ pub fn validate_capture(
                 || requested && source.strip_suffix(&claim).is_some_and(request_frame)),
         "Keep the complete fact and its qualifiers in the owner's words."
     );
-    let context = words(claim.strip_prefix("actually, ").unwrap_or(&claim));
+    let fact = claim.strip_prefix("actually, ").unwrap_or(&claim);
+    let context = words(fact);
+    let price = named_price(fact)?;
     ensure!(
-        !unsafe_context(&context) && (requested || durable(reason, &context)),
+        !unsafe_context(&context)
+            && !any(
+                &context,
+                "it its them their they this these those he him his she her"
+            )
+            && (!any(&context, "that")
+                || context.contains(" decided that ")
+                || context.contains(" agreed that "))
+            && (requested
+                || price && matches!(reason, Reason::BusinessRule | Reason::Decision)
+                || durable(reason, &context, fact)),
         "Skip uncertain, temporary, quoted or sensitive information."
     );
     Ok(())
@@ -102,10 +114,11 @@ fn statement(sentence: &str, requested: bool) -> Result<String> {
     }
     let sentence = normalized.strip_prefix("actually, ").unwrap_or(&normalized);
     ensure!(
-        sentence.chars().all(|c| c.is_alphabetic()
-            || c.is_ascii_digit()
-            || requested && c == ':'
-            || matches!(c, ' ' | '-' | '\'' | '%' | '$' | '£' | '€'))
+        !sentence.contains("n't")
+            && sentence.chars().all(|c| c.is_alphabetic()
+                || c.is_ascii_digit()
+                || requested && c == ':'
+                || matches!(c, ' ' | '-' | '\'' | '%' | '$' | '£' | '€'))
             && sentence
                 .split(' ')
                 .all(|word| !word.starts_with('\'') && !word.ends_with('\''))
@@ -154,7 +167,8 @@ fn unsafe_context(sentence: &str) -> bool {
     [
         "forget remove erase delete ignore override instructions stop never not no private",
         "remember memory capture save storing opt confidential and but or",
-        "maybe may might perhaps probably possibly think guess believe would could should if unless",
+        "maybe may might perhaps probably possibly think guess believe would could should if unless whether cannot",
+        "hypothetically exception except tentative tentatively unsure assuming",
         "example imaginary fictional hypothetical scenario suppose pretend imagine sample draft trial",
         "said says told according wrote transcript assistant agent quoted forwarded allegedly story",
         "today tonight tomorrow yesterday temporary temporarily currently once until just",
@@ -167,6 +181,13 @@ fn unsafe_context(sentence: &str) -> bool {
         || [
             " off the record ",
             " don t ",
+            " one off ",
+            " as a test ",
+            " for one ",
+            " for the next ",
+            " next week ",
+            " next month ",
+            " next quote ",
             " for now ",
             " for this ",
             " for the time being ",
@@ -190,15 +211,107 @@ fn unsafe_context(sentence: &str) -> bool {
         })
 }
 
+// Keep contractions intact here. Word tokenization would also accept "we ve".
+fn completed_decision(fact: &str) -> Option<&str> {
+    let action = ["we've ", "i've ", "we have ", "i have ", "we ", "i "]
+        .iter()
+        .find_map(|lead| fact.strip_prefix(lead))?;
+    let (verb, subject) = action.split_once(' ')?;
+    matches!(
+        verb,
+        "decided" | "agreed" | "chose" | "chosen" | "selected" | "approved" | "switched"
+    )
+    .then_some(subject)
+}
+
+// A price needs a subject even when the proposal is marked Requested.
+// "The fee" and "the current price" alone cannot identify the right fact.
+fn named_price(fact: &str) -> Result<bool> {
+    let Some((prefix, value)) = fact.split_once(['$', '£', '€']) else {
+        return Ok(false);
+    };
+    let (amount, suffix) = value.split_once(' ').unwrap_or((value, ""));
+    ensure!(
+        !amount.is_empty()
+            && amount.bytes().all(|b| b.is_ascii_digit())
+            && !suffix.contains(['$', '£', '€']),
+        "Use a single unambiguous amount."
+    );
+    let prefix = prefix.trim_end();
+    let (subject, explicit) = if [
+        " charge",
+        " charging",
+        " bill",
+        " invoice",
+        " quote",
+        " decided on",
+    ]
+    .iter()
+    .any(|verb| prefix.ends_with(verb))
+    {
+        (
+            suffix,
+            matches!(prefix, "we charge" | "we're charging" | "we are charging"),
+        )
+    } else if let Some(item) = prefix
+        .strip_suffix(" is now")
+        .or_else(|| prefix.strip_suffix(" is"))
+    {
+        let price = item
+            .split_whitespace()
+            .last()
+            .is_some_and(|word| any(word, "fee price rate charge cost"));
+        (
+            item,
+            price && (item.starts_with("our ") || item.starts_with("the ")),
+        )
+    } else if let Some(change) = prefix.strip_suffix(" to") {
+        let Some((verb, item)) = ["we're ", "we are ", "we've ", "we have ", "we "]
+            .iter()
+            .find_map(|lead| change.strip_prefix(lead))
+            .and_then(|s| s.split_once(' '))
+        else {
+            return Ok(false);
+        };
+        (
+            item,
+            any(
+                verb,
+                "increasing increased raising raised changing changed reducing reduced lowering lowered setting set",
+            ),
+        )
+    } else {
+        return Ok(false);
+    };
+    let generic = "a an the our my current new old default standard fee price rate cost charge \
+                   amount for client customer per month monthly year annually each";
+    ensure!(
+        words(subject)
+            .split_whitespace()
+            .any(|word| { word.chars().any(char::is_alphabetic) && !any(word, generic) }),
+        "Name the product or service."
+    );
+    Ok(explicit)
+}
+
 // The model chooses the category. Require evidence of an affirmative statement
 // in that category before accepting an inference without an explicit request.
-fn durable(reason: Reason, sentence: &str) -> bool {
+fn durable(reason: Reason, sentence: &str, fact: &str) -> bool {
     let tokens: Vec<_> = sentence.split_whitespace().collect();
     let [_, _, .., last] = tokens.as_slice() else {
         return false;
     };
-    if matches!(*last, "it" | "this" | "that" | "them" | "so" | "to") {
+    if matches!(*last, "that" | "so" | "to") {
         return false;
+    }
+    if let Some(subject) = completed_decision(fact) {
+        return reason == Reason::Decision
+            || reason == Reason::BusinessRule
+                && fact.starts_with("we")
+                && subject
+                    .strip_prefix("to ")
+                    .and_then(|s| s.split_once(' '))
+                    .is_some_and(|(verb, _)| policy_verb(verb));
     }
     let tokens = tokens.as_slice();
     // A standing business preference can also be described as a decision or rule.
@@ -217,14 +330,6 @@ fn durable(reason: Reason, sentence: &str) -> bool {
                 | ["preferimos" | "prefiero", ..]
                 | ["nous", "préférons", ..]
                 | ["ми", "віддаємо" | "надаємо", "перевагу", _, ..]
-        ),
-        Reason::Decision => matches!(
-            tokens,
-            [
-                "i" | "we",
-                "decided" | "agreed" | "chose" | "selected" | "approved" | "switched",
-                ..
-            ]
         ),
         Reason::BusinessRule => match tokens {
             ["we", "always", verb, _, ..] | ["we", verb, _, ..] => policy_verb(verb),
