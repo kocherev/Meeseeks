@@ -1,4 +1,5 @@
 use super::{Chat, ImageSource};
+use crate::roster::Bot;
 use crate::session::{Command, Snapshot};
 use meeseeks_device::Agent;
 use rune::{Image, TextEdit, Tx};
@@ -19,7 +20,7 @@ struct Editor {
 #[derive(Default)]
 pub struct Routes {
     waiting: Option<Target>,
-    parked: HashMap<Agent, Editor>,
+    parked: HashMap<Bot, Editor>,
     pub generation: u64,
 }
 
@@ -55,7 +56,9 @@ impl Chat {
     // A fatal storage error closes the session. Only local text is available to copy out.
     pub(super) fn keep_local_text(&mut self) {
         for (agent, mut editor) in self.routes.parked.drain() {
-            if !editor.draft.text.is_empty() {
+            if let Bot::Connected(agent) = agent
+                && !editor.draft.text.is_empty()
+            {
                 self.recovery
                     .insert(agent, mem::take(&mut editor.draft.text));
             }
@@ -118,10 +121,15 @@ impl Chat {
     }
 
     pub(super) fn change_agent(&mut self, next: &Snapshot, tx: &mut Tx) {
+        self.change_editor(Bot::Connected(next.agent), &next.draft, tx);
+    }
+
+    pub(crate) fn change_editor(&mut self, target: Bot, draft: &str, tx: &mut Tx) {
+        let current = self.bot();
         // Keep unsent, device-local edits here. The actor supplies the durable
         // draft on first visit and processes earlier sends before the switch.
         self.routes.parked.insert(
-            self.latest.agent,
+            current,
             Editor {
                 draft: mem::take(&mut self.draft),
                 attachment: self.attachment.take(),
@@ -134,12 +142,12 @@ impl Chat {
                 }),
             },
         );
-        if let Some(editor) = self.routes.parked.remove(&next.agent) {
+        if let Some(editor) = self.routes.parked.remove(&target) {
             self.draft = editor.draft;
             self.attachment = editor.attachment;
             self.error = editor.error;
         } else {
-            self.draft = TextEdit::new(&next.draft);
+            self.draft = TextEdit::new(draft);
         }
         self.routes.generation += 1;
         self.pending = None;

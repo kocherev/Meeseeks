@@ -1,8 +1,8 @@
 use super::{Layout, notice};
 use crate::chat::Chat;
-use rune::{El, col, el, row, text};
+use rune::{El, Icon, col, el, row, text};
 #[cfg(not(target_os = "ios"))]
-use rune::{Icon, icon, text_input};
+use rune::{icon, text_input};
 #[cfg(not(target_os = "ios"))]
 use soft_glass::Button;
 use soft_glass::icons;
@@ -15,15 +15,24 @@ const UP: Icon = Icon::svg(
     "send",
     r#"<svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
-#[cfg(not(target_os = "ios"))]
-const ADD: Icon = Icon::svg(
+pub(super) const ADD: Icon = Icon::svg(
     "attach",
     r#"<svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/></svg>"#,
 );
 
-fn resize(l: Layout) -> rune::Curve {
+pub(crate) fn resize(l: Layout) -> rune::Curve {
     let [x1, y1, x2, y2] = l.t.ease;
     rune::Curve::tween(l.t.dur, rune::Easing::cubic(x1, y1, x2, y2))
+}
+
+pub(crate) fn bottom_gap(l: Layout) -> f32 {
+    if l.compact {
+        6.
+    } else if l.small {
+        10.
+    } else {
+        14.
+    }
 }
 
 pub(crate) fn composer(s: &Chat, l: Layout) -> El {
@@ -34,32 +43,39 @@ pub(crate) fn composer(s: &Chat, l: Layout) -> El {
         .w(l.width)
         .gap(8.)
         .pt(if l.compact { 4. } else { 8. })
-        .pb(if l.compact {
-            6.
-        } else if l.small {
-            10.
-        } else {
-            22.
-        });
+        .pb(bottom_gap(l));
     if !l.compact {
         dock = dock.children(notice(s, l));
     }
     if !s.at_bottom && !l.compact {
-        dock = dock.child(
-            el().key("latest")
-                .role("button")
-                .label("Jump to latest")
-                .focusable(true)
-                .px(14.)
-                .h(34.)
-                .radius(17.)
-                .self_center()
-                .center()
-                .fill(t.surface_raised)
-                .border(1., t.line)
-                .child(text("Jump to latest").font(l.label).color(t.ink))
-                .on_press_tx(|_: &mut Chat, tx| tx.scroll_to_bottom("thread")),
-        );
+        #[cfg(target_os = "ios")]
+        {
+            dock = dock.child(
+                crate::ios::button("latest", "Jump to latest", "arrow.down", true, |_, tx| {
+                    tx.scroll_to_bottom("thread")
+                })
+                .size(l.jump_height(), l.jump_height())
+                .self_center(),
+            );
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            dock = dock.child(
+                el().key("latest")
+                    .role("button")
+                    .label("Jump to latest")
+                    .focusable(true)
+                    .px(14.)
+                    .h(l.jump_height())
+                    .radius(17.)
+                    .self_center()
+                    .center()
+                    .fill(t.surface_raised)
+                    .border(1., t.line)
+                    .child(text("Jump to latest").font(l.label).color(t.ink))
+                    .on_press_tx(|_: &mut Chat, tx| tx.scroll_to_bottom("thread")),
+            );
+        }
     }
     let mut preview = None;
     if let Some((source, image)) = &s.attachment {
@@ -120,12 +136,12 @@ pub(crate) fn composer(s: &Chat, l: Layout) -> El {
     }
     // A compact image preview replaces the file action. Pending sends only disable it.
     let attach = preview.is_none().then_some(s.pending.is_none());
-    let placeholder = format!("Message {}", s.latest.agent.name());
+    let placeholder = format!("Message {}", s.bot().name(s));
     #[cfg(target_os = "ios")]
     let editor = crate::ios::draft(s, l, placeholder, attach).w(0.).grow(1.);
     #[cfg(not(target_os = "ios"))]
     let editor = draft(s, l, placeholder, attach);
-    dock.child(
+    l.edge(dock, super::Edge::Dock).child(
         row()
             .key("compose-row")
             .frame_motion(resize(l))
@@ -211,7 +227,7 @@ pub(crate) fn capsule(
         .children(leading.map(|button| button.pin(Some(0.), None, None, Some(0.))))
         .child(editor.w_full().frame_motion(motion))
         .child(trailing.pin(None, None, Some(0.), Some(0.)));
-    l.glass(bar)
+    l.glass(bar).backdrop_blur(0.)
 }
 
 #[cfg(not(target_os = "ios"))]

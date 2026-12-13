@@ -24,6 +24,35 @@ final class ChatTests: XCTestCase {
     return false
   }
 
+  func testKeyboardTravel() {
+    open("notes")
+    let field = app.textViews["message"]
+    let plus = app.buttons["file"]
+    let keyboard = app.keyboards.firstMatch
+    guard wait(field, "message"), wait(plus, "file") else { return }
+    let resting = plus.frame.maxY
+    field.tap()
+    guard keyboard.waitForExistence(timeout: 5) else {
+      XCTFail("Enable the simulator software keyboard to check keyboard travel")
+      return
+    }
+    let raised = plus.frame.maxY
+    XCTAssertLessThan(raised, resting)
+    // On the portrait iPhone simulator, XCTest excludes the prediction row from the key grid.
+    let keyboardTop = keyboard.frame.minY - 44
+    XCTAssertEqual(keyboardTop - raised, 10 + 4, accuracy: 2)
+    field.typeText("How about the other offices?\nAny updates?")
+    XCTAssertEqual(plus.frame.maxY, raised, accuracy: 1)
+    shot("lower")
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.24))
+    let end = start.withOffset(CGVector(dx: 0, dy: 206))
+    start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.28)
+    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+    XCTAssertEqual(plus.frame.maxY, resting, accuracy: 1)
+    XCTAssertTrue((field.value as? String)?.contains("Any updates?") == true)
+    shot("restored")
+  }
+
   func testNativeDraft() {
     open("chat")
     let field = app.textViews["message"]
@@ -240,6 +269,41 @@ final class ChatTests: XCTestCase {
     XCTAssertEqual(masked, String(repeating: "•", count: "unusable".count))
     XCTAssertTrue(app.buttons["pair"].isEnabled)
     shot("secure")
+  }
+
+  func testRosterNavigation() {
+    open("roster")
+    let account = app.buttons["settings"]
+    let add = app.buttons["add-agent"]
+    let chad = app.buttons["agent-chad"]
+    let pixel = app.buttons["agent-local-2"]
+    guard wait(pixel, "pixel"), wait(chad, "chad") else { return }
+    XCTAssertFalse(app.buttons["search"].exists)
+    XCTAssertFalse(app.buttons["recent-0"].exists)
+    XCTAssertTrue(account.isHittable)
+    XCTAssertLessThan(account.frame.minX, add.frame.minX)
+    XCTAssertLessThan(account.frame.maxY, chad.frame.minY)
+    XCTAssertEqual(chad.frame.minY, app.buttons["agent-sales"].frame.minY, accuracy: 1)
+    shot("bots")
+    pixel.press(forDuration: 0.75, thenDragTo: chad)
+    guard wait(pixel, "pinned") else { return }
+    XCTAssertTrue(pixel.label.contains("Pinned"))
+    shot("pinned")
+    pixel.press(forDuration: 0.75, thenDragTo: app.buttons["agent-local-3"])
+    XCTAssertTrue(pixel.label.contains("Unpinned"))
+    shot("unpinned")
+    add.tap()
+    let name = app.textFields["agent-name"]
+    guard wait(name, "agent-name") else { return }
+    name.typeText("Willow")
+    app.buttons["create-agent"].tap()
+    let willow = app.buttons["agent-local-8"]
+    guard wait(willow, "created") else { return }
+    XCTAssertTrue(willow.label.contains("Willow"))
+    shot("created")
+    willow.tap()
+    guard wait(app.textViews["message"], "willow-draft") else { return }
+    XCTAssertTrue(app.textViews["message"].label.contains("Willow"))
   }
 
   func testRoster() {

@@ -248,3 +248,141 @@ fn sales_and_chad_restore_independent_character_choices_using_the_original_chad_
     assert_eq!(restored[&Agent::Chad].encode(), chad);
     assert_eq!(std::fs::read_to_string(file).unwrap(), chad);
 }
+
+#[cfg(feature = "preview")]
+#[test]
+fn preview_agents_drag_between_sections_without_losing_a_draft() {
+    use rune::TouchPhase;
+    let mut rt = open(402., 874., 4);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    rt.update(|s, tx| {
+        s.latest.agents = Agent::ALL.to_vec();
+        s.board = roster::Board::examples();
+        s.draft = TextEdit::new("Keep this draft");
+        s.show_roster(tx);
+    });
+    settle(&mut rt);
+    let [ax, ay, aw, _] = rect(&rt, "settings");
+    let [px, py, _, _] = rect(&rt, "add-agent");
+    assert!(ax + aw < px && ay == py);
+    let pixel = "agent-local-2";
+    let chad = "agent-chad";
+    assert_eq!(rt.state.board.pinned.len(), 4);
+    assert_eq!(rt.state.board.locals.len(), 8);
+    assert!(rt.presented("recent-0").is_none());
+    let drag = |rt: &mut Runtime<Chat>, target: &str, end: TouchPhase| {
+        let [x, y, _, h] = rect(rt, pixel);
+        let [dx, dy, dw, dh] = rect(rt, target);
+        rt.touch(1, TouchPhase::Started, x + 24., y + h / 2., 0.);
+        for _ in 0..40 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.state.board.lifted.is_some());
+        rt.touch(1, TouchPhase::Moved, dx + dw / 2., dy + dh / 2., 0.8);
+        rt.frame(0.02);
+        rt.touch(1, end, dx + dw / 2., dy + dh / 2., 0.9);
+        settle(rt);
+        assert!(rt.state.board.lifted.is_none());
+        assert!(rt.state.page == Page::Roster);
+        assert_eq!(rt.state.draft.text, "Keep this draft");
+    };
+    drag(&mut rt, chad, TouchPhase::Cancelled);
+    assert_eq!(rt.state.board.pinned.len(), 4);
+    drag(&mut rt, chad, TouchPhase::Ended);
+    assert_eq!(rt.state.board.pinned.len(), 5);
+    assert!(rect(&rt, pixel)[1] < rect(&rt, "unpinned")[1]);
+    drag(&mut rt, "agent-local-3", TouchPhase::Ended);
+    assert_eq!(rt.state.board.pinned.len(), 4);
+    assert!(rect(&rt, pixel)[1] > rect(&rt, "unpinned")[1]);
+    tap(&mut rt, "add-agent");
+    rt.paste("Chad");
+    settle(&mut rt);
+    tap(&mut rt, "create-agent");
+    assert_eq!(rt.state.board.locals.len(), 8);
+    rt.update(|s, _| s.board.name = TextEdit::new("Willow"));
+    settle(&mut rt);
+    tap(&mut rt, "create-agent");
+    assert_eq!(rt.state.board.locals.len(), 9);
+    assert!(rt.accessibility_action("agent-local-8", Action::Click, None));
+    settle(&mut rt);
+    assert_eq!(rt.state.bot().name(&rt.state), "Willow");
+    assert!(rt.state.draft.text.is_empty());
+    rt.update(|s, _| s.draft = TextEdit::new("Local draft"));
+    assert!(!rt.state.can_send());
+    tap(&mut rt, "back");
+    tap(&mut rt, chad);
+    assert_eq!(rt.state.draft.text, "Keep this draft");
+}
+
+#[test]
+fn agents_only_navigation_keeps_the_fold_control_fixed() {
+    let mut rt = open(1030., 718., 12);
+    settle(&mut rt);
+    let toggle = rect(&rt, "toggle-sidebar");
+    tap(&mut rt, "toggle-sidebar");
+    assert_eq!(rect(&rt, "toggle-sidebar"), toggle);
+    tap(&mut rt, "toggle-sidebar");
+    assert_eq!(rect(&rt, "toggle-sidebar"), toggle);
+    assert!(rt.presented("search").is_none());
+    assert!(rt.presented("recent-0").is_none());
+    let [_, y, _, height] = rect(&rt, "thread");
+    let [_, top, _, header] = rect(&rt, "header");
+    assert!(y <= top + 1.);
+    assert!(rect(&rt, "header-blur")[3] > header);
+    assert!(rt.presented("dock-blur").is_none());
+    assert!(y + height <= rect(&rt, "dock")[1] + 1.);
+    for key in ["header", "dock", "composer"] {
+        let edge = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .unwrap();
+        assert_eq!(edge.backdrop_blur, 0.);
+    }
+    rt.set_system_reduced_transparency(true);
+    settle(&mut rt);
+    assert!(rt.elements().iter().all(|el| el.backdrop_blur == 0.));
+}
+
+#[test]
+fn scrolling_keeps_messages_under_both_glass_edges_and_clear_at_rest() {
+    let mut rt = open(393., 852., 24);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    settle(&mut rt);
+    for key in ["header-blur", "header-core", "dock-blur", "dock-core"] {
+        let band = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("Missing {key}"));
+        assert!(band.backdrop_blur > 0.);
+        assert_eq!(band.rect[2], rect(&rt, "thread")[2]);
+    }
+    let [_, y, _, h] = rect(&rt, "header-blur");
+    let [_, top, _, header] = rect(&rt, "header");
+    assert!(y <= 1.);
+    assert!(y + h > top + header);
+    assert!(rect(&rt, "header-core")[3] < h);
+    assert!(rect(&rt, "dock-core")[1] > rect(&rt, "dock-blur")[1]);
+    assert!(rect(&rt, "dock-blur")[1] < rect(&rt, "dock")[1]);
+    let [_, y, _, h] = rect(&rt, "chad-local-24");
+    assert!(y + h <= rect(&rt, "dock")[1]);
+    rt.update(|_, tx| tx.scroll_to_y("thread", 0.));
+    settle(&mut rt);
+    assert!(!rt.state.at_bottom);
+    let [_, start, _, height] = rect(&rt, "thread");
+    let [_, top, _, header] = rect(&rt, "header");
+    let [_, jump, _, button] = rect(&rt, "latest");
+    assert!(start <= top + 1.);
+    assert!(rect(&rt, "user-local-1")[1] >= top + header);
+    assert!(start + height > jump + button);
+    rt.set_system_reduced_transparency(true);
+    // Let the scroll viewport finish its spring after the inset change.
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    let [_, start, _, height] = rect(&rt, "thread");
+    assert!(rt.elements().iter().all(|el| el.backdrop_blur == 0.));
+    assert!(start >= top + header);
+    assert!(start + height <= rect(&rt, "dock")[1] + 1.);
+}

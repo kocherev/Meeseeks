@@ -273,7 +273,10 @@ impl Draft {
             }
         } as f32;
         if self.measured.replace(height) != height {
-            update(move |chat, _| chat.editor_height = height);
+            update(move |chat, tx| {
+                chat.editor_height = height;
+                tx.follow_edge();
+            });
         }
     }
 
@@ -369,7 +372,15 @@ impl Draft {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Search,
+    Invitation,
+    AgentName,
+}
+
 struct SingleLine {
+    field: Field,
     panel: Retained<UIVisualEffectView>,
     text: Retained<UITextField>,
     pair: Option<Retained<UIButton>>,
@@ -424,7 +435,8 @@ fn secure_entry(text: &UITextField) -> Option<bool> {
 
 // UITextInputTraits setters are optional. UIKit can forward them without exposing
 // a method on UITextField that objc2 can verify. Leave unsupported keyboard hints alone.
-fn configure_field(text: &UITextField, secure: bool) -> bool {
+fn configure_field(text: &UITextField, field: Field) -> bool {
+    let secure = field == Field::Invitation;
     let class = text.class();
     if secure && secure_entry(text) != Some(true) {
         return false;
@@ -449,27 +461,27 @@ fn configure_field(text: &UITextField, secure: bool) -> bool {
         text.setSmartInsertDeleteType(UITextSmartInsertDeleteType::No);
     }
     if accepts(sel!(setReturnKeyType:)) {
-        text.setReturnKeyType(if secure {
-            UIReturnKeyType::Go
-        } else {
-            UIReturnKeyType::Search
+        text.setReturnKeyType(match field {
+            Field::Invitation => UIReturnKeyType::Go,
+            Field::AgentName => UIReturnKeyType::Done,
+            Field::Search => UIReturnKeyType::Search,
         });
     }
     true
 }
 
 impl SingleLine {
-    fn new(mtm: MainThreadMarker, secure: bool) -> Self {
+    fn new(mtm: MainThreadMarker, field: Field) -> Self {
         let panel = glass(mtm, 25.);
         let text = UITextField::new(mtm);
         text.setFont(Some(&body_font()));
         text.setAdjustsFontForContentSizeCategory(true);
-        let ready = configure_field(&text, secure);
+        let ready = configure_field(&text, field);
         text.setEnabled(ready);
         text.setClearButtonMode(UITextFieldViewMode::WhileEditing);
         let content = panel.contentView();
         content.addSubview(&text);
-        let pair = secure.then(|| {
+        let pair = (field == Field::Invitation).then(|| {
             disc(
                 mtm,
                 "pair",
@@ -485,6 +497,7 @@ impl SingleLine {
             panel,
             text,
             pair,
+            field,
             ready,
         }
     }
@@ -517,8 +530,14 @@ impl SingleLine {
             button.setEnabled(value.is_some_and(|text| !text.is_empty()));
         } else if self.text.markedTextRange().is_none() {
             let query = value.map(|text| text.to_string()).unwrap_or_default();
+            let field = self.field;
             update(move |chat, tx| {
-                if chat.page == Page::Search && chat.query.text != query {
+                if field == Field::AgentName && chat.board.naming {
+                    chat.board.name = TextEdit::new(query);
+                } else if field == Field::Search
+                    && chat.page == Page::Search
+                    && chat.query.text != query
+                {
                     chat.query = TextEdit::new(query);
                     chat.query_changed(tx);
                 }
@@ -553,8 +572,11 @@ impl SingleLine {
             });
         } else {
             self.changed();
-            update(|chat, _| {
-                if chat.page == Page::Search {
+            let field = self.field;
+            update(move |chat, tx| {
+                if field == Field::AgentName {
+                    chat.create_bot(tx);
+                } else if chat.page == Page::Search {
                     chat.search_history();
                 }
             });
@@ -713,10 +735,54 @@ impl Target {
     }
 }
 
+// Rune reports the final keyboard inset. UIKit owns the intervening frames.
+struct DraftDock {
+    left: Retained<NSLayoutConstraint>,
+    width: Retained<NSLayoutConstraint>,
+    height: Retained<NSLayoutConstraint>,
+    bottom: Retained<NSLayoutConstraint>,
+}
+
+impl DraftDock {
+    fn mount(root: &UIView, host: &UIView, mtm: MainThreadMarker) -> Self {
+        root.addSubview(host);
+        host.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let dock = Self {
+            left: host
+                .leftAnchor()
+                .constraintEqualToAnchor(&root.leftAnchor()),
+            width: host.widthAnchor().constraintEqualToConstant(0.),
+            height: host.heightAnchor().constraintEqualToConstant(0.),
+            bottom: host
+                .bottomAnchor()
+                .constraintEqualToAnchor(&root.keyboardLayoutGuide().topAnchor()),
+        };
+        NSLayoutConstraint::activateConstraints(
+            &NSArray::from_slice(&[&*dock.left, &*dock.width, &*dock.height, &*dock.bottom]),
+            mtm,
+        );
+        dock
+    }
+
+    fn update(&self, bounds: CGRect, gap: f32) {
+        for (constraint, value) in [
+            (&self.left, bounds.origin.x),
+            (&self.width, bounds.size.width),
+            (&self.height, bounds.size.height),
+            (&self.bottom, -f64::from(gap)),
+        ] {
+            if constraint.constant() != value {
+                constraint.setConstant(value);
+            }
+        }
+    }
+}
+
 pub(super) struct Control {
     key: &'static str,
     host: Retained<UIView>,
     target: Retained<Target>,
+    dock: Option<DraftDock>,
 }
 
 impl Control {
@@ -728,19 +794,25 @@ impl Control {
     ) -> Self {
         let host = UIView::new(mtm);
         let item = match model {
-            Model::Button { .. } => Item::Action(
+            Model::Profile(_) | Model::Button { .. } => Item::Action(
                 UIButton::buttonWithType(UIButtonType::System, mtm),
                 action.expect("button action"),
             ),
             Model::Switch(_) => Item::Toggle(UISwitch::new(mtm), action.expect("switch action")),
             Model::Draft(model) => Item::Message(Draft::new(mtm, model.origin)),
-            Model::Search(_) => Item::Single(SingleLine::new(mtm, false)),
-            Model::Invitation { .. } => Item::Single(SingleLine::new(mtm, true)),
+            Model::AgentName => Item::Single(SingleLine::new(mtm, Field::AgentName)),
+            Model::Search(_) => Item::Single(SingleLine::new(mtm, Field::Search)),
+            Model::Invitation { .. } => Item::Single(SingleLine::new(mtm, Field::Invitation)),
         };
         let target = Target::new(mtm, item);
         target.connect();
         host.addSubview(target.view());
-        Self { key, host, target }
+        Self {
+            key,
+            host,
+            target,
+            dock: None,
+        }
     }
 
     pub(super) fn draft_matches(&self, value: &str) -> bool {
@@ -776,7 +848,7 @@ impl Control {
     }
 
     pub(super) fn place(
-        &self,
+        &mut self,
         mtm: MainThreadMarker,
         window: &UIWindow,
         bounds: CGRect,
@@ -794,55 +866,14 @@ impl Control {
         };
         let frame = rect(x, top, w, height);
         let content = rect(0., y - top, w, h);
-        if let Model::Draft(draft) = model {
-            let previous = self.host.frame();
-            let file = draft.attach.is_some();
-            let line = draft.line;
-            let expanded = draft.expanded;
-            let layout = move |host: &UIView, target: &Target| {
-                host.setFrame(frame);
-                target.view().setFrame(content);
-                if let Item::Message(editor) = target.ivars() {
-                    editor.layout(bounds.size, file, line, expanded);
-                }
+        if let (Item::Message(editor), Model::Draft(draft)) = (self.target.ivars(), model) {
+            let Some(root) = window.rootViewController().and_then(|vc| vc.viewIfLoaded()) else {
+                return;
             };
-            // Keyboard and rotation already own their motion. Only animate growth at a fixed bottom.
-            if !first
-                && draft.duration > 0.
-                && previous.size.width == w
-                && previous.size.height != height
-                && (previous.origin.y + previous.size.height - top - height).abs() < 1.
-            {
-                let host = self.host.clone();
-                let target = self.target.clone();
-                UIView::animateWithDuration_delay_options_animations_completion(
-                    draft.duration,
-                    0.,
-                    UIViewAnimationOptions::BeginFromCurrentState
-                        | UIViewAnimationOptions::AllowUserInteraction
-                        | UIViewAnimationOptions::CurveEaseOut,
-                    &block2::StackBlock::new(move || layout(&host, &target)),
-                    None,
-                    mtm,
-                );
-            } else {
-                layout(&self.host, &self.target);
-            }
-        } else {
-            self.host.setFrame(frame);
-            self.target.view().setFrame(content);
-        }
-        self.host.setClipsToBounds(height < h);
-        self.host.setHidden(false);
-        self.host.setUserInteractionEnabled(!blocked);
-        self.host.setAccessibilityElementsHidden(blocked, mtm);
-        if let Item::Message(editor) = self.target.ivars()
-            && let Some(root) = window.rootViewController().and_then(|vc| vc.viewIfLoaded())
-        {
             // UIKit presents menus through the canvas controller. Rune publishes
             // its own accessibility list, so expose the draft beside the canvas.
             if first {
-                root.addSubview(&self.host);
+                self.dock = Some(DraftDock::mount(&root, &self.host, mtm));
                 editor.accessibility.setUserInteractionEnabled(false);
                 let elements = NSArray::from_slice(&[&*self.host as &objc2::runtime::AnyObject]);
                 // SAFETY: the only element is a live accessibility container.
@@ -854,10 +885,54 @@ impl Control {
                 window.addSubview(&editor.accessibility);
             }
             editor.accessibility.setFrame(frame);
-        } else if first {
-            window.addSubview(&self.host);
+            let previous = self.host.frame();
+            self.dock
+                .as_ref()
+                .expect("mounted composer")
+                .update(frame, draft.bottom_gap);
+            let file = draft.attach.is_some();
+            let line = draft.line;
+            let expanded = draft.expanded;
+            let layout = move |target: &Target| {
+                if first || previous.size != frame.size {
+                    root.layoutIfNeeded();
+                }
+                target.view().setFrame(content);
+                if let Item::Message(editor) = target.ivars() {
+                    editor.layout(bounds.size, file, line, expanded);
+                }
+            };
+            // Only animate line growth. A keyboard change never starts a second curve.
+            if !first
+                && draft.duration > 0.
+                && previous.size.width == w
+                && previous.size.height != height
+            {
+                let target = self.target.clone();
+                UIView::animateWithDuration_delay_options_animations_completion(
+                    draft.duration,
+                    0.,
+                    UIViewAnimationOptions::BeginFromCurrentState
+                        | UIViewAnimationOptions::AllowUserInteraction
+                        | UIViewAnimationOptions::CurveEaseOut,
+                    &block2::StackBlock::new(move || layout(&target)),
+                    None,
+                    mtm,
+                );
+            } else {
+                layout(&self.target);
+            }
+        } else {
+            if first {
+                window.addSubview(&self.host);
+            }
+            self.host.setFrame(frame);
+            self.target.view().setFrame(content);
         }
-
+        self.host.setClipsToBounds(height < h);
+        self.host.setHidden(false);
+        self.host.setUserInteractionEnabled(!blocked);
+        self.host.setAccessibilityElementsHidden(blocked, mtm);
         match (self.target.ivars(), model) {
             (
                 Item::Action(button, _),
@@ -880,6 +955,13 @@ impl Control {
                 button.setConfiguration(Some(&config));
                 button.setEnabled(*enabled);
             }
+            (Item::Action(button, _), Model::Profile(name)) => {
+                label(mtm, button, self.key, name);
+                let config = UIButtonConfiguration::plainButtonConfiguration(mtm);
+                config.setBaseForegroundColor(Some(&UIColor::labelColor()));
+                config.setCornerStyle(UIButtonConfigurationCornerStyle::Large);
+                button.setConfiguration(Some(&config));
+            }
             (Item::Toggle(toggle, _), Model::Switch(enabled)) => {
                 label(mtm, toggle, self.key, "Notifications");
                 toggle.sizeToFit();
@@ -889,6 +971,12 @@ impl Control {
                 }
             }
             (Item::Message(editor), Model::Draft(model)) => editor.apply(mtm, model),
+            (Item::Single(field), Model::AgentName) => {
+                field.layout(mtm, bounds.size, self.key, "Agent name", true);
+                if first {
+                    field.text.becomeFirstResponder();
+                }
+            }
             (Item::Single(field), Model::Search(query)) => {
                 field.layout(mtm, bounds.size, self.key, "Search messages", true);
                 if first {

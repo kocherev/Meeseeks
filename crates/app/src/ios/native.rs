@@ -24,6 +24,7 @@ pub(super) struct DraftModel {
     pub submit: bool,
     pub dictate: bool,
     pub compact: bool,
+    pub bottom_gap: f32,
     pub expanded: bool,
     pub attach: Option<bool>,
     pub duration: f64,
@@ -31,6 +32,8 @@ pub(super) struct DraftModel {
 
 #[derive(PartialEq)]
 pub(super) enum Model {
+    Profile(String),
+    AgentName,
     Switch(bool),
     Button {
         label: String,
@@ -247,6 +250,23 @@ pub fn render(s: &Chat, build: impl FnOnce() -> El) -> El {
 }
 
 fn slot(key: &'static str, model: Model, action: Option<Action>) -> El {
+    slot_on(el(), key, model, action)
+}
+
+pub(crate) fn profile(node: El, label: String) -> El {
+    slot_on(
+        node.a11y_hidden(),
+        "profile",
+        Model::Profile(label),
+        Some(Chat::show_settings),
+    )
+}
+
+pub(crate) fn agent_name() -> El {
+    slot("agent-name", Model::AgentName, None)
+}
+
+fn slot_on(node: El, key: &'static str, model: Model, action: Option<Action>) -> El {
     let rect = CANVAS.with_borrow_mut(|canvas| {
         let existing = canvas.slots.iter_mut().find(|slot| {
             slot.key == key
@@ -276,7 +296,7 @@ fn slot(key: &'static str, model: Model, action: Option<Action>) -> El {
         });
         rect
     });
-    el().key(key).drawn_rect_into(&rect)
+    node.key(key).drawn_rect_into(&rect)
 }
 
 pub fn draft(
@@ -296,6 +316,7 @@ pub fn draft(
             line,
             submit: s.can_send(),
             compact: layout.compact,
+            bottom_gap: crate::view::composer::bottom_gap(layout),
             expanded: !layout.compact && height > draft_height(0., line, false),
             dictate: s.attachment.is_none() && s.draft.text.is_empty() && s.pending.is_none(),
             attach,
