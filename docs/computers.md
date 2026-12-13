@@ -45,16 +45,21 @@ approval for the chosen host. The following is a staging checklist.
    Reserve dynamic UIDs 61184 through 65519 and exclude static accounts
    matching `mc<counter>-<pid>-<uid>`. Only the trusted service account
    should have access via the `meeseeks` group.
-2. Build the worker and separate verifier with
-   `cargo build --release --locked -p meeseeks-computer --target x86_64-unknown-linux-musl --bin meeseeks-computer --example verify`.
+2. Build the worker and both staging verifiers.
+
+   ```sh
+   cargo build --release --locked -p meeseeks-computer --target x86_64-unknown-linux-musl --bin meeseeks-computer --example verify
+   cargo build --release --locked -p meeseeks --target x86_64-unknown-linux-musl --example verify_workspace
+   ```
+
    Use the host's verified `/usr/bin/busybox`. The pilot package pin is
    `busybox-static=1:1.36.1-6ubuntu3.1`. Check `dpkg-query -W busybox-static`
    and `dpkg --verify busybox-static`. Resolve any missing package files,
    including examples omitted by minimal images. Run `readelf -lWd` on
-   BusyBox, the worker and the verifier. Reject any `INTERP` segment or
+   BusyBox, the worker and both verifiers. Reject any `INTERP` segment or
    `NEEDED` entry. Record SHA-256 digests for the binaries, units and
    tmpfiles rule outside the worker root. Check them again after staging.
-   Keep the verifier outside that root.
+   Keep both verifiers outside that root.
 3. Prepare a clean root at `/opt/meeseeks/computer` owned by root. Give
    the root, `bin`, `worker` and `bin/busybox` mode 0555. Copy each binary
    as a root-owned regular file with one link on the same filesystem. Create empty,
@@ -109,6 +114,21 @@ EPERM, rejects invalid exports and excessive output, closes a running
 connection, tests the eight second deadline and checks that no tasks remain.
 A final fresh run must see no prior files. Repeat after a clean boot and
 recheck the staged digests and directory modes. A failing check blocks activation.
+
+Run [the workspace verifier](../crates/meeseeks/examples/verify_workspace.rs)
+with `verify_workspace --verify-isolated-workspace` under the staging Core
+account with primary group `meeseeks`. Use a disposable guest with the same
+service restrictions as [Core](../ops/meeseeks.service). The client checks
+that `/run` is root:root 0755 and `/var/lib/meeseeks` is owned by the account
+and its primary group with mode 0700. It uses a new temporary database in
+`/tmp`. It needs no account login, device or model.
+
+Expect seven accepted connections. Chad and Sales save different contents
+under the same name. A nonzero exit, a cancelled receipt, an invalid export
+and a lost commit must preserve the last good files. After reopening, the
+lost run must stay uncertain. Replaying its receipt must issue no new work.
+A new run copies and removes Chad's file. Reopen again to check both agents'
+files and audit counts.
 
 With four synthetic runs active, check that the socket drops a fifth
 connection and all four runs still finish. The outer service limit is
