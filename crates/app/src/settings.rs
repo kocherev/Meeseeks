@@ -39,13 +39,6 @@ impl Appearance {
         self.character == MEESEEKS
     }
 
-    fn select(&mut self, character: usize) {
-        self.character = character;
-        if self.meeseeks() && MATERIALS[self.material] == "Flat" {
-            self.material = 0;
-        }
-    }
-
     fn initial(agent: Agent) -> Self {
         match agent {
             Agent::Chad => Self::default(),
@@ -57,8 +50,11 @@ impl Appearance {
     pub fn load(value: &str) -> Self {
         let mut lines = value.lines();
         let (face, material, color) = (lines.next(), lines.next(), lines.next());
-        let mut look = Self {
-            character: MEESEEKS,
+        Self {
+            character: CHARACTERS
+                .iter()
+                .position(|&n| Some(n) == face)
+                .unwrap_or(MEESEEKS),
             material: MATERIALS
                 .iter()
                 .position(|&n| Some(n) == material)
@@ -67,14 +63,7 @@ impl Appearance {
                 .iter()
                 .position(|&(n, _)| Some(n) == color)
                 .unwrap_or(Self::default().color),
-        };
-        look.select(
-            CHARACTERS
-                .iter()
-                .position(|&n| Some(n) == face)
-                .unwrap_or(MEESEEKS),
-        );
-        look
+        }
     }
 
     pub fn encode(self) -> String {
@@ -147,11 +136,7 @@ impl Chat {
 }
 
 fn materials(s: &Chat, t: Theme) -> El {
-    let items: Vec<_> = MATERIALS
-        .iter()
-        .filter(|&&name| !s.appearance().meeseeks() || name != "Flat")
-        .map(|&name| (name, name))
-        .collect();
+    let items: Vec<_> = MATERIALS.iter().map(|&name| (name, name)).collect();
     Segmented {
         size: Size::Lg,
         ..Default::default()
@@ -236,8 +221,10 @@ fn faces(s: &Chat, l: Layout, width: f32, finish: Option<Appearance>) -> El {
         std::iter::once((MEESEEKS, "Meeseeks")).chain(CHARACTERS.iter().copied().enumerate())
     {
         let chosen = selected == i;
-        let mut face = appearance;
-        face.select(i);
+        let face = Appearance {
+            character: i,
+            ..appearance
+        };
         gallery = gallery.child(
             el().key(format!("face-{i}"))
                 .size(side, side.min(68.))
@@ -260,7 +247,7 @@ fn faces(s: &Chat, l: Layout, width: f32, finish: Option<Appearance>) -> El {
                     still,
                 ))
                 .on_press_tx(move |s: &mut Chat, tx| {
-                    s.change_appearance(|look| look.select(i));
+                    s.change_appearance(|look| look.character = i);
                     tx.haptic(Haptic::Selection);
                 }),
         );
@@ -321,8 +308,10 @@ pub fn settings(s: &Chat, l: Layout) -> El {
         .key("notifications");
         let selected = s.appearance();
         let finish = s.gallery.visible(s.images.as_ref(), selected);
-        let mut preview = finish.unwrap_or(selected);
-        preview.select(selected.character);
+        let preview = Appearance {
+            character: selected.character,
+            ..finish.unwrap_or(selected)
+        };
         pane = pane
             .child(
                 row()

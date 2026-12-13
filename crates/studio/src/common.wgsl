@@ -7,7 +7,7 @@ struct Params {
     eyes: vec4f,
     span: vec4f,
     lids: vec4f,
-    flags: vec4f,
+    flags: vec4f, // pixel width, sRGB blending, flat finish, working sweep
     anchors: vec4f, // mouth and tuft depths, expression, overlay scale
     mouth: vec4f,
 }

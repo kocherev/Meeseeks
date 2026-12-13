@@ -165,6 +165,10 @@ mod tests {
 
     #[test]
     fn every_color_and_finish_has_distinct_idle_and_focus_bodies() {
+        assert_eq!(
+            MATERIALS,
+            meeseeks_studio::Finish::ALL.map(meeseeks_studio::Finish::name)
+        );
         assert_eq!(COLORS, meeseeks_studio::PALETTE);
         assert_eq!(PACKS.len(), CHARACTERS.len());
         let mut frames = HashSet::new();

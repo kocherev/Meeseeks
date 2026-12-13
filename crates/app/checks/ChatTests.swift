@@ -94,7 +94,7 @@ final class ChatTests: XCTestCase {
   }
 
   // The controls and eyes can still appear when the gallery loses its bodies.
-  private func assertBodyVisible(_ button: XCUIElement) throws {
+  private func assertBodyVisible(_ button: XCUIElement, solidTeal: Bool = false) throws {
     let tile = try XCTUnwrap(button.screenshot().image.cgImage)
     var pixels = [UInt8](repeating: 0, count: 16 * 16 * 4)
     let tinted = try pixels.withUnsafeMutableBytes { bytes in
@@ -108,6 +108,19 @@ final class ChatTests: XCTestCase {
       }.count
     }
     XCTAssertGreaterThan(tinted, 40, "Missing body in \(button.identifier)")
+    if solidTeal {
+      // A teal Glass tile has a gradient. Flat has a large area of the exact swatch.
+      var solid = 0
+      for i in stride(from: 0, to: pixels.count, by: 4) {
+        let red = Int(pixels[i])
+        let green = Int(pixels[i + 1])
+        let blue = Int(pixels[i + 2])
+        if abs(red - 20) < 12 && abs(green - 179) < 12 && abs(blue - 165) < 12 {
+          solid += 1
+        }
+      }
+      XCTAssertGreaterThan(solid, 20, "Expected a solid teal portrait")
+    }
   }
 
   func testPortraitSelection() throws {
@@ -136,9 +149,32 @@ final class ChatTests: XCTestCase {
     XCTAssertTrue(chad.isSelected)
     XCTAssertTrue(teal.isSelected)
     XCTAssertTrue(glass.isSelected)
-    app.buttons["face-24"].tap()
+    shot("chad-glass-restored")
+    let meeseeks = app.buttons["face-24"]
+    meeseeks.tap()
     shot("meeseeks-glass")
-    XCTAssertFalse(glass.exists)
+    XCTAssertTrue(glass.isSelected)
+    let flat = app.buttons["material-item-1"]
+    flat.tap()
+    XCTAssertTrue(flat.isSelected)
+    chad.tap()
+    XCTAssertTrue(flat.isSelected)
+    shot("chad-flat")
+    meeseeks.tap()
+    XCTAssertTrue(flat.isSelected)
+    XCTAssertTrue(teal.isSelected)
+    try assertBodyVisible(meeseeks)
+    shot("meeseeks-flat")
+    app.buttons["done"].tap()
+    guard wait(profile, "flat-in-chat") else { return }
+    shot("meeseeks-flat-chat")
+    profile.tap()
+    guard wait(meeseeks, "saved-meeseeks") else { return }
+    XCTAssertTrue(meeseeks.isSelected)
+    XCTAssertTrue(flat.isSelected)
+    XCTAssertTrue(teal.isSelected)
+    try assertBodyVisible(meeseeks, solidTeal: true)
+    shot("meeseeks-flat-restored")
   }
 
   func testComposerWrapAndShrink() {

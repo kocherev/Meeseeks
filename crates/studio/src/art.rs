@@ -19,9 +19,28 @@ use rune::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    Fluffy,
+    Flat,
+    Glass,
+}
+
+impl Finish {
+    pub const ALL: [Self; 3] = [Self::Fluffy, Self::Flat, Self::Glass];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fluffy => "Fluffy",
+            Self::Flat => "Flat",
+            Self::Glass => "Glass",
+        }
+    }
+}
+
 pub struct Portrait {
     pub face: Face,
-    pub fluffy: bool,
+    pub finish: Finish,
     pub color: usize,
 }
 
@@ -83,7 +102,7 @@ struct Slot {
 struct Coat {
     pixels: u32,
     pose: Option<([i32; 2], usize)>,
-    tuft_direction: Option<[i32; 2]>,
+    detail_direction: Option<[i32; 2]>,
     texture: w::TextureView,
     msaa: Option<(w::TextureView, w::TextureView)>,
     detail: w::Texture,
@@ -184,7 +203,7 @@ impl Art {
         Coat {
             pixels,
             pose: None,
-            tuft_direction: None,
+            detail_direction: None,
             texture: coat,
             msaa,
             detail,
@@ -231,7 +250,8 @@ impl Art {
         let (d, q) = (f.device, f.queue);
         let [x, y, w, h] = rect;
         let model = &portrait.face;
-        let fur = portrait.fluffy;
+        let fur = portrait.finish == Finish::Fluffy;
+        let flat = portrait.finish == Finish::Flat;
         let color = portrait.color;
         let scale = w.min(width * 2.).clamp(96., 768.).round() / 100.;
         let pixels = (126. * scale).ceil().min(1024.) as u32;
@@ -258,7 +278,7 @@ impl Art {
             e.origin[0] -= 1.65 * (sweep * std::f32::consts::TAU).sin();
             e.origin[1] += 0.85 * (sweep * std::f32::consts::PI).sin();
         }
-        let rgb = if color == 5 {
+        let rgb = if color == 5 && !flat {
             if fur { [0, 154, 252] } else { [0, 102, 255] }
         } else {
             let [_, r, g, b] = u32::from_str_radix(&PALETTE[color].1[1..], 16)
@@ -286,7 +306,7 @@ impl Art {
                 f32::from(fur),
                 f32::from(model.mode == Mode::Think),
             ],
-            [100. / w, f32::from(f.srgb_blend()), scale, sweep],
+            [100. / w, f32::from(f.srgb_blend()), f32::from(flat), sweep],
             [
                 self.anchors[0],
                 self.anchors[1],
@@ -301,11 +321,17 @@ impl Art {
         };
         // Studio reuses the coat for turns below its 1/430-radian sampling grid.
         let direction = model.angle.map(|v| (v * 430.).round() as i32);
-        if fur && slot.tuft_direction != Some(direction) {
-            gpu::upload(q, &slot.detail, 0, &self.tuft.paint(view));
-            slot.tuft_direction = Some(direction);
+        if slot.detail_direction != Some(direction) {
+            if fur {
+                gpu::upload(q, &slot.detail, 0, &self.tuft.paint(view));
+            } else {
+                let mask = self.slices.mask(view, pixels);
+                gpu::upload(q, &slot.detail, 0, mask.data());
+            }
+            slot.detail_direction = Some(direction);
         }
-        if slot.pose == Some((direction, color)) {
+        // Flat and Glass share the silhouette. Only Glass needs the shaded coat.
+        if flat || slot.pose == Some((direction, color)) {
             return;
         }
         let dirty_color = slot.pose.is_none_or(|(_, old)| old != color);
@@ -362,8 +388,6 @@ impl Art {
                 pass.draw(0..8, 0..count);
             }
             Material::Glass(bind) => {
-                let mask = self.slices.mask(view, pixels);
-                gpu::upload(q, &slot.detail, 0, mask.data());
                 pass.set_pipeline(&self.glass);
                 pass.set_bind_group(0, bind, &[]);
                 pass.draw(0..3, 0..1);

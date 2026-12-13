@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
-use meeseeks_studio::{Face, Mode, PALETTE, Portrait, Renderer};
+use meeseeks_studio::{Face, Finish, Mode, PALETTE, Portrait, Renderer};
 use rune::{AppSpec, Color, Cx, El, Key, Phase, TextStyle, Tx, el, text};
 use std::time::Duration;
 
 const WAKE: rune::WakeKey = rune::WakeKey::new(1);
-const FINISH: [&str; 2] = ["Glass", "Fluffy"];
 const SIZES: [f32; 5] = [164., 164., 164., 76., 32.];
 struct Studio {
+    finishes: [Finish; 2],
     faces: [Face; 10],
     compare: bool,
     light: bool,
@@ -29,6 +29,7 @@ fn faces() -> [Face; 10] {
 impl Studio {
     fn new() -> Self {
         Self {
+            finishes: [Finish::Glass, Finish::Fluffy],
             faces: faces(),
             compare: false,
             light: false,
@@ -157,7 +158,7 @@ fn character(s: &Studio, layout: Layout, i: usize) -> El {
     let mark = if layout.compare { i + 1 } else { 11 + i / 5 };
     let name = format!(
         "{} {}",
-        FINISH[i / 5],
+        s.finishes[i / 5].name(),
         if s.compare {
             ["Idle", "Sleeping", "Thinking", "76 pt", "32 pt"][i % 5]
         } else {
@@ -365,9 +366,9 @@ fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         }
         page = page.child(at(line(), 0., 170.)).child(at(line(), 0., 355.));
     }
-    for (i, name) in FINISH.iter().enumerate() {
+    for (i, finish) in s.finishes.iter().enumerate() {
         let (x, y, w) = l.head(i * 5);
-        let txt = label(name, 16., 600., ink);
+        let txt = label(finish.name(), 16., 600., ink);
         page = page.child(if s.compare {
             txt.absolute(l.left, y + w * 0.5 - 10.)
         } else {
@@ -442,6 +443,11 @@ fn main() {
             poll: Some(Studio::poll),
             scenes: &[
                 ("still", |s| s.auto = false),
+                ("flat", |s| {
+                    s.auto = false;
+                    s.finishes[0] = Finish::Flat;
+                    s.faces.fill(Face::portrait(Mode::Idle));
+                }),
                 ("working", |s| {
                     s.auto = false;
                     s.faces.fill(Face::portrait(Mode::Work));
@@ -467,7 +473,7 @@ fn main() {
             let i = data[1] as usize;
             Some(Portrait {
                 face: s.faces[i].clone(),
-                fluffy: i >= 5,
+                finish: s.finishes[i / 5],
                 color: s.color,
             })
         }),
