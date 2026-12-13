@@ -227,6 +227,7 @@ impl HistoryQuery {
              WHERE j.agent=?1 AND j.status='complete' AND j.id BETWEEN ?2 AND ?3
                AND j.id > COALESCE((SELECT through FROM history_floors WHERE agent=?1),0)
                AND j.image IS NULL AND j.request NOT GLOB 'sales:*'
+               AND j.request NOT GLOB 'delegation:*'
                AND NOT EXISTS(SELECT 1 FROM jobs child WHERE child.request='sales:' || j.id)
                AND NOT EXISTS(SELECT 1 FROM quiet_runs WHERE run=j.id)
                AND NOT EXISTS(SELECT 1 FROM lookup_jobs WHERE job=j.id)

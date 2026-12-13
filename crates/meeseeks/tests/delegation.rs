@@ -302,6 +302,26 @@ async fn exact_replays_keep_the_original_receipt_and_only_two_isolated_turns() -
     );
     assert_eq!(ledger.recent(10).await?.len(), 3);
     assert_eq!(ledger.events(0, 10).await?.len(), 9);
+    // The owner can inspect linked jobs. The agents' ordinary history lookup
+    // must never treat a handoff as a fresh owner message or source.
+    for (agent, job) in [(target, peer.id), (main, review.id)] {
+        assert!(
+            ledger
+                .history_job(agent, review.id + 1, job)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            ledger
+                .search_history(agent, review.id + 1, "finding", 4)
+                .await?
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        ledger.history_job(main, review.id + 1, source).await?.len(),
+        2
+    );
     assert!(ledger.claim_for(main).await?.is_none());
     assert!(ledger.claim_for(target).await?.is_none());
     Ok(())
