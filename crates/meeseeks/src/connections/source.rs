@@ -145,8 +145,29 @@ async fn bridge(root: PathBuf, name: String) -> Result<Vec<u8>> {
         Ok::<_, anyhow::Error>(path)
     })
     .await??;
-    let mut socket = UnixStream::connect(path).await?;
-    ensure!(socket.peer_cred()?.uid() == geteuid().as_raw());
+    receive(UnixStream::connect(path).await?).await
+}
+
+// Darwin keeps the peer UID after disconnect. Tokio asks for the PID first,
+// which fails if a provider has already sent its whole reply and closed.
+#[cfg(target_vendor = "apple")]
+fn peer_uid(socket: &UnixStream) -> std::io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: The stream owns the descriptor and both outputs are valid for this call.
+    if unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(uid)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn peer_uid(socket: &UnixStream) -> std::io::Result<u32> {
+    Ok(socket.peer_cred()?.uid())
+}
+
+async fn receive(mut socket: UnixStream) -> Result<Vec<u8>> {
+    ensure!(peer_uid(&socket)? == geteuid().as_raw());
     socket.shutdown().await?;
     let mut bytes = Vec::new();
     socket.take(DATA_BYTES + 1).read_to_end(&mut bytes).await?;
@@ -219,4 +240,23 @@ fn search(bytes: &[u8], source: Feed, query: &str) -> Result<Lookup> {
         records,
         truncated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_bridge_can_close_before_core_checks_its_owner() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let path = dir.path().join("feed.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let socket = UnixStream::connect(path).await?;
+        let (mut provider, _) = listener.accept().await?;
+        provider.write_all(b"{}\n").await?;
+        drop(provider);
+
+        assert_eq!(receive(socket).await?, b"{}");
+        Ok(())
+    }
 }
