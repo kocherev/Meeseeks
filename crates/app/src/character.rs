@@ -1,57 +1,97 @@
-//! Live Meeseeks and the bundled gallery. See avatars/README.md.
+//! Original gallery bodies and live Studio expressions. See avatars/README.md.
 mod live;
 use crate::settings::Appearance;
 pub use live::{Blink, Portraits, poll};
-use rune::{AnimationControl, Beat, El, Image, ImageCache, ImageLimits, Sequence, el};
-use soft_glass::{MascotState, Theme};
+use meeseeks_studio::Mode;
+use rune::{Beat, El, Image, ImageCache, Sequence, el};
+use soft_glass::Theme;
 
 include!("../avatars/catalog.rs");
 
-// Each built-in pack starts with little-endian byte offsets and a final end offset.
-// Lookup borrows a single WebP, keeping the rest of the catalog out of the image cache.
-pub(crate) fn clip(look: Appearance, focused: bool) -> &'static [u8] {
-    let bytes = PACKS[look.character];
-    let slot = (look.material * COLORS.len() + look.color) * 2 + usize::from(focused);
-    let offset =
-        |n: usize| u32::from_le_bytes(bytes[n * 4..n * 4 + 4].try_into().unwrap()) as usize;
-    &bytes[offset(slot)..offset(slot + 1)]
+// Face pivot and scale in the original 100-unit view box. Fit the expression to
+// the solid part of each shape, clear of handles, ears and the narrow stems.
+fn placement(character: usize) -> [f32; 3] {
+    match CHARACTERS[character] {
+        "Chad" => [49., 51., 1.16],
+        "Controller" => [49., 46.5, 0.92],
+        "Barbell" => [47.5, 50., 0.7],
+        "Mug" => [40., 53., 0.99],
+        "Lightbulb" => [49., 40., 1.],
+        "Chat" => [49., 45., 1.06],
+        "Sprout" => [49., 69., 0.73],
+        "Watering Can" => [45., 63., 0.87],
+        "Book" => [49., 53., 0.98],
+        "Brain" => [49., 50., 1.04],
+        "Bull" => [49., 58., 0.97],
+        "Bunny" => [49., 63., 0.9],
+        "Camera" => [49., 57., 1.],
+        "Cat" => [49., 42., 0.74],
+        "Cloud" => [49., 56., 0.94],
+        "Egg" => [49., 55., 1.08],
+        "Ghost" => [49., 49., 1.],
+        "Magnifier" => [41., 43., 0.93],
+        "Paint Brush" => [42., 63., 0.78],
+        "Palette" => [56., 51., 0.94],
+        "Rocket" => [46.5, 48., 0.79],
+        "Shield" => [49., 49., 1.],
+        "Star" => [49., 53., 0.8],
+        "Witch Hat" => [48., 51., 0.77],
+        _ => unreachable!("Every gallery body needs a face placement"),
+    }
 }
 
-fn load_image(cache: &ImageCache, look: Appearance, focused: bool, still: bool) -> Image {
-    // A stable asset key avoids copying and hashing the WebP again on each chat update.
+fn focused(mode: Mode) -> bool {
+    matches!(mode, Mode::Think | Mode::Work | Mode::Reply)
+}
+
+// Each entry is one socket-free WebP. Rune owns decoding and the mip chain.
+fn frame(look: Appearance, mood: Mode) -> (usize, &'static [u8]) {
+    let bytes = PACKS[look.character];
+    let slot = (look.material * COLORS.len() + look.color) * 2 + usize::from(focused(mood));
+    let offset =
+        |n: usize| u32::from_le_bytes(bytes[n * 4..n * 4 + 4].try_into().unwrap()) as usize;
+    (slot, &bytes[offset(slot)..offset(slot + 1)])
+}
+
+fn body(cache: &ImageCache, look: Appearance, mood: Mode) -> Image {
+    let (slot, bytes) = frame(look, mood);
     let mut key = [0; 32];
-    key[..8].copy_from_slice(b"avatar01");
-    key[8..12].copy_from_slice(&[
-        look.character as u8,
-        look.material as u8,
-        look.color as u8,
-        focused as u8,
-    ]);
-    cache.load_keyed_with_limits(
-        key,
-        clip(look, focused),
-        ImageLimits::new().with_first_frame_only(still),
-    )
+    key[..8].copy_from_slice(b"avatar02");
+    key[8..10].copy_from_slice(&[look.character as u8, slot as u8]);
+    cache.load_keyed(key, bytes)
 }
 
 pub fn avatar(
     look: Appearance,
     cache: Option<&ImageCache>,
-    mood: MascotState,
+    mood: Mode,
     key: &str,
-    large: bool,
+    side: f32,
     theme: Theme,
 ) -> El {
-    let side = if large { 76. } else { 32. };
-    let focused = matches!(mood, MascotState::Thinking | MascotState::Talking);
-    let sleeping = matches!(mood, MascotState::Sleeping);
-    let face = el().size(side, side).key(key).a11y_hidden();
-    let face = if look.live() {
-        live::avatar(face, look, focused, sleeping, theme.reduced_motion)
-    } else {
-        gallery(face, cache, look, focused, sleeping, theme.reduced_motion)
-    };
-    if !focused || theme.reduced_motion {
+    let mut face = el().size(side, side).key(key).a11y_hidden();
+    if !look.meeseeks() {
+        let image = match cache {
+            Some(cache) => body(cache, look, mood),
+            None => {
+                thread_local! {
+                    static PREVIEW: ImageCache = ImageCache::new(std::sync::Arc::new(|| {}));
+                }
+                PREVIEW.with(|c| body(c, look, mood))
+            }
+        };
+        if cache.is_none() || cfg!(feature = "preview") {
+            let _ = image.wait();
+        }
+        face = face.pixels(image.pixels());
+    }
+    face = face.child(live::avatar(
+        el().size(side, side),
+        look,
+        mood,
+        theme.reduced_motion,
+    ));
+    if !focused(mood) || theme.reduced_motion {
         return face;
     }
     const TILT: &[Beat] = &[
@@ -64,46 +104,17 @@ pub fn avatar(
     face.sequence(Sequence::new(TILT).fps(24.).repeating())
 }
 
-fn gallery(
-    face: El,
-    cache: Option<&ImageCache>,
-    look: Appearance,
-    focused: bool,
-    sleeping: bool,
-    still: bool,
-) -> El {
-    let load = |cache: &ImageCache| load_image(cache, look, focused, still && !sleeping);
-    let image = match cache {
-        Some(cache) => load(cache),
-        None => {
-            thread_local! {
-                static PREVIEW: ImageCache = ImageCache::new(std::sync::Arc::new(|| {}));
-            }
-            PREVIEW.with(load)
-        }
-    };
-    // A frozen preview has no future frame in which to paint an asynchronous decode.
-    if cache.is_none() || cfg!(feature = "preview") {
-        let _ = image.wait();
-    }
-
-    if sleeping {
-        let pause = AnimationControl::new();
-        pause.pause();
-        pause.seek_frame(1);
-        return face.pixels(&image.controlled(&pause));
-    }
-    face.pixels(image.pixels())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use meeseeks_studio::Face;
+    use std::{collections::HashSet, sync::Arc};
 
     #[test]
-    fn every_choice_has_distinct_idle_and_focus_clips() {
-        let mut clips = std::collections::HashSet::new();
+    fn every_color_and_finish_has_distinct_idle_and_focus_bodies() {
+        assert_eq!(COLORS, meeseeks_studio::PALETTE);
+        assert_eq!(PACKS.len(), CHARACTERS.len());
+        let mut frames = HashSet::new();
         for character in 0..CHARACTERS.len() {
             for material in 0..MATERIALS.len() {
                 for color in 0..COLORS.len() {
@@ -112,15 +123,15 @@ mod tests {
                         material,
                         color,
                     };
-                    for focused in [false, true] {
-                        let bytes = clip(look, focused);
+                    for mode in [Mode::Idle, Mode::Think] {
+                        let (_, bytes) = frame(look, mode);
                         assert_eq!(&bytes[..4], b"RIFF");
                         assert_eq!(&bytes[8..12], b"WEBP");
                         assert_eq!(
                             u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize + 8,
                             bytes.len()
                         );
-                        assert!(clips.insert(bytes), "duplicate {look:?} {focused}");
+                        assert!(frames.insert(bytes), "duplicate {look:?} {mode:?}");
                     }
                 }
             }
@@ -128,27 +139,38 @@ mod tests {
     }
 
     #[test]
-    fn reduced_motion_skips_blink_without_replacing_live_image() {
+    fn live_eyes_stay_on_the_body_from_header_to_settings() {
         let cache = ImageCache::new(Arc::new(|| {}));
-        let load = |focused, still| {
-            load_image(
-                &cache,
-                Appearance::load("Chad\nFluffy\nRed"),
-                focused,
-                still,
-            )
-        };
-        let live = load(false, false);
-        let still = load(false, true);
-        let focus = load(true, false);
-        for item in [&live, &still, &focus] {
-            assert_eq!(item.wait().unwrap(), [192, 192]);
+        for (character, name) in CHARACTERS.iter().enumerate() {
+            let look = Appearance {
+                character,
+                material: 1,
+                color: 5,
+            };
+            let idle = body(&cache, look, Mode::Idle);
+            let focus = body(&cache, look, Mode::Think);
+            assert_ne!(idle.id(), focus.id());
+            for mode in Mode::ALL {
+                let image = if focused(mode) { &focus } else { &idle };
+                assert_eq!(image.id(), body(&cache, look, mode).id());
+                assert_eq!(image.wait().unwrap(), [240, 240]);
+                assert_eq!(image.frame_count(), 1);
+                let (w, h, rgba) = image.pixels().to_rgba().unwrap();
+                let face = Face::on_body(mode, placement(character));
+                for width in [28., 76.] {
+                    let eyes = face.eyes(width);
+                    for side in 0..2 {
+                        let [x, y] = eyes.center(side);
+                        let px = (x * w as f32 / 100.) as usize;
+                        let py = (y * h as f32 / 100.) as usize;
+                        let i = (py * w as usize + px) * 4;
+                        assert!(
+                            rgba[i + 3] > 240 && rgba[i + 2] > 170,
+                            "{name} {mode:?} {width} {side}"
+                        );
+                    }
+                }
+            }
         }
-        assert_eq!(live.frame_count(), 2);
-        assert_eq!(still.frame_count(), 1);
-        assert_eq!(focus.frame_count(), 1);
-        assert_ne!(live.id(), still.id());
-        assert_ne!(live.id(), focus.id());
-        assert_eq!(live.id(), load(false, false).id());
     }
 }

@@ -1,8 +1,13 @@
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Idle,
     Think,
     Sleep,
+    Listen,
+    Work,
+    View,
+    Reply,
+    Concern,
 }
 
 #[derive(Default, Clone)]
@@ -53,6 +58,7 @@ impl Lid {
 
 #[derive(Clone)]
 pub struct Face {
+    pub(crate) placement: Option<[f32; 3]>,
     pub mode: Mode,
     pub angle: [f32; 2],
     pub target: [f32; 2],
@@ -68,6 +74,7 @@ impl Face {
             [0.; 2]
         };
         Self {
+            placement: None,
             mode,
             angle,
             target: angle,
@@ -127,20 +134,25 @@ impl Face {
         // The cross-section has depth even at full closure. Reserve a visible
         // strip of head colour between the projected silhouettes at every scale.
         let rx = cy.hypot(2.9 * sy / 6.15);
-        let gap = (175. / size).max(2.1);
+        let [x, y, scale] = self
+            .placement
+            .unwrap_or([50. + 2.4 * sy, 57.5 - 1.8 * sp, 1.]);
+        let gap = (175. / (size * scale)).max(2.1);
         Eyes {
             rx,
             ry: cp.hypot(2.9 * cy * sp / 10.5),
             spacing: (7. * cy).max(6.15 * rx + gap * 0.5),
             shear: sp * sy,
             origin: [sy * 26.65, -2.389815 * cp - 26.65 * cy * sp],
-            pivot: [50. + 2.4 * sy, 57.5 - 1.8 * sp],
+            pivot: [x, y],
+            scale,
             roll: yaw * 6_f32.to_radians(),
         }
     }
 }
 
 pub struct Eyes {
+    scale: f32,
     pub rx: f32,
     pub ry: f32,
     pub spacing: f32,
@@ -152,8 +164,8 @@ pub struct Eyes {
 impl Eyes {
     pub fn center(&self, side: usize) -> [f32; 2] {
         let sign = if side == 0 { -1. } else { 1. };
-        let x = self.origin[0] + sign * self.spacing;
-        let y = self.origin[1] + sign * 7. * self.shear;
+        let x = (self.origin[0] + sign * self.spacing) * self.scale;
+        let y = (self.origin[1] + sign * 7. * self.shear) * self.scale;
         let (s, c) = self.roll.sin_cos();
         [self.pivot[0] + x * c - y * s, self.pivot[1] + y * c + x * s]
     }
@@ -161,7 +173,7 @@ impl Eyes {
         let (s, c) = self.roll.sin_cos();
         (0..2).find(|&side| {
             let [x, y] = self.center(side);
-            let (dx, dy) = (p[0] - x, p[1] - y);
+            let (dx, dy) = ((p[0] - x) / self.scale, (p[1] - y) / self.scale);
             let u = (c * dx + s * dy) / self.rx;
             let v = (c * dy - s * dx - u * self.shear) / self.ry;
             u.abs() < 5.9 && v.abs() < 11.

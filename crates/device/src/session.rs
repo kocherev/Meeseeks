@@ -39,6 +39,7 @@ pub struct Snapshot {
     pub agent: Agent,
     pub agents: Vec<Agent>,
     pub busy_agents: Vec<Agent>,
+    pub activity: Option<Vec<(Agent, crate::Activity)>>,
     pub selected: Option<Agent>,
     pub located: Option<i64>,
     pub paired: bool,
@@ -369,6 +370,7 @@ impl Conversation {
     ) -> Result<Action> {
         let cursor = device.cursor().await?;
         let pending = device.pending(self.view.commands).await?;
+        let activity = self.view.activity.clone();
         let remote = async {
             tokio::time::sleep_until(self.next).await;
             if let Some(push) = &self.pending_push
@@ -402,6 +404,8 @@ impl Conversation {
                         seen: None,
                         stream: false,
                         reactions_after: self.reactions_after,
+                        // Older servers reject unknown fields. Wait for an advertised list.
+                        activity,
                     })
                     .await?,
             ))
@@ -624,6 +628,8 @@ impl Conversation {
                             } else {
                                 &page.agents
                             };
+                            let activity_changed = self.view.activity != page.activity;
+                            self.view.activity = page.activity;
                             let support_changed = self.view.commands != page.commands;
                             self.view.commands = page.commands;
                             let roster_changed = self.view.agents != roster;
@@ -658,8 +664,12 @@ impl Conversation {
                                 device.load_reactions(&mut self.view.jobs).await?;
                             }
                             self.follow = !gap && !page.more;
-                            visible =
-                                updates || reacted || !online || roster_changed || support_changed;
+                            visible = updates
+                                || reacted
+                                || !online
+                                || roster_changed
+                                || support_changed
+                                || activity_changed;
                         }
                         Action::Command(_) | Action::DraftStatus => unreachable!(),
                     }
@@ -679,6 +689,7 @@ impl Conversation {
                         self.view.push_ready = false;
                     } else {
                         self.reactions_after = None;
+                        self.view.activity = None;
                         self.view.connected = false;
                         visible = online;
                         self.next = Instant::now() + self.backoff;

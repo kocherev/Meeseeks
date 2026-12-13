@@ -8,8 +8,8 @@ use crate::{
     view::Layout,
 };
 use meeseeks_device::{batch, recall, reminder};
+use meeseeks_studio::Mode;
 use rune::{El, Icon, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use soft_glass::MascotState;
 #[cfg(not(target_os = "ios"))]
 use soft_glass::icons;
 
@@ -231,12 +231,11 @@ fn card(s: &Chat, l: Layout, help: Help, key: &str, action: Option<El>, compact:
             avatar(
                 s.appearance(),
                 s.images.as_ref(),
-                MascotState::Thinking,
+                Mode::Concern,
                 &format!("face-{key}"),
-                false,
+                40.,
                 still,
             )
-            .size(40., 40.)
         } else {
             el().size(34., 34.)
                 .radius(17.)

@@ -3,10 +3,7 @@ use super::{
     native::{Action, Model, update},
     visible_range,
 };
-use crate::{
-    character,
-    chat::{Chat, Page},
-};
+use crate::chat::{Chat, Page};
 use objc2::{
     DefinedClass, Encode, MainThreadMarker, MainThreadOnly, available, class, define_class, ffi,
     msg_send,
@@ -15,9 +12,7 @@ use objc2::{
     sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{
-    NSData, NSInvocation, NSMethodSignature, NSObject, NSObjectProtocol, NSString,
-};
+use objc2_foundation::{NSInvocation, NSMethodSignature, NSObject, NSObjectProtocol, NSString};
 use objc2_ui_kit::*;
 use rune::TextEdit;
 use std::{ffi::CStr, ptr::NonNull};
@@ -624,37 +619,18 @@ impl Control {
                 Model::Button {
                     label: name,
                     symbol,
-                    title,
                     enabled,
                 },
             ) => {
-                let prominent = symbol.is_empty() && title.is_none();
+                let prominent = symbol.is_empty();
                 let config = button_config(mtm, prominent);
-                if let Some((subtitle, appearance, focused)) = title {
-                    button
-                        .setContentHorizontalAlignment(UIControlContentHorizontalAlignment::Center);
-                    config.setTitleAlignment(UIButtonConfigurationTitleAlignment::Center);
-                    let data = NSData::with_bytes(character::clip(*appearance, *focused));
-                    let face = UIImage::imageWithData_scale(&data, 6.);
-                    config.setImage(face.as_deref());
+                label(mtm, button, self.key, name);
+                if prominent {
                     config.setTitle(Some(&NSString::from_str(name)));
-                    if subtitle.is_empty() {
-                        label(mtm, button, self.key, name);
-                    } else {
-                        config.setSubtitle(Some(&NSString::from_str(subtitle)));
-                        label(mtm, button, self.key, &format!("{name}, {subtitle}"));
-                    }
-                    config.setContentInsets(insets(6.));
-                    config.setImagePadding(5.);
                 } else {
-                    label(mtm, button, self.key, name);
-                    if prominent {
-                        config.setTitle(Some(&NSString::from_str(name)));
-                    } else {
-                        let icon = UIImage::systemImageNamed(&NSString::from_str(symbol));
-                        config.setImage(icon.as_deref());
-                        config.setContentInsets(insets(0.));
-                    }
+                    let icon = UIImage::systemImageNamed(&NSString::from_str(symbol));
+                    config.setImage(icon.as_deref());
+                    config.setContentInsets(insets(0.));
                 }
                 button.setConfiguration(Some(&config));
                 button.setEnabled(*enabled);

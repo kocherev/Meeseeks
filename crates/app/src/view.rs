@@ -10,10 +10,11 @@ use crate::{
     settings::settings,
     thread,
 };
+use meeseeks_studio::Mode;
 use rune::{Cx, El, Icon, TextStyle, Tx, col, el, row, text};
 #[cfg(not(target_os = "ios"))]
 use rune::{icon, text_input};
-use soft_glass::{MascotState, Theme, icons};
+use soft_glass::{Theme, icons};
 
 const SEARCH: Icon = Icon::svg(
     "find",
@@ -263,9 +264,9 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
         let mut status = col().items_center().gap(12.).child(avatar(
             s.appearance(),
             s.images.as_ref(),
-            MascotState::Idle,
+            Mode::Idle,
             "chad",
-            true,
+            76.,
             t,
         ));
         if s.signing_out {
@@ -456,15 +457,10 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
 fn profile(s: &Chat, l: Layout) -> El {
     let status = if !s.latest.connected {
         "Offline"
-    } else if roster::mood(s, s.latest.agent) == MascotState::Thinking {
-        "Working"
     } else {
-        ""
+        roster::activity_label(roster::mood(s, s.latest.agent)).unwrap_or("")
     };
-    if s.appearance().live() {
-        return portrait_button(s, l, status);
-    }
-    crate::ios::title(s.latest.agent.name(), status, Chat::show_settings).size(120., 44.)
+    portrait_button(s, l, status)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -504,17 +500,14 @@ fn portrait_button(s: &Chat, l: Layout, status: &str) -> El {
             .pr(12.)
             .radius(l.field_height() / 2.)
             .focus_ring(2., 2., t.ring)
-            .child(
-                avatar(
-                    s.appearance(),
-                    s.images.as_ref(),
-                    roster::mood(s, s.latest.agent),
-                    "avatar",
-                    false,
-                    t,
-                )
-                .size(28., 28.),
-            )
+            .child(avatar(
+                s.appearance(),
+                s.images.as_ref(),
+                roster::mood(s, s.latest.agent),
+                "avatar",
+                28.,
+                t,
+            ))
             .child(labels)
             .on_press_tx(Chat::show_settings),
     )

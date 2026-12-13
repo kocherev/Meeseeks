@@ -11,7 +11,7 @@ use rune::{
     memo, row, text,
 };
 use rune_kit::{Markdown, MarkdownStyle};
-use soft_glass::{Button, GlyphState, MascotState, Size, StatusGlyph, Variant, icons};
+use soft_glass::{Button, GlyphState, Size, StatusGlyph, Variant, icons};
 
 pub fn history(s: &Chat, l: Layout) -> El {
     let pane = col().key("history-area").w_full().grow(1.).min_h(0.);
@@ -100,9 +100,9 @@ fn list(s: &Chat, l: Layout) -> El {
             intro = intro.child(avatar(
                 s.appearance(),
                 s.images.as_ref(),
-                MascotState::Idle,
+                crate::roster::mood(s, s.latest.agent),
                 "welcome",
-                true,
+                76.,
                 t,
             ));
         }

@@ -1,6 +1,6 @@
 //! Local fixtures only. A named scene never opens the profile or starts a client.
 use super::*;
-use meeseeks_device::{Agent, reminder};
+use meeseeks_device::{Activity, Agent, reminder};
 use session::{Message, Snapshot};
 type Scene = (&'static str, fn(&mut Chat));
 
@@ -77,12 +77,14 @@ pub const SCENES: &[Scene] = &[
         s.latest.jobs[1].reactions.chad = Some(session::Reaction::Up);
         s.latest.jobs[2].reactions.user = Some(session::Reaction::Heart);
     }),
-    ("busy", |s| {
+    ("listening", |s| {
         chat(s);
-        let job = s.latest.jobs.last_mut().unwrap();
-        job.status = "running".into();
-        job.output.clear();
+        s.draft = TextEdit::new("Can you check this?");
     }),
+    ("busy", |s| active_turn(s, Activity::Thinking)),
+    ("viewing", |s| active_turn(s, Activity::Viewing)),
+    ("doing", |s| active_turn(s, Activity::Doing)),
+    ("replying", |s| active_turn(s, Activity::Replying)),
     ("offline", |s| {
         chat(s);
         s.latest.connected = false;
@@ -203,6 +205,11 @@ pub const SCENES: &[Scene] = &[
         s.page = Page::Settings;
         s.change_appearance(|look| *look = settings::Appearance::load("Chad\nFlat\nRed"));
     }),
+    ("chad", |s| {
+        chat(s);
+        s.page = Page::Settings;
+        s.change_appearance(|look| *look = settings::Appearance::load("Chad\nFluffy\nBlue"));
+    }),
     ("notes", |s| {
         chat(s);
         s.latest.jobs.last_mut().unwrap().output="**Call first**\n\n| Office | Missed calls |\n| --- | ---: |\n| Bayside | 43 |\n| Pine Lake | 35 |\n\nI saved the original notes in `sources.csv`.".into();
@@ -252,6 +259,14 @@ pub fn poll(s: &mut Chat, now: f64, tx: &mut Tx) -> bool {
     }
     s.update(data, tx);
     true
+}
+
+fn active_turn(s: &mut Chat, activity: Activity) {
+    chat(s);
+    let job = s.latest.jobs.last_mut().unwrap();
+    job.status = "running".into();
+    job.output.clear();
+    s.latest.activity = Some(vec![(s.latest.agent, activity)]);
 }
 
 fn chat(s: &mut Chat) {

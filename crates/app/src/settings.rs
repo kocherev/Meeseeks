@@ -5,10 +5,11 @@ use crate::{
     view::{Layout, notice},
 };
 use meeseeks_device::Agent;
+use meeseeks_studio::Mode;
 use rune::{El, Haptic, ScrollSpec, col, el, row, text};
 #[cfg(not(target_os = "ios"))]
 use soft_glass::Switch;
-use soft_glass::{Button, MascotState, Segmented, Size, Theme, Variant};
+use soft_glass::{Button, Segmented, Size, Theme, Variant};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -21,12 +22,12 @@ pub struct Appearance {
     pub color: usize,
 }
 
-const LIVE: usize = CHARACTERS.len();
+const MEESEEKS: usize = CHARACTERS.len();
 
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            character: LIVE,
+            character: MEESEEKS,
             material: 0,
             color: 5,
         }
@@ -34,13 +35,13 @@ impl Default for Appearance {
 }
 
 impl Appearance {
-    pub fn live(self) -> bool {
-        self.character == LIVE
+    pub fn meeseeks(self) -> bool {
+        self.character == MEESEEKS
     }
 
     fn select(&mut self, character: usize) {
         self.character = character;
-        if self.live() && MATERIALS[self.material] == "Flat" {
+        if self.meeseeks() && MATERIALS[self.material] == "Flat" {
             self.material = 0;
         }
     }
@@ -57,7 +58,7 @@ impl Appearance {
         let mut lines = value.lines();
         let (face, material, color) = (lines.next(), lines.next(), lines.next());
         let mut look = Self {
-            character: LIVE,
+            character: MEESEEKS,
             material: MATERIALS
                 .iter()
                 .position(|&n| Some(n) == material)
@@ -71,7 +72,7 @@ impl Appearance {
             CHARACTERS
                 .iter()
                 .position(|&n| Some(n) == face)
-                .unwrap_or(LIVE),
+                .unwrap_or(MEESEEKS),
         );
         look
     }
@@ -148,7 +149,7 @@ impl Chat {
 fn materials(s: &Chat, t: Theme) -> El {
     let items: Vec<_> = MATERIALS
         .iter()
-        .filter(|&&name| !s.appearance().live() || name != "Flat")
+        .filter(|&&name| !s.appearance().meeseeks() || name != "Flat")
         .map(|&name| (name, name))
         .collect();
     Segmented {
@@ -210,7 +211,7 @@ fn colors(s: &Chat, t: Theme) -> El {
 
 fn faces(s: &Chat, t: Theme, width: f32) -> El {
     let appearance = s.appearance();
-    let columns = if width >= 244. { 5. } else { 4. };
+    let columns = ((width + 6.) / 50.).floor().clamp(1., 5.);
     let side = ((width + 6.) / columns).floor() - 6.;
     let mut gallery = row()
         .key("gallery")
@@ -223,14 +224,14 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
         ..t
     };
     for (i, name) in
-        std::iter::once((LIVE, "Meeseeks")).chain(CHARACTERS.iter().copied().enumerate())
+        std::iter::once((MEESEEKS, "Meeseeks")).chain(CHARACTERS.iter().copied().enumerate())
     {
         let chosen = appearance.character == i;
         let mut face = appearance;
         face.select(i);
         gallery = gallery.child(
             el().key(format!("face-{i}"))
-                .size(side, side.min(56.))
+                .size(side, side.min(68.))
                 .radius(16.)
                 .role("button")
                 .label(name)
@@ -244,9 +245,9 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
                 .child(avatar(
                     face,
                     s.images.as_ref(),
-                    MascotState::Idle,
+                    Mode::Idle,
                     &format!("choice-{i}"),
-                    false,
+                    (side - 6.).min(62.),
                     still,
                 ))
                 .on_press_tx(move |s: &mut Chat, tx| {
@@ -318,9 +319,9 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                     .child(avatar(
                         s.appearance(),
                         s.images.as_ref(),
-                        MascotState::Idle,
+                        Mode::Idle,
                         "chosen",
-                        true,
+                        76.,
                         t,
                     ))
                     .child(

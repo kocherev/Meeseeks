@@ -8,7 +8,8 @@ struct Params {
     span: vec4f,
     lids: vec4f,
     flags: vec4f,
-    anchors: vec4f,
+    anchors: vec4f, // mouth and tuft depths, expression, overlay scale
+    mouth: vec4f,
 }
 @group(0) @binding(0) var<uniform> params: Params;
 const pivot = vec3f(50., 57.5, 0.);

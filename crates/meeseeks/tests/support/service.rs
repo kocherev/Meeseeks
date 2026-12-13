@@ -185,7 +185,14 @@ fn app_session() {
     wait_phone(|s| s.sent.as_deref() == Some("stream"));
     // The CLI can observe a delta. Sync a reaction during that same turn so
     // both app sessions have to process an update before we cancel the job.
-    let active = wait_mac(|s| s.jobs.iter().any(|j| j.status == "running"));
+    let active = wait_mac(|s| {
+        s.jobs.iter().any(|j| j.status == "running")
+            && s.activity.as_deref()
+                == Some(&[(
+                    meeseeks_device::Agent::Chad,
+                    meeseeks_device::Activity::Viewing,
+                )])
+    });
     until(|| {
         device_request(
             home,
@@ -204,7 +211,8 @@ fn app_session() {
         .unwrap();
     wait_mac(|s| s.jobs[0].reaction(Side::User) == Some(Reaction::Up));
     mac.send(Action::Cancel(1)).unwrap();
-    wait_phone(|s| s.jobs[0].status == "failed");
+    let stopped = wait_phone(|s| s.jobs[0].status == "failed");
+    assert_eq!(stopped.activity, Some(Vec::new()));
     run(home, &["stop"]);
     until(|| server.0.try_wait().unwrap().is_some());
     wait_phone(|s| !s.connected);
@@ -1005,6 +1013,10 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             }
         }
         if text == "stream" {
+            println!(
+                "{}",
+                json!({"method":"item/started","params":{"threadId":thread,"turnId":text,"item":{"id":"view","type":"imageView","path":"PRIVATE"}}})
+            );
             println!(
                 "{}",
                 json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":text,"itemId":"one","delta":"hello 🌊"}})

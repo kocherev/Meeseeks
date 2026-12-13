@@ -1,5 +1,5 @@
 //! A partial reply is transient. Only a ledger event can complete a job.
-use meeseeks_device::{FRAGMENT_LIMIT, Fragment};
+use meeseeks_device::{Activity, FRAGMENT_LIMIT, Fragment};
 use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
@@ -10,6 +10,7 @@ pub(super) struct Active {
     pub cancel: watch::Sender<bool>,
     binding: Arc<OnceLock<(String, String)>>,
     text: watch::Sender<String>,
+    pub activity: watch::Sender<Activity>,
     private_bytes: Option<usize>,
 }
 
@@ -22,6 +23,7 @@ impl Active {
                 cancel,
                 binding: Arc::default(),
                 text: watch::channel(String::new()).0,
+                activity: watch::channel(Activity::Thinking).0,
                 private_bytes: None,
             },
             rx,

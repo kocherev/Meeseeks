@@ -1,10 +1,10 @@
 use super::{Layout, notice};
 use crate::{character::avatar, chat::Chat, help::Help, session::Notice};
 use meeseeks_device::Agent;
+use meeseeks_studio::Mode;
 use rune::{Beat, El, ScrollSpec, Sequence, Tx, col, el, text};
 #[cfg(not(target_os = "ios"))]
 use rune::{row, text_input};
-use soft_glass::MascotState;
 #[cfg(not(target_os = "ios"))]
 use soft_glass::{Button, Variant, icons};
 
@@ -37,9 +37,9 @@ pub(super) fn pairing(s: &Chat, l: Layout) -> El {
                     .child(avatar(
                         s.appearance(),
                         s.images.as_ref(),
-                        MascotState::Idle,
+                        Mode::Idle,
                         "chad",
-                        true,
+                        76.,
                         t,
                     ))
                     .child(
@@ -168,9 +168,9 @@ pub(super) fn pairing(s: &Chat, l: Layout) -> El {
         let mut face = avatar(
             s.appearance(),
             s.images.as_ref(),
-            MascotState::Idle,
+            Mode::Idle,
             "chad",
-            true,
+            76.,
             t,
         );
         if tilt {

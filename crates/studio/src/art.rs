@@ -27,11 +27,11 @@ pub struct Portrait {
 
 pub struct Renderer<S> {
     art: Option<Art>,
-    portrait: fn(&S, [f32; 4]) -> Portrait,
+    portrait: fn(&S, [f32; 4]) -> Option<Portrait>,
 }
 
 impl<S> Renderer<S> {
-    pub fn new(portrait: fn(&S, [f32; 4]) -> Portrait) -> Self {
+    pub fn new(portrait: fn(&S, [f32; 4]) -> Option<Portrait>) -> Self {
         Self {
             art: None,
             portrait,
@@ -56,7 +56,7 @@ struct Art {
     crest: w::TextureView,
     slices: crate::slices::Slices,
     tuft: Tuft,
-    anchors: [f32; 4],
+    anchors: [f32; 2],
     slots: Vec<Slot>,
 }
 
@@ -74,14 +74,19 @@ enum Material {
     },
 }
 struct Slot {
+    uniform: w::Buffer,
+    composite: w::BindGroup,
+    coat: Option<Coat>,
+}
+
+struct Coat {
     pixels: u32,
     pose: Option<([i32; 2], usize)>,
-    uniform: w::Buffer,
-    coat: w::TextureView,
+    tuft_direction: Option<[i32; 2]>,
+    texture: w::TextureView,
     msaa: Option<(w::TextureView, w::TextureView)>,
     detail: w::Texture,
     material: Material,
-    composite: w::BindGroup,
 }
 
 impl Art {
@@ -130,14 +135,11 @@ impl Art {
             anchors: [
                 body.height(53.65, 70.91) as f32,
                 body.height(50., 26.5) as f32,
-                0.,
-                0.,
             ],
             slots: Vec::new(),
         }
     }
-    fn slot(&self, d: &w::Device, pixels: u32, fur: bool, scale: f32) -> Slot {
-        let uniform = gpu::buffer(d, Usage::UNIFORM | Usage::COPY_DST, &[[0f32; 4]; 10]);
+    fn coat(&self, d: &w::Device, uniform: &w::Buffer, pixels: u32, fur: bool, scale: f32) -> Coat {
         let target = |format, samples| {
             gpu::texture(d, [pixels, pixels, 1], format, samples, 1)
                 .create_view(&Default::default())
@@ -178,51 +180,69 @@ impl Art {
                 &[uniform.as_entire_binding(), Tex(field), Samp(&self.linear)],
             ))
         };
+        Coat {
+            pixels,
+            pose: None,
+            tuft_direction: None,
+            texture: coat,
+            msaa,
+            detail,
+            material,
+        }
+    }
+
+    fn slot(&self, d: &w::Device, body: Option<(u32, bool)>, scale: f32) -> Slot {
+        let uniform = gpu::buffer(d, Usage::UNIFORM | Usage::COPY_DST, &[[0f32; 4]; 11]);
+        let coat = body.map(|(pixels, fur)| self.coat(d, &uniform, pixels, fur, scale));
+        let detail = coat
+            .as_ref()
+            .map(|c| c.detail.create_view(&Default::default()));
+        // Overlay-only slots never sample the coat or detail. Reuse an existing
+        // binding for those inputs instead of allocating a render target per tile.
         let composite = gpu::bind(
             d,
             &self.face,
             &[
                 uniform.as_entire_binding(),
-                Tex(&coat),
+                Tex(coat.as_ref().map_or(&self.eyes, |c| &c.texture)),
                 Samp(&self.linear),
-                Tex(&detail.create_view(&Default::default())),
+                Tex(detail.as_ref().unwrap_or(&self.eyes)),
                 Tex(&self.eyes),
                 Tex(&self.crest),
             ],
         );
         Slot {
-            pixels,
-            pose: None,
             uniform,
-            coat,
-            msaa,
-            detail,
-            material,
             composite,
+            coat,
         }
     }
+
     fn prepare<S>(
         &mut self,
         f: &mut Frame<'_, S>,
         slot_id: usize,
         rect: [f32; 4],
         width: f32,
-        portrait: Portrait,
+        portrait: &Portrait,
     ) {
         let (d, q) = (f.device, f.queue);
         let [x, y, w, h] = rect;
-        let Portrait {
-            face: model,
-            fluffy: fur,
-            color,
-        } = portrait;
+        let model = &portrait.face;
+        let fur = portrait.fluffy;
+        let color = portrait.color;
         let scale = w.min(width * 2.).clamp(96., 768.).round() / 100.;
         let pixels = (126. * scale).ceil().min(1024.) as u32;
+        let body = model.placement.is_none().then_some((pixels, fur));
         if slot_id == self.slots.len() {
-            self.slots.push(self.slot(d, pixels, fur, scale));
-        } else if self.slots[slot_id].pixels != pixels || self.slots[slot_id].msaa.is_some() != fur
+            self.slots.push(self.slot(d, body, scale));
+        } else if self.slots[slot_id]
+            .coat
+            .as_ref()
+            .map(|c| (c.pixels, c.msaa.is_some()))
+            != body
         {
-            self.slots[slot_id] = self.slot(d, pixels, fur, scale);
+            self.slots[slot_id] = self.slot(d, body, scale);
         }
         let slot = &mut self.slots[slot_id];
         let [yaw, pitch] = model.angle;
@@ -257,11 +277,24 @@ impl Art {
                 f32::from(model.mode == Mode::Think),
             ],
             [100. / w, f32::from(f.srgb_blend()), scale, 0.],
-            self.anchors,
+            [
+                self.anchors[0],
+                self.anchors[1],
+                model.mode as u8 as f32,
+                model.placement.map_or(0., |p| p[2]),
+            ],
+            model.mode.mouth(),
         ];
         q.write_buffer(&slot.uniform, 0, bytemuck::cast_slice(&data));
+        let Some(slot) = &mut slot.coat else {
+            return;
+        };
         // Studio reuses the coat for turns below its 1/430-radian sampling grid.
         let direction = model.angle.map(|v| (v * 430.).round() as i32);
+        if fur && slot.tuft_direction != Some(direction) {
+            gpu::upload(q, &slot.detail, 0, &self.tuft.paint(view));
+            slot.tuft_direction = Some(direction);
+        }
         if slot.pose == Some((direction, color)) {
             return;
         }
@@ -270,9 +303,9 @@ impl Art {
         let mut pass = f.encoder.begin_render_pass(&w::RenderPassDescriptor {
             label: Some("Avatar coat"),
             color_attachments: &[Some(w::RenderPassColorAttachment {
-                view: slot.msaa.as_ref().map_or(&slot.coat, |m| &m.0),
+                view: slot.msaa.as_ref().map_or(&slot.texture, |m| &m.0),
                 depth_slice: None,
-                resolve_target: fur.then_some(&slot.coat),
+                resolve_target: fur.then_some(&slot.texture),
                 ops: w::Operations {
                     load: w::LoadOp::Clear(w::Color::TRANSPARENT),
                     store: if fur {
@@ -300,7 +333,6 @@ impl Art {
                 strand,
                 ramp,
             } => {
-                gpu::upload(q, &slot.detail, 0, &self.tuft.paint(view));
                 if dirty_color {
                     gpu::upload(q, ramp, 0, &dye::ramp(rgb));
                 }
@@ -339,7 +371,10 @@ impl<S: 'static> Compositor<S> for Renderer<S> {
         // The instance index links each draw to its own uniform in this frame.
         let visible: Vec<_> = f
             .effect_slots()
-            .map(|slot| (slot.index, slot.rect, slot.data, slot.rect[2] / slot.scale))
+            .filter_map(|slot| {
+                let portrait = (self.portrait)(&f.rt.state, slot.data)?;
+                Some((slot.index, slot.rect, portrait, slot.rect[2] / slot.scale))
+            })
             .collect();
         if visible.is_empty() {
             if let Some(art) = &mut self.art {
@@ -353,9 +388,8 @@ impl<S: 'static> Compositor<S> for Renderer<S> {
         }
         let art = self.art.as_mut().unwrap();
         art.slots.truncate(visible.len());
-        for (i, &(_, rect, data, width)) in visible.iter().enumerate() {
-            let portrait = (self.portrait)(&f.rt.state, data);
-            art.prepare(f, i, rect, width, portrait);
+        for (i, (_, rect, portrait, width)) in visible.iter().enumerate() {
+            art.prepare(f, i, *rect, *width, portrait);
         }
         let clear = f.rt.clear_color();
         f.ui.prepare(
@@ -366,7 +400,9 @@ impl<S: 'static> Compositor<S> for Renderer<S> {
             f.size,
         );
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            let i = visible.binary_search_by_key(&site.index, |s| s.0).unwrap();
+            let Ok(i) = visible.binary_search_by_key(&site.index, |v| v.0) else {
+                return;
+            };
             let slot = &art.slots[i];
             // Rune composites transitions in a smaller target with its own origin.
             if site.in_layer {

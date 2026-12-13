@@ -107,6 +107,54 @@ fn coverage(distance:f32,px:f32)->f32 {
     return clamp(.5-distance/px,0.,1.);
 }
 
+// Discriminants of Mode in Studio.
+const SLEEP = 2u;
+const WORK = 4u;
+const VIEW = 5u;
+const REPLY = 6u;
+const CONCERN = 7u;
+
+fn oval(p:vec2f, radii:vec2f)->f32 {
+    return (length(p/radii)-1.)*min(radii.x,radii.y);
+}
+
+fn paint(base:vec4f,color:vec3f,d:f32,px:f32)->vec4f {
+    let a = coverage(d,px);
+    return over(base,vec4f(color*a,a));
+}
+
+fn expression(p:vec2f,base:vec4f,px:f32)->vec4f {
+    let spec = params.mouth;
+    let q = plane(p,params.anchors.x)-vec2f(0.,14.6);
+    if abs(q.x)>spec.x+px || abs(q.y)>11. { return base; }
+    let x = clamp(q.x/spec.x,-1.,1.);
+    let y = q.y+spec.z*(x*x-.35)-spec.w*x;
+    let ink = vec3f(.025,.075,.165);
+    var c = base;
+    if spec.y<2. {
+        return paint(c,ink,pill(vec2f(q.x,y),spec.xy),px);
+    }
+    let d = oval(vec2f(q.x,y),spec.xy);
+    let tongue = oval(vec2f(q.x-1.,y-spec.y),vec2f(spec.x*.74,spec.y*.62));
+    let color = mix(vec3f(.17,.045,.115),vec3f(1.,.49,.5),coverage(tongue,px));
+    return paint(c,mix(color,ink,coverage(-d-1.15,px)),d,px);
+}
+
+fn brows(p:vec2f,base:vec4f,mode:u32,px:f32)->vec4f {
+    let q = plane(p,26.65);
+    let side = vec2f(abs(q.x),q.y);
+    var c = base;
+    if mode==CONCERN || mode==WORK || mode==VIEW {
+        let slope = select(select(-.23,.46,mode==CONCERN),.13,mode==VIEW);
+        let lift = select(0.,2.4,mode==VIEW && q.x<0.);
+        let b = unroll(side-vec2f(9.,-16.-lift),slope);
+        let arch = pill(vec2f(b.x,b.y-.037*b.x*b.x),vec2f(5.6,1.25));
+        let a = .79*coverage(arch,px);
+        c = over(c,vec4f(vec3f(.025,.08,.15)*a,a));
+    }
+    return c;
+}
+
 fn eye(p:vec2f,side:u32,fur:bool,px:f32,under:vec4f)->vec4f {
     let v = params.view;
     let a = params.eyes;
@@ -116,9 +164,10 @@ fn eye(p:vec2f,side:u32,fur:bool,px:f32,under:vec4f)->vec4f {
     let q = vec2f(x,(d.y-a.w*x)/b.y);
     if abs(x)>10. || abs(q.y)>15. { return under; }
     let short = side==0u && params.lids.w>0.;
-    let h = select(10.5,7.75,short);
+    let mode = u32(params.anchors.z);
+    let h = select(select(10.5,7.75,short),7.45,mode==WORK || mode==REPLY);
     let closed = b[side+2u];
-    let wink = params.lids[side]>0.;
+    let wink = params.lids[side]>0. || mode==SLEEP;
     let extent = vec2f(6.15+.8*(1.-closed)*(1.-closed),mix(h+1.,1.25,closed));
     let lid = q-vec2f(0.,closed*select(h*.31,.6,wink));
     let cut = aperture(lid,extent,wink);
@@ -142,24 +191,34 @@ fn eye(p:vec2f,side:u32,fur:bool,px:f32,under:vec4f)->vec4f {
     return over(bg,vec4f(color*alpha,alpha));
 }
 
-fn sampleFace(uvScreen:vec2f,px:f32)->vec4f {
+fn sampleFace(uvScreen:vec2f,pixelWidth:f32)->vec4f {
     let root = params.root;
-    let rel = uvScreen*100.-root.xy;
+    let overlay = params.anchors.w>0.;
+    let scale = select(1.,params.anchors.w,overlay);
+    let px = pixelWidth/scale;
+    let rel = (uvScreen*100.-root.xy)/scale;
+    let mode = u32(params.anchors.z);
     let p = vec2f(rel.x*root.w+rel.y*root.z,rel.y*root.w-rel.x*root.z);
     let uv = p/126.+.5;
     let fur = params.lids.z>0.;
 
-    var c = finish(p,uv,textureSampleLevel(coat,linear,uv,0.),fur);
+    var c = vec4f(0.);
+    if !overlay {
+        c = finish(p,uv,textureSampleLevel(coat,linear,uv,0.),fur);
+    }
     let focus = params.lids.w>0.;
     let m = (plane(p,params.anchors.x)-vec2f(3.65,select(13.41,12.61,focus)))/select(vec2f(1.),vec2f(.72,.7),focus);
-    if abs(m.x)<10. && abs(m.y)<7. {
-        var bg = c.rgb;
+    c = brows(p,c,mode,px);
+    if params.mouth.x>0. {
+        c = expression(p,c,px);
+    } else if abs(m.x)<10. && abs(m.y)<7. {
         var ink = vec3f(4,16,50)/255.;
         if fur {
-            bg = mix(bg,vec3f(0,21,59)/255.,.57*(1.-smoothstep(-1.2,1.2,smile(m+vec2f(0.,.4)))));
+            let a = .57*(1.-smoothstep(-1.2,1.2,smile(m+vec2f(0.,.4))));
+            c = over(c,vec4f(vec3f(0,21,59)/255.*a,a));
             ink = mix(vec3f(2,13,41),vec3f(7,32,75),clamp((m.y+1.)/5.,0.,1.))/255.;
         }
-        c = vec4f(mix(bg,ink,coverage(smile(m),px)),c.a);
+        c = paint(c,ink,smile(m),px);
     }
     c = eye(p,0u,fur,px,c);
     c = eye(p,1u,fur,px,c);

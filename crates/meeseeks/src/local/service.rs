@@ -334,9 +334,19 @@ impl Service {
                     seen,
                     stream,
                     reactions_after,
+                    activity,
                 } => {
                     let mut page = store.ledger.changes(*after).await?;
                     page.agents = Agent::ALL.to_vec();
+                    let current: Vec<_> = Agent::ALL
+                        .into_iter()
+                        .filter_map(|agent| {
+                            let task = store.active.get(&agent)?;
+                            Some((agent, *task.activity.borrow()))
+                        })
+                        .collect();
+                    let activity_changed = activity.as_ref().is_some_and(|seen| *seen != current);
+                    page.activity = Some(current);
                     page.commands = meeseeks_device::Commands::ALL;
                     // Leave the full reply budget available to existing timelines.
                     let reactions = match reactions_after {
@@ -359,6 +369,7 @@ impl Service {
                     if !follow
                         || expired
                         || !page.changes.is_empty()
+                        || activity_changed
                         || page.live.is_some()
                         || reacted
                     {
@@ -704,12 +715,26 @@ impl Service {
         let result = match opened {
             Ok(thread) => {
                 let codex = runtime.as_mut().expect("opened a Codex process");
-                let binding = output.clone();
-                turn::reply(codex, &thread, input, output, Some(cancel), |turn| {
-                    if !ephemeral {
-                        binding.bind(&thread, turn);
-                    }
-                })
+                let active = output.clone();
+                turn::reply(
+                    codex,
+                    &thread,
+                    input,
+                    output,
+                    Some(cancel),
+                    |event| match event {
+                        turn::Progress::Accepted(id) => {
+                            if !ephemeral {
+                                active.bind(&thread, id);
+                            }
+                        }
+                        turn::Progress::Activity(next) => {
+                            if active.activity.send_replace(next) != next {
+                                self.changed.send_replace(());
+                            }
+                        }
+                    },
+                )
                 .await
             }
             Err(err) => {

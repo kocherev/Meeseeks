@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod art;
 mod dye;
+mod expression;
 mod gpu;
 mod mesh;
 mod model;
