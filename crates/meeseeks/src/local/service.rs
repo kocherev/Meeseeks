@@ -187,6 +187,10 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
 }
 
 impl Service {
+    fn busy(&self, store: &Store) -> bool {
+        !store.active.is_empty() || store.push.sending || self.indexing.try_lock().is_err()
+    }
+
     async fn listen(self: &Arc<Self>, listener: UnixListener) -> Result<()> {
         // Dropping the listener also cancels clients before we release the profile.
         let mut clients = JoinSet::new();
@@ -206,7 +210,7 @@ impl Service {
                 };
                 let response: Response = if matches!(request, Request::Stop) {
                     let mut store = server.store.lock().await;
-                    if !store.active.is_empty() || server.indexing.try_lock().is_err() {
+                    if server.busy(&store) {
                         Err("Work is active. Wait for completion before stopping.".into())
                     } else if store.stopping.is_some() {
                         Err("Service is stopping.".into())
@@ -257,12 +261,10 @@ impl Service {
             let mut progress = None;
             match &request {
                 Request::Status => {
-                    return Ok(
-                        json!({"pid":std::process::id(),"active":!store.active.is_empty() || self.indexing.try_lock().is_err(),
+                    return Ok(json!({"pid":std::process::id(),"active":self.busy(&store),
                         "https_port":self.endpoint.as_ref().map(|endpoint|endpoint.port),
                         "notifications":store.push.status().await?,
-                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}),
-                    );
+                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}));
                 }
                 Request::Invite { digest } => {
                     let endpoint = self.endpoint.as_ref().context(
