@@ -27,7 +27,10 @@ async fn handle(State(index): State<Index>, uri: Uri, Json(body): Json<Value>) -
         index.stalled.notified().await;
         return Json(json!({"bank_id":"wrong", "results":[]}));
     }
-    if body["query"] == "outage" || body["query"] == "region" {
+    if matches!(
+        body["query"].as_str(),
+        Some("outage" | "region" | "review region" | "related but insufficient market-review")
+    ) {
         return Json(json!({"invalid":"Do not show the raw response"}));
     }
     if body["query"] == "missing" {
@@ -220,21 +223,36 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
         "A failed company search waited {elapsed:?} for a stalled agent search"
     );
     println!("Local fallback returned the approved note in {elapsed:?} while one bank stalled.");
-    for unsupported in ["related but insufficient", "unexpected selection"] {
+    super::memory::put(home, "sales", "review", "Reviews are on Tuesday.");
+    for unsupported in [
+        "related but insufficient",
+        "unexpected selection",
+        "related but insufficient market-review",
+    ] {
         let prompt = format!("/recall {unsupported}");
         let receipt = query(home, &["submit", "--agent", "sales", &prompt]);
         let id = receipt["id"].to_string();
-        assert!(
-            !cli(home)
-                .args(["wait", &id])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        let waited = cli(home).args(["wait", &id]).output().unwrap();
         let job = query(home, &["job", &id]);
+        assert!(
+            !waited.status.success(),
+            "Unsupported detail accepted for {prompt}"
+        );
+        assert_eq!(job["status"], "failed");
         assert_eq!(job["output"], meeseeks_device::recall::EMPTY);
     }
+
+    let receipt = query(
+        home,
+        &["submit", "--agent", "sales", "/recall review region"],
+    );
+    let id = receipt["id"].to_string();
+    assert_eq!(
+        run(home, &["wait", &id]).trim(),
+        "Reviews are on Tuesday.\nsales · review · v1\n\nSearch was unavailable. Checked local notes only."
+    );
+    let input = fs::read_to_string(home.join("context-sales")).unwrap();
+    assert!(input.contains("SHARED_CANARY") && input.contains("Reviews are on Tuesday."));
 
     let receipt = query(home, &["submit", "--agent", "sales", "/recall late edit"]);
     let id = receipt["id"].to_string();
