@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use meeseeks_computer::{MAX_FRAME_BYTES, Response, SOCKET};
 use rustix::process::{getegid, geteuid, getgid, getuid};
 use std::{
-    fs::{Metadata, symlink_metadata},
+    fs::{Metadata, read_to_string, symlink_metadata},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
     time::Duration,
@@ -15,6 +15,7 @@ use tokio::{
     net::UnixStream,
     time::{Instant, timeout_at},
 };
+use uuid::Uuid;
 
 pub(super) async fn run(work: Dispatch) -> Result<Reply> {
     ensure!(
@@ -23,12 +24,17 @@ pub(super) async fn run(work: Dispatch) -> Result<Reply> {
     );
     let deadline = Instant::now() + Duration::from_secs(15);
     let result = timeout_at(deadline, async {
-        tokio::task::spawn_blocking(endpoint).await??;
+        let expected = work
+            .endpoint
+            .as_deref()
+            .context("Missing computer installation.")?;
+        ensure!(endpoint().await? == expected);
         let stream = UnixStream::connect(SOCKET).await?;
         // systemd owns the listener. It passes an accepted socket to the worker.
         let peer = stream.peer_cred()?;
         ensure!(peer.uid() == 0 && peer.pid().is_some_and(|pid| pid > 0));
-        exchange(stream, work).await
+        // The name could have been rebound while connect was pending.
+        exchange(stream, work, &endpoint().await?).await
     })
     .await
     .context("Computer deadline reached.")?;
@@ -44,7 +50,11 @@ fn service_socket(m: &Metadata, gid: u32) -> bool {
     m.file_type().is_socket() && m.nlink() == 1 && owned(m, 0, gid, 0o660)
 }
 
-fn endpoint() -> Result<()> {
+pub(super) async fn endpoint() -> Result<String> {
+    tokio::task::spawn_blocking(inspect).await?
+}
+
+fn inspect() -> Result<String> {
     let uid = geteuid().as_raw();
     let gid = getegid().as_raw();
     ensure!(uid != 0 && gid != 0 && getuid() == geteuid() && getgid() == getegid());
@@ -60,11 +70,30 @@ fn endpoint() -> Result<()> {
             .context("Missing socket directory.")?,
     )?;
     ensure!(dir.is_dir() && owned(&dir, 0, gid, 0o750));
-    ensure!(service_socket(&symlink_metadata(SOCKET)?, gid));
-    Ok(())
+    let boot = Uuid::parse_str(read_to_string("/proc/sys/kernel/random/boot_id")?.trim())?;
+    ensure!(!boot.is_nil());
+    let socket = symlink_metadata(SOCKET)?;
+    ensure!(service_socket(&socket, gid));
+    Ok(identity(boot, &socket))
 }
 
-async fn exchange(mut stream: UnixStream, work: Dispatch) -> Result<Reply> {
+fn identity(boot: Uuid, socket: &Metadata) -> String {
+    // /run can reuse the same device and inode after a reboot.
+    meeseeks_device::fingerprint(&format!(
+        "{boot}:{}:{}:{}:{}:{}",
+        socket.dev(),
+        socket.ino(),
+        socket.ctime(),
+        socket.ctime_nsec(),
+        socket.gid()
+    ))
+}
+
+async fn exchange(mut stream: UnixStream, work: Dispatch, current: &str) -> Result<Reply> {
+    ensure!(
+        work.endpoint.as_deref() == Some(current),
+        "Computer installation changed."
+    );
     stream.write_all(&work.request.encode()?).await?;
     let mut frame = Vec::new();
     stream
@@ -89,6 +118,57 @@ mod tests {
     use meeseeks_device::AgentId::{Chad, Sales};
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::time::timeout;
+
+    #[test]
+    fn identity_changes_on_socket_replacement_and_reboot() -> Result<()> {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let path = dir.path().join("worker.sock");
+        let other = dir.path().join("replacement.sock");
+        let _original = UnixListener::bind(&path)?;
+        let boot = uuid::Uuid::new_v4();
+        let original = identity(boot, &symlink_metadata(&path)?);
+        assert_eq!(original, identity(boot, &symlink_metadata(&path)?));
+        assert_ne!(
+            original,
+            identity(uuid::Uuid::new_v4(), &symlink_metadata(&path)?)
+        );
+        let _replacement = UnixListener::bind(&other)?;
+        std::fs::rename(&other, &path)?;
+        assert_ne!(original, identity(boot, &symlink_metadata(&path)?));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replacing_a_pinned_socket_before_send_discloses_no_bytes() -> Result<()> {
+        let db = turso::Builder::new_local(":memory:").build().await?;
+        let mut ledger = Ledger::open(db.connect()?).await?;
+        Registry::open(db.connect()?, ProfileSeed::Legacy, "Test").await?;
+        let mut store = Workspace::open(db.connect()?).await?;
+        let original = meeseeks_device::fingerprint("first");
+        let replacement = meeseeks_device::fingerprint("replacement");
+        store.observe(async { Some(original.clone()) }).await?;
+        ledger.accept_for(Chad, "run", "Compute", None).await?;
+        let job = ledger.claim_for(Chad).await?.unwrap();
+        let Prepared::Dispatch { ticket, work } = store.prepare(Chad, job.id, 0, "fixture").await?
+        else {
+            panic!("Missing reservation")
+        };
+        store.observe(async { Some(replacement.clone()) }).await?;
+        assert_eq!(work.endpoint, Some(original));
+        let (client, mut peer) = UnixStream::pair()?;
+        assert!(
+            timeout(Duration::from_secs(1), exchange(client, work, &replacement))
+                .await?
+                .is_err()
+        );
+        assert_eq!(peer.read(&mut [0]).await?, 0);
+        store
+            .abort(&ticket, crate::computer::Abort::Uncertain)
+            .await?;
+        assert!(store.status(Chad).await?.files.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn reject_user_substitutions_and_inexact_endpoint_permissions() -> Result<()> {
@@ -123,6 +203,7 @@ mod tests {
         Dispatch {
             nonce: "local".into(),
             request: request(),
+            endpoint: Some(meeseeks_device::fingerprint("fixture")),
         }
     }
 
@@ -157,7 +238,8 @@ mod tests {
             peer.into_inner().write_all(&result.encode()?).await?;
             Ok::<_, anyhow::Error>(())
         };
-        let (actual, ()) = tokio::try_join!(exchange(client, work), worker)?;
+        let current = meeseeks_device::fingerprint("fixture");
+        let (actual, ()) = tokio::try_join!(exchange(client, work, &current), worker)?;
         Ok(actual)
     }
 
@@ -167,6 +249,9 @@ mod tests {
         let mut ledger = Ledger::open(db.connect()?).await?;
         Registry::open(db.connect()?, ProfileSeed::Legacy, "Test").await?;
         let mut store = Workspace::open(db.connect()?).await?;
+        store
+            .observe(async { Some(meeseeks_device::fingerprint("fixture")) })
+            .await?;
         let mut calls = Vec::new();
         for agent in [Chad, Sales] {
             ledger
@@ -212,7 +297,8 @@ mod tests {
             peer.write_all(&reply[10..]).await?;
             Ok::<_, anyhow::Error>(())
         };
-        let (reply, ()) = tokio::try_join!(exchange(client, dispatch()), worker)?;
+        let current = meeseeks_device::fingerprint("fixture");
+        let (reply, ()) = tokio::try_join!(exchange(client, dispatch(), &current), worker)?;
         assert_eq!(reply.status(), 0);
         assert_eq!(reply.stdout(), "done");
         assert_eq!(reply.stderr(), "");
@@ -242,7 +328,8 @@ mod tests {
                 peer.write_all(&bytes).await?;
                 Ok::<_, anyhow::Error>(())
             };
-            let (result, sent) = tokio::join!(exchange(client, dispatch()), worker);
+            let current = meeseeks_device::fingerprint("fixture");
+            let (result, sent) = tokio::join!(exchange(client, dispatch(), &current), worker);
             sent?;
             assert!(result.is_err());
         }
@@ -253,7 +340,8 @@ mod tests {
     async fn cancelling_or_timing_out_drops_the_socket_even_after_a_complete_line() -> Result<()> {
         for cancel in [false, true] {
             let (client, mut peer) = UnixStream::pair()?;
-            let mut task = Box::pin(exchange(client, dispatch()));
+            let current = meeseeks_device::fingerprint("fixture");
+            let mut task = Box::pin(exchange(client, dispatch(), &current));
             let mut frame = vec![0; request().encode()?.len()];
             tokio::select! {
                 received = peer.read_exact(&mut frame) => { received?; },

@@ -17,6 +17,13 @@ pub struct Workspace {
 
 pub use meeseeks_device::computer::{FileInfo, Phase, Receipt, Status};
 
+/// Availability describes the socket's configuration. The worker can still fail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Installation {
+    pub available: bool,
+    pub revision: i64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Abort {
     Cancelled,
@@ -39,6 +46,8 @@ pub struct Ticket {
 pub struct Dispatch {
     nonce: String,
     request: Request,
+    #[cfg(unix)]
+    endpoint: Option<String>,
 }
 
 /// The reservation key stays inside Core. The worker cannot choose the
@@ -77,6 +86,15 @@ impl Dispatch {
 }
 
 impl Workspace {
+    /// Core compares this revision before granting, reserving and committing a run.
+    pub async fn installation(&self) -> Result<Installation> {
+        #[cfg(target_os = "linux")]
+        let probe = async { transport::endpoint().await.ok() };
+        #[cfg(not(target_os = "linux"))]
+        let probe = std::future::ready(None);
+        self.observe(probe).await
+    }
+
     /// The local owner can inspect an active agent without starting a turn.
     pub async fn status(&self, agent: AgentId) -> Result<Status> {
         self.describe(agent, None).await
@@ -135,7 +153,8 @@ impl Workspace {
         store::recent(&self.db, agent, None, limit).await
     }
 
-    /// Persist the reservation before handing out a copy of the agent's files.
+    /// Persist the reservation and pin the last observed endpoint. Call
+    /// installation under the same profile lock before requesting a dispatch.
     pub async fn prepare(
         &mut self,
         agent: AgentId,
@@ -181,6 +200,8 @@ impl Workspace {
             let work = Dispatch {
                 nonce: ticket.nonce.clone(),
                 request,
+                #[cfg(unix)]
+                endpoint: store::installation(&tx).await?.1,
             };
             Ok(Prepared::Dispatch { ticket, work })
         }
