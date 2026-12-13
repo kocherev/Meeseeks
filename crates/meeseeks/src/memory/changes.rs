@@ -213,7 +213,7 @@ impl Notebook {
                     "A forgotten topic needs an explicit request."
                 );
                 if let (Some(old), Action::Correct { text }) = (previous, action) {
-                    super::price::check_change(old, text)?;
+                    super::admission::check_change(old, text)?;
                 }
             }
             let change = prepare(scope, key, expected, &before, action, Some(origin))?;

@@ -4,7 +4,7 @@ use super::words;
 use anyhow::{Context, Result, ensure};
 use std::cmp::Ordering;
 
-const CURRENCIES: [char; 3] = ['$', '£', '€'];
+pub(super) const CURRENCIES: [char; 3] = ['$', '£', '€'];
 
 struct Price {
     subject: String,
@@ -19,9 +19,6 @@ pub(super) fn declared(fact: &str) -> Result<bool> {
 }
 
 pub(super) fn check_change(old: &str, new: &str) -> Result<()> {
-    if !old.contains(CURRENCIES) && !new.contains(CURRENCIES) {
-        return Ok(());
-    }
     let old = parse(old)?.context("Check the original price and subject.")?;
     let new = parse(new)?.context("State the new price and subject.")?;
     ensure!(

@@ -1,6 +1,6 @@
 //! The current turn proposes a reason. Core checks that the owner actually
 //! supplied the fact. Ambiguous messages can be clarified in a separate turn.
-use super::{Reason, words};
+use super::{Reason, price, words};
 use anyhow::{Context, Result, ensure};
 
 /// Check a proposal against the original owner message, before saving it.
@@ -52,7 +52,7 @@ pub fn validate_capture(
     );
     let fact = claim.strip_prefix("actually, ").unwrap_or(&claim);
     let context = words(fact);
-    let price = super::price::declared(fact)?;
+    let declared_price = price::declared(fact)?;
     ensure!(
         !unsafe_context(&context)
             && !any(
@@ -63,10 +63,33 @@ pub fn validate_capture(
                 || context.contains(" decided that ")
                 || context.contains(" agreed that "))
             && (requested
-                || price && matches!(reason, Reason::BusinessRule | Reason::Decision)
+                || declared_price && matches!(reason, Reason::BusinessRule | Reason::Decision)
                 || durable(reason, &context, fact)),
         "Skip uncertain, temporary, quoted or sensitive information."
     );
+    Ok(())
+}
+
+// A model-selected key alone cannot establish that two policies concern the
+// same customer. Retain the complete qualifier, including branch names.
+pub(super) fn check_change(old: &str, new: &str) -> Result<()> {
+    if old.contains(price::CURRENCIES) || new.contains(price::CURRENCIES) {
+        return price::check_change(old, new);
+    }
+    let (old, new) = (words(old), words(new));
+    fn scope(s: &str) -> Option<&str> {
+        s.split_once(" for ").map(|(_, name)| name)
+    }
+    ensure!(
+        scope(&old) == scope(&new),
+        "Check the scope of this change."
+    );
+    if let Some(verb) = old.split_whitespace().find(|w| policy_verb(w)) {
+        ensure!(
+            new.split_whitespace().find(|w| policy_verb(w)) == Some(verb),
+            "Check which policy changed."
+        );
+    }
     Ok(())
 }
 
