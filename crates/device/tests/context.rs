@@ -90,6 +90,7 @@ fn old_wire_shapes_grant_no_memory_and_owner_calls_stay_distinct() -> Result<()>
     for wire in [
         json!({"op":"memory_tool","thread":"thread","turn":"turn","arguments":{}}),
         json!({"op":"history_tool","thread":"thread","turn":"turn","arguments":{"action":"read","job":3}}),
+        json!({"op":"delegation_tool","thread":"thread","turn":"turn","arguments":{"agent":"sales"}}),
         json!({"op":"memory_owner","agent":"chad","request":"test","arguments":{}}),
     ] {
         assert_eq!(restored(wire.clone())?, wire);

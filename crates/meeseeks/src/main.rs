@@ -140,7 +140,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             image: None,
             schema: None,
         };
-        let outcome = turn::reply(codex, thread, input, io::stdout().lock(),None, |_| {})
+        let outcome = turn::reply(codex, thread, codex::Mode::Standalone, input, io::stdout().lock(), None, |_| {})
             .await
             .context("Reply incomplete. Check the conversation before retrying. Meeseeks did not resend your message.")?;
         retry = match outcome {

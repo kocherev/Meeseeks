@@ -28,6 +28,8 @@ impl Store {
         if current.revision > self.roster.revision {
             let old_main = self.roster.main;
             self.roster = current;
+            self.handoff_deadline(jiff::Timestamp::now().as_millisecond())
+                .await?;
             self.wake(result.agent);
             if old_main != self.roster.main {
                 self.wake(old_main);

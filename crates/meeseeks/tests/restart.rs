@@ -217,8 +217,15 @@ fn server() {
         format!("sends-{key}")
     };
     let ephemeral = params["ephemeral"] == true;
+    let isolated = ephemeral && home.join("check-handoffs").exists();
     let after_forget = home.join("new-context").exists() && key == "chad";
-    let thread = if after_forget {
+    let thread = if isolated {
+        if expected_main {
+            "thread-main-review"
+        } else {
+            "thread-peer"
+        }
+    } else if after_forget {
         "thread-new"
     } else if ephemeral {
         "thread-review"
@@ -270,12 +277,26 @@ fn server() {
         );
     }
     let instructions = params["developerInstructions"].as_str().unwrap();
+    if isolated {
+        assert!(instructions.contains("isolated assignment"));
+        assert!(!instructions.contains("mcp__meeseeks"));
+        assert!(!instructions.contains("CANARY"));
+    }
     let name = expected[key]["name"]
         .as_str()
         .unwrap_or(if sales { "Sales" } else { "Chad" });
     assert!(instructions.starts_with(&format!("You are {name},")));
     if let Some(soul) = expected[key]["soul"].as_str() {
         assert!(instructions.contains(soul));
+    }
+    if isolated && let Some(role) = expected[key]["role"].as_str() {
+        assert!(instructions.contains(role));
+    }
+    if isolated && home.join("pause-opening").exists() {
+        std::fs::write(home.join("paused"), b"").unwrap();
+        assert!(input.next().is_none());
+        std::fs::write(home.join("interrupted"), b"").unwrap();
+        return;
     }
     if case == "missing" {
         println!(
@@ -344,20 +365,23 @@ fn server() {
         if expected_main {
             assert_eq!(
                 tools["tools"],
-                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"}})
+                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"delegate":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["owner-mcp"]));
             assert_eq!(
                 tools["enabled_tools"],
-                json!(["reminders", "agents", "memory", "history"])
+                json!(["reminders", "agents", "memory", "history", "delegate"])
             );
             allowed["agents"] = json!({"name":"agents"});
+            allowed["delegate"] = json!({"name":"delegate"});
+            assert!(instructions.contains("mcp__meeseeks__delegate"));
         } else {
             assert_eq!(
                 tools["tools"],
                 json!({"reminders":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["reminder-mcp"]));
+            assert!(!instructions.contains("mcp__meeseeks__delegate"));
             assert_eq!(
                 tools["enabled_tools"],
                 json!(["reminders", "memory", "history"])

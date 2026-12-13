@@ -12,7 +12,7 @@ fn change(home: &Path, key: &str, revision: i64, action: Value) -> std::process:
     child.wait_with_output().unwrap()
 }
 
-fn apply(home: &Path, key: &str, revision: i64, action: Value) -> Value {
+pub(super) fn apply(home: &Path, key: &str, revision: i64, action: Value) -> Value {
     let output = change(home, key, revision, action);
     assert!(
         output.status.success(),
@@ -225,7 +225,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
     let mut client = mcp::Client::start(
         home,
         "owner-mcp",
-        &["reminders", "agents", "memory", "history"],
+        &["reminders", "agents", "memory", "history", "delegate"],
     );
     let args = match turn {
         "team-create" => {
