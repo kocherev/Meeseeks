@@ -1568,6 +1568,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "meeseeks-computer"
+version = "0.0.13"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "meeseeks-device"
 version = "0.0.13"
 dependencies = [
