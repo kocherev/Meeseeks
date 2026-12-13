@@ -1,4 +1,4 @@
-use super::{Abort, Phase, Receipt, Ticket, Workspace};
+use super::{Abort, Installation, Phase, Receipt, Ticket, Workspace};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use meeseeks_computer::{Files, validate_files};
 use meeseeks_device::AgentId;
@@ -21,11 +21,29 @@ pub(super) struct Saved {
     nonce: String,
 }
 
+pub(super) async fn installation(db: &Connection) -> Result<(i64, Option<String>)> {
+    let row = db
+        .query(
+            "SELECT revision,identity FROM computer_installation WHERE id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .context("Computer installation missing.")?;
+    Ok((row.get(0)?, row.get(1)?))
+}
+
 impl Workspace {
     /// Open after Ledger and Registry in the same profile database.
     pub async fn open(db: Connection) -> Result<Self> {
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS computer_workspaces (
+            "CREATE TABLE IF NOT EXISTS computer_installation (
+                id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL CHECK(revision>=0),
+                identity TEXT CHECK(identity IS NULL OR length(identity)=64)
+            );
+            INSERT OR IGNORE INTO computer_installation(id,revision) VALUES(1,0);
+            CREATE TABLE IF NOT EXISTS computer_workspaces (
                 agent TEXT PRIMARY KEY NOT NULL REFERENCES agent_profiles(agent),
                 revision INTEGER NOT NULL CHECK(revision>0), files TEXT NOT NULL
             );
@@ -49,6 +67,41 @@ impl Workspace {
         )
         .await?;
         Ok(Self { db })
+    }
+
+    pub(super) async fn observe(
+        &self,
+        probe: impl Future<Output = Option<String>>,
+    ) -> Result<Installation> {
+        let (revision, prior) = installation(&self.db).await?;
+        let identity = probe.await;
+        let available = identity.is_some();
+        // A slow probe must not overwrite a transition observed while it was running.
+        let revision = if prior == identity {
+            ensure!(
+                installation(&self.db).await?.0 == revision,
+                "Computer installation changed."
+            );
+            revision
+        } else {
+            let next = revision
+                .checked_add(1)
+                .context("Computer revision exhausted.")?;
+            let changed = self
+                .db
+                .execute(
+                    "UPDATE computer_installation SET revision=?1, identity=?2
+                     WHERE id=1 AND revision=?3",
+                    (next, identity, revision),
+                )
+                .await?;
+            ensure!(changed == 1, "Computer installation changed.");
+            next
+        };
+        Ok(Installation {
+            available,
+            revision,
+        })
     }
 
     /// Run once under the startup profile lock. No stored record can dispatch work.
