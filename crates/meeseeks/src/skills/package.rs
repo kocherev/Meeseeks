@@ -141,7 +141,8 @@ fn source_valid(source: &str) -> bool {
 }
 
 impl Package {
-    pub(super) fn reviewed(&self) -> Result<Manifest> {
+    /// Validate the supplied bytes and metadata. The operator reviews their provenance.
+    pub fn reviewed(&self) -> Result<Manifest> {
         ensure!(
             valid_id(&self.id) && !BUILT_INS.iter().any(|item| item.0 == self.id),
             "Choose a distinct skill name using lowercase letters, digits and hyphens."

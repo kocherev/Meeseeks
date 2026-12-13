@@ -360,7 +360,7 @@ impl Service {
                     }));
                 }
                 Request::Roster => return Ok(serde_json::to_value(&store.roster)?),
-                Request::LibraryOwner { .. } => {
+                Request::LibraryOwner { .. } | Request::ImportSkill { .. } => {
                     anyhow::bail!("Update Core to manage skills and connections.")
                 }
                 Request::AgentSoul { agent, revision } => {
