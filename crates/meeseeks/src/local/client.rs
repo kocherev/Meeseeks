@@ -437,6 +437,7 @@ async fn submit(
                 version,
                 capture_revision: capture.enabled.then_some(capture.revision),
                 roster_revision: None,
+                capability_revision: None,
             })
             .with_delegation(&roster)
     } else {

@@ -71,6 +71,10 @@ impl Ledger {
                 version INTEGER NOT NULL CHECK(version>0),
                 capture INTEGER CHECK(capture>0)
             );
+            CREATE TABLE IF NOT EXISTS capability_grants (
+                job INTEGER PRIMARY KEY REFERENCES context_grants(job),
+                revision INTEGER NOT NULL CHECK(revision>0)
+            );
             CREATE TABLE IF NOT EXISTS reminders (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
                 due INTEGER NOT NULL CHECK(due>0),

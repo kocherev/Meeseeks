@@ -60,7 +60,10 @@ impl Ledger {
         if let Some(grant) = access.context {
             ensure!(
                 (1..=context::VERSION).contains(&grant.version)
-                    && grant.capture_revision.is_none_or(|v| v > 0),
+                    && grant.capture_revision.is_none_or(|v| v > 0)
+                    && grant
+                        .capability_revision
+                        .is_none_or(|v| v > 0 && grant.version >= context::CAPABILITIES),
                 "Unsupported context grant."
             );
         }
@@ -98,6 +101,13 @@ impl Ledger {
                         (job.id, i64::from(grant.version), grant.capture_revision),
                     )
                     .await?;
+                    if let Some(revision) = grant.capability_revision {
+                        tx.execute(
+                            "INSERT INTO capability_grants(job,revision) VALUES(?1,?2)",
+                            (job.id, revision),
+                        )
+                        .await?;
+                    }
                 }
                 if let Some(revision) = roster {
                     tx.execute(
@@ -143,9 +153,10 @@ impl Ledger {
         let row = self
             .db
             .query(
-                "SELECT a.device,c.version,c.capture,g.revision FROM context_grants c
+                "SELECT a.device,c.version,c.capture,g.revision,t.revision FROM context_grants c
             JOIN reminder_actions a ON a.job=c.job
             LEFT JOIN delegation_grants g ON g.job=c.job
+            LEFT JOIN capability_grants t ON t.job=c.job
             JOIN jobs j ON j.id=c.job WHERE c.job=?1 AND j.status='running'",
                 [id],
             )
@@ -159,6 +170,7 @@ impl Ledger {
                 version: row.get::<i64>(1)?.try_into()?,
                 capture_revision: row.get(2)?,
                 roster_revision: row.get(3)?,
+                capability_revision: row.get(4)?,
             },
         ))
     }

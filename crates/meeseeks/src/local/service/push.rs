@@ -421,6 +421,7 @@ mod tests {
             context: Some(context::Grant {
                 version: 3,
                 roster_revision: Some(1),
+                capability_revision: None,
                 capture_revision: None,
             }),
         };

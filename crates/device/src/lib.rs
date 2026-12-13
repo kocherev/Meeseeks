@@ -304,6 +304,9 @@ impl Request {
                 roster_revision: grant
                     .roster_revision
                     .filter(|&r| r > 0 && grant.version >= context::DELEGATION),
+                capability_revision: grant
+                    .capability_revision
+                    .filter(|&r| r > 0 && grant.version >= context::CAPABILITIES),
             });
         }
         self

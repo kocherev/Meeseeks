@@ -23,6 +23,7 @@ fn access(level: u8) -> ChatAccess {
         context: (level == VERSION).then_some(context::Grant {
             version: context::DELEGATION,
             roster_revision: Some(1),
+            capability_revision: None,
             capture_revision: None,
         }),
     }

@@ -10,6 +10,7 @@ async fn capture_is_bound_to_the_original_active_chat_and_device() -> Result<()>
         version: 1,
         capture_revision: Some(7),
         roster_revision: None,
+        capability_revision: None,
     };
     let access = ChatAccess {
         tools: ChatTools::Scripts,
@@ -37,6 +38,7 @@ async fn capture_is_bound_to_the_original_active_chat_and_device() -> Result<()>
             version: 1,
             capture_revision: Some(9),
             roster_revision: None,
+            capability_revision: None,
         }),
     };
     ledger
@@ -64,11 +66,13 @@ async fn invalid_grants_leave_no_work_or_authority() -> Result<()> {
             version: 0,
             capture_revision: None,
             roster_revision: None,
+            capability_revision: None,
         },
         Grant {
             version: 1,
             capture_revision: Some(0),
             roster_revision: None,
+            capability_revision: None,
         },
     ] {
         let access = ChatAccess {
@@ -95,6 +99,7 @@ async fn delegation_needs_a_pinned_roster_and_never_advances_on_replay() -> Resu
         version,
         capture_revision: None,
         roster_revision: revision,
+        capability_revision: None,
     };
     let access = |management, context| ChatAccess {
         tools: ChatTools::Scripts,
@@ -147,5 +152,62 @@ async fn delegation_needs_a_pinned_roster_and_never_advances_on_replay() -> Resu
     ledger
         .delegate(source.id, Agent::Sales, "Review the quote", 1)
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn skill_access_keeps_the_original_policy_across_restart_and_retry() -> Result<()> {
+    use serde_json::{from_value, json, to_value};
+    let db = turso::Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let access = |version, revision| -> Result<ChatAccess> {
+        Ok(ChatAccess {
+            tools: ChatTools::Scripts,
+            management: 0,
+            context: Some(from_value(json!({
+                "version":version,"capability_revision":revision
+            }))?),
+        })
+    };
+    let message = "Check the approved prices.";
+    for (version, revision) in [(3, 7), (4, 0), (4, -1)] {
+        assert!(
+            ledger
+                .accept_with_access(
+                    Agent::Sales,
+                    "bad-pin",
+                    message,
+                    None,
+                    &access(version, revision)?
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert!(ledger.recent(5).await?.is_empty());
+    let first = ledger
+        .accept_with_access(
+            Agent::Sales,
+            "look",
+            message,
+            Some("desktop"),
+            &access(4, 7)?,
+        )
+        .await?;
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let replay = ledger
+        .accept_with_access(Agent::Sales, "look", message, Some("phone"), &access(4, 8)?)
+        .await?;
+    assert_eq!(first.id, replay.id);
+    ledger.claim_for(Agent::Sales).await?;
+    let (device, grant) = ledger.context_origin(first.id).await?;
+    assert_eq!(device.as_deref(), Some("desktop"));
+    assert_eq!(
+        to_value(grant)?,
+        json!({"version":4,"capability_revision":7})
+    );
+    ledger.finish(first.id, "complete", "done").await?;
+    assert!(ledger.context_origin(first.id).await.is_err());
     Ok(())
 }

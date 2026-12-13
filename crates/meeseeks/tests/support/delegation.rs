@@ -17,7 +17,10 @@ fn permissions() {
     let device = dir.to_str().unwrap();
     run(home, &["pair", device]);
     let settings = query(home, &["memory", "settings", "chad"]);
-    assert_eq!(settings["context_version"], 3);
+    assert_eq!(
+        settings["context_version"],
+        meeseeks_device::context::VERSION
+    );
     for context in [
         Value::Null,
         json!({"version":2,"roster_revision":1}),

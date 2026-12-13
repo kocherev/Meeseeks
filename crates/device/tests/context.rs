@@ -33,8 +33,9 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         grant,
         Grant {
-            version: 3,
+            version: 4,
             roster_revision: None,
+            capability_revision: Some(3),
             capture_revision: Some(2)
         }
     );
@@ -55,8 +56,9 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         settings.grant(id),
         Some(Grant {
-            version: 3,
+            version: 4,
             roster_revision: None,
+            capability_revision: Some(3),
             capture_revision: None
         })
     );
@@ -236,7 +238,7 @@ async fn disabled_initial_policies_survive_reopening_and_follow_the_next_roster(
     assert_eq!(sent[0]["agent"], json!(id));
     assert_eq!(
         sent[0]["context"],
-        json!({"version":3,"capture_revision":1})
+        json!({"version":4,"capture_revision":1,"capability_revision":5})
     );
     assert!(sent[0].get("agent_tools").is_none());
     Ok(())
@@ -350,8 +352,21 @@ async fn only_fresh_main_chat_receives_a_grant_tied_to_the_roster_seen_at_enqueu
     assert_eq!(fresh[0]["agent_tools"], 2);
     assert_eq!(
         fresh[0]["context"],
-        json!({"version":3,"roster_revision":3})
+        json!({"version":4,"roster_revision":3,"capability_revision":4})
     );
+    device.queue("Look up the approved price").await?;
+    drop(device);
+    *server.reply.lock().unwrap() = page_at(3, 4);
+    {
+        let device = server.device().await?;
+        assert_eq!(device.sync(false).await?["sent"], 0);
+        assert!(server.submissions().is_empty());
+    }
+    *server.reply.lock().unwrap() = page_at(4, 5);
+    let device = server.device().await?;
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(sent[0]["context"], fresh[0]["context"]);
     Ok(())
 }
 
