@@ -112,7 +112,12 @@ fn narrow_mac_windows_leave_room_for_the_system_titlebar_buttons() {
     chrome.height = 62.;
     rt.set_chrome_insets(chrome);
     rt.frame(0.1);
-    for key in ["search", "profile", "settings", "query"] {
+    assert!(rt.presented("search").is_none());
+    assert!(rt.presented("settings").is_none());
+    for key in ["profile", "search", "query"] {
+        if key == "search" {
+            tap(&mut rt, "profile");
+        }
         if key == "query" {
             assert!(rt.accessibility_action("search", Action::Click, None));
             rt.frame(0.1);
@@ -161,7 +166,7 @@ fn an_offline_landscape_draft_with_an_image_stays_above_the_keyboard() {
     rt.set_system_text_scale(1.25);
     rt.update(|s, _| {
         s.latest.connected = false;
-        s.attachment = Some((path, image));
+        s.attachment = Some((chat::ImageSource::File(path), image));
         s.draft = TextEdit::new("First line\nSecond line\nThird line");
     });
     for _ in 0..60 {
@@ -184,6 +189,12 @@ fn an_offline_landscape_draft_with_an_image_stays_above_the_keyboard() {
             el.rect
         );
     }
+    assert!(rt.presented("file").is_none());
+    assert!(rt.accessibility_action("remove-image", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.presented("remove-image").is_none());
+    assert_eq!(rect(&rt, "file")[0], rect(&rt, "composer")[0]);
+    assert_eq!(rt.state.draft.text, "First line\nSecond line\nThird line");
 }
 
 #[test]
@@ -224,7 +235,7 @@ fn each_character_color_and_material_can_be_selected_from_settings() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("character");
     rt.state.preferences = Some(file.clone());
-    for (i, key) in ["settings", "face-23", "color-6", "material-item-2", "done"]
+    for (i, key) in ["profile", "face-23", "color-6", "material-item-2", "done"]
         .iter()
         .enumerate()
     {
@@ -301,6 +312,7 @@ fn only_the_original_staging_file_can_be_consumed() {
 #[test]
 fn search_shows_matching_turn_and_opens_it_in_context() {
     let mut rt = open(393., 852., 600);
+    tap(&mut rt, "profile");
     assert!(rt.accessibility_action("search", Action::Click, None));
     rt.frame(0.1);
     assert!(rt.accessibility_action("query", Action::Focus, None));
@@ -440,6 +452,34 @@ fn sign_out_blocks_edits_until_the_device_reports_the_outcome() {
 }
 
 #[test]
+fn a_picked_photo_lives_with_its_draft_and_never_moves_to_a_different_chat() {
+    let mut rt = open(393., 852., 1);
+    rt.state.images = Some(ImageCache::new(std::sync::Arc::new(|| {})));
+    let photo = || {
+        let path = tempfile::Builder::new()
+            .suffix(".jpg")
+            .tempfile()
+            .unwrap()
+            .into_temp_path();
+        std::fs::copy("apple/Icon.png", &path).unwrap();
+        path
+    };
+    let file = photo();
+    let saved = file.to_path_buf();
+    rt.update(move |s, tx| s.receive_photo(s.routes.generation, Ok(file), tx));
+    let original = rt.state.attachment.as_ref().unwrap();
+    assert_eq!(original.0.path(), saved);
+    assert_eq!(original.1.wait().unwrap(), [144, 144]);
+    let stale = photo();
+    let other = stale.to_path_buf();
+    rt.update(move |s, tx| s.receive_photo(s.routes.generation + 1, Ok(stale), tx));
+    assert!(!other.exists());
+    assert!(saved.exists());
+    rt.state.attachment = None;
+    assert!(!saved.exists());
+}
+
+#[test]
 fn the_picker_inserts_reviewable_text_and_limits_image_preview_size() {
     let mut rt = open(393., 852., 1);
     rt.state.images = Some(ImageCache::new(std::sync::Arc::new(|| {})));
@@ -562,6 +602,7 @@ fn offline_client_loads_older_matches_and_commits_one_send_before_restart() {
     };
     next(&mut rt);
     assert!(rt.state.latest.has_more);
+    tap(&mut rt, "profile");
     assert!(rt.accessibility_action("search", Action::Click, None));
     rt.frame(0.1);
     assert!(rt.accessibility_action("query", Action::Focus, None));
@@ -639,7 +680,7 @@ fn folded_duo_uses_the_free_rail_and_opens_both_panes_without_losing_the_draft()
     let [fx, fy, fw, fh] = rect(&rt, "file");
     let [cx, cy, cw, ch] = rect(&rt, "composer");
     assert_eq!((fw, fh, ch), (44., 44., 44.));
-    assert!((fx + fw + 9. - cx).abs() < 1.);
+    assert!((fx - cx).abs() < 1.);
     assert!((fy - cy).abs() < 1. && (fy + fh - cy - ch).abs() < 1.);
     assert!(fx >= 8. && cx + cw <= 382. && cw >= 300.);
     let [gear, gy, gw, gh] = rect(&rt, "settings");
@@ -684,13 +725,17 @@ fn desktop_has_a_roster_and_frosted_controls_with_a_solid_accessibility_fallback
     for reduced in [false, true] {
         rt.set_system_reduced_transparency(reduced);
         settle(&mut rt);
-        for key in ["composer", "profile", "search", "file"] {
+        for key in ["composer", "profile", "settings", "file", "send"] {
             let item = rt
                 .elements()
                 .into_iter()
                 .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
                 .unwrap();
-            assert_eq!(item.backdrop_blur > 0., !reduced, "{key}");
+            assert_eq!(
+                item.backdrop_blur > 0.,
+                !reduced && !matches!(key, "file" | "send"),
+                "{key}"
+            );
         }
     }
 }
@@ -754,6 +799,68 @@ fn a_scroll_or_a_short_tap_cannot_react_and_desktop_secondary_click_can() {
 }
 
 #[test]
+fn wrapped_draft_spans_both_fixed_actions_and_closes_when_it_fits() {
+    for reduced in [false, true] {
+        let mut rt = open(393., 852., 1);
+        rt.set_system_reduced_motion(reduced);
+        settle(&mut rt);
+        assert!(rt.accessibility_action("message", Action::Focus, None));
+        rt.paste("Check the hours");
+        settle(&mut rt);
+        let inline = rect(&rt, "composer");
+        let plus = rect(&rt, "file");
+        let send = rect(&rt, "send");
+        rt.paste(" and suggest two times for Friday afternoon.");
+        let mut heights = Vec::new();
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+            let [_, y, _, h] = rect(&rt, "composer");
+            assert!(
+                (y + h - inline[1] - inline[3]).abs() < 0.5,
+                "composer bottom moved to {}",
+                y + h
+            );
+            heights.push(h);
+            for (key, anchor) in [("file", plus), ("send", send)] {
+                let r = rect(&rt, key);
+                assert!(
+                    (r[0] - anchor[0]).abs() < 1. && (r[1] - anchor[1]).abs() < 1.,
+                    "{key} moved {r:?}"
+                );
+            }
+        }
+        let [x, y, w, h] = rect(&rt, "editor-scroll");
+        assert!(
+            x < plus[0] + plus[2] / 2. && x + w > send[0] + send[2] / 2. && y + h <= plus[1],
+            "editor {x} {y} {w} {h} plus {plus:?}"
+        );
+        let expanded = rect(&rt, "composer")[3];
+        assert!(expanded - inline[3] - h < 16.);
+        let between = heights
+            .iter()
+            .filter(|&&h| h > inline[3] + 0.5 && h < expanded - 0.5)
+            .count();
+        if reduced {
+            assert_eq!(between, 0);
+        } else {
+            assert!(between >= 3, "{heights:?}");
+        }
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: rune::Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.);
+        rt.paste("Short");
+        settle(&mut rt);
+        assert_eq!(rt.state.draft.text, "Short");
+        assert_eq!(rect(&rt, "composer"), inline);
+    }
+}
+
+#[test]
 fn attachment_and_field_share_visible_edges_and_align_to_the_last_line_after_wrap() {
     for (w, h, area, expected) in [
         (375., 812., [47., 0., 34., 0.], 44.),
@@ -768,19 +875,29 @@ fn attachment_and_field_share_visible_edges_and_align_to_the_last_line_after_wra
         let [x, y, width, height] = rect(&rt, "composer");
         let [fx, fy, fw, fh] = rect(&rt, "file");
         let [sx, sy, sw, sh] = rect(&rt, "send");
+        let [ex, _, ew, _] = rect(&rt, "editor-scroll");
+        assert!(ex >= fx + fw && ex + ew <= sx + 0.5);
+        assert!(ew >= width - 2. * expected - 10.);
         assert_eq!(height, expected);
         assert_eq!((fw, fh), (expected, expected));
         assert!(sw >= expected && sh >= expected);
-        assert!((fx + fw + 9. - x).abs() < 1. && (sx + sw - (x + width)).abs() < 1.);
+        assert!((fx - x).abs() < 1. && (sx + sw - (x + width)).abs() < 1.);
         assert!((fy - y).abs() < 0.5 && (fy + fh - y - height).abs() < 0.5);
         assert!((sy + sh / 2. - y - height / 2.).abs() < 0.5);
         assert!(rt.accessibility_action("message", Action::Focus, None));
         rt.paste("A short reply");
         settle(&mut rt);
         assert_eq!(rect(&rt, "composer")[3], height);
-        rt.paste("\nTwo\nThree");
+        rt.paste("\nTwo");
         settle(&mut rt);
-        assert!(rect(&rt, "composer")[3] > height);
+        let second = rect(&rt, "composer")[3];
+        rt.paste("\nThree");
+        settle(&mut rt);
+        let third = rect(&rt, "composer")[3];
+        assert!(third > second && second > height);
+        assert!((third - second - rect(&rt, "editor-scroll")[3] / 3.).abs() < 1.);
+        let [left, _, width, _] = rect(&rt, "editor-scroll");
+        assert!(left < ex && width > ew);
         assert!((rect(&rt, "file")[1] - rect(&rt, "send")[1]).abs() < 1.);
     }
 }

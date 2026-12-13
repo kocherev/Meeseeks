@@ -28,14 +28,16 @@ dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
+tempfile = "3"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSObject", "NSString", "NSSet", "NSArray", "NSData", "NSEnumerator",
-    "NSInvocation", "NSMethodSignature",
+    "NSDictionary", "NSInvocation", "NSMethodSignature",
 ] }
 objc2-ui-kit = { version = "=0.3.2", default-features = false, features = [
-    "std", "bitflags", "objc2-core-foundation", "objc2-quartz-core",
-    "UIAccessibility", "UIAccessibilityIdentification", "UIApplication",
+    "std", "bitflags", "block2", "objc2-core-foundation", "objc2-quartz-core",
+    "UIAction", "UIMenu", "UIMenuElement", "UIImagePickerController", "UINavigationController",
+    "UIAccessibility", "UIAccessibilityContainer", "UIAccessibilityIdentification", "UIApplication",
     "UIBlurEffect", "UIButton", "UIButtonConfiguration", "UIColor",
     "UIContentSizeCategoryAdjusting", "UIControl", "UIFont", "UIFontDescriptor",
     "UIGeometry", "UIImage", "UIImageConfiguration", "UIImageSymbolConfiguration",

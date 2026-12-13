@@ -1,8 +1,8 @@
-use super::Chat;
+use super::{Chat, ImageSource};
 use crate::session::{Command, Snapshot};
 use meeseeks_device::Agent;
 use rune::{Image, TextEdit, Tx};
-use std::{collections::HashMap, mem, path::PathBuf};
+use std::{collections::HashMap, mem};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
@@ -12,7 +12,7 @@ enum Target {
 
 struct Editor {
     draft: TextEdit,
-    attachment: Option<(PathBuf, Image)>,
+    attachment: Option<(ImageSource, Image)>,
     error: Option<crate::help::Help>,
 }
 

@@ -16,6 +16,20 @@ use std::cell::{Cell, OnceCell, RefCell};
 pub(super) type Action = fn(&mut Chat, &mut Tx);
 
 #[derive(PartialEq)]
+pub(super) struct DraftModel {
+    pub origin: u64,
+    pub label: String,
+    pub value: String,
+    pub line: f32,
+    pub submit: bool,
+    pub dictate: bool,
+    pub compact: bool,
+    pub expanded: bool,
+    pub attach: Option<bool>,
+    pub duration: f64,
+}
+
+#[derive(PartialEq)]
 pub(super) enum Model {
     Switch(bool),
     Button {
@@ -23,12 +37,7 @@ pub(super) enum Model {
         symbol: String,
         enabled: bool,
     },
-    Draft {
-        label: String,
-        value: String,
-        line: f32,
-        submit: bool,
-    },
+    Draft(DraftModel),
     Search(String),
     Invitation {
         editable: bool,
@@ -163,7 +172,7 @@ impl Canvas {
                 );
                 slot.last = Some(next);
             }
-            if focus && !self.blocked && matches!(slot.model, Model::Draft { .. }) {
+            if focus && !self.blocked && matches!(slot.model, Model::Draft(_)) {
                 control.focus();
             }
         }
@@ -172,7 +181,7 @@ impl Canvas {
 
 // RuneView publishes its own accessibilityElements list. Attach siblings so VoiceOver
 // can also discover the native controls. Ignore keyboard, dialog and external windows.
-fn host(mtm: MainThreadMarker) -> Option<(Retained<UIWindow>, Retained<UIView>)> {
+pub(super) fn host(mtm: MainThreadMarker) -> Option<(Retained<UIWindow>, Retained<UIView>)> {
     if let Some(window) = WINDOW.with_borrow(Weak::load)
         && window.windowScene().is_some()
         && let Some(root) = window.rootViewController().and_then(|vc| vc.viewIfLoaded())
@@ -270,19 +279,36 @@ fn slot(key: &'static str, model: Model, action: Option<Action>) -> El {
     el().key(key).drawn_rect_into(&rect)
 }
 
-pub fn draft(s: &Chat, compact: bool, placeholder: &str) -> El {
+pub fn draft(
+    s: &Chat,
+    layout: crate::view::Layout,
+    placeholder: String,
+    attach: Option<bool>,
+) -> El {
     let line = line_height();
+    let height = draft_height(s.editor_height, line, layout.compact);
     slot(
         "message",
-        Model::Draft {
-            label: placeholder.into(),
+        Model::Draft(DraftModel {
+            origin: s.routes.generation,
+            label: placeholder,
             value: s.draft.text.clone(),
             line,
             submit: s.can_send(),
-        },
+            compact: layout.compact,
+            expanded: !layout.compact && height > draft_height(0., line, false),
+            dictate: s.attachment.is_none() && s.draft.text.is_empty() && s.pending.is_none(),
+            attach,
+            duration: if layout.t.reduced_motion {
+                0.
+            } else {
+                f64::from(layout.t.dur)
+            },
+        }),
         None,
     )
-    .h(draft_height(s.editor_height, line, compact))
+    .h(height + 2. * super::RIM as f32)
+    .instant_changes()
 }
 
 pub fn search(s: &Chat) -> El {
@@ -328,6 +354,20 @@ pub fn viewport(area: El) -> El {
     // The deferred flush reads that frame once, without requesting a second layout.
     area.drawn_rect_into(&rect)
         .chain_scroll_offset(|_| CANVAS.with_borrow_mut(Canvas::schedule))
+}
+
+pub(super) fn with_draft(f: impl FnOnce(&Control)) {
+    CANVAS.with_borrow(|canvas| {
+        if canvas.generation == MOUNTED.get()
+            && let Some(control) = canvas
+                .slots
+                .iter()
+                .find(|slot| slot.visible && slot.key == "message")
+                .and_then(|slot| slot.control.as_ref())
+        {
+            f(control);
+        }
+    });
 }
 
 pub fn draft_matches(value: &str) -> bool {

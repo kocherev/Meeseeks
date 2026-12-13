@@ -29,34 +29,46 @@ final class ChatTests: XCTestCase {
     let field = app.textViews["message"]
     guard wait(field, "message") else { return }
     let plus = app.buttons["file"]
+    let mic = app.buttons["mic"]
     let send = app.buttons["send"]
-    guard wait(plus, "file"), wait(send, "send") else { return }
+    guard wait(plus, "file"), wait(mic, "mic") else { return }
+    XCTAssertFalse(app.buttons["search"].exists)
+    XCTAssertFalse(app.buttons["settings"].exists)
     shot("chat")
     XCTAssertEqual(plus.frame.width, 44, accuracy: 0.5)
     XCTAssertEqual(plus.frame.height, 44, accuracy: 0.5)
     XCTAssertEqual(field.frame.height, 44, accuracy: 0.5)
     XCTAssertEqual(plus.frame.minY, field.frame.minY, accuracy: 0.5)
     XCTAssertEqual(plus.frame.maxY, field.frame.maxY, accuracy: 0.5)
-    XCTAssertEqual(send.frame.width, 44, accuracy: 0.5)
-    XCTAssertEqual(send.frame.height, 44, accuracy: 0.5)
-    XCTAssertEqual(send.frame.midY, plus.frame.midY, accuracy: 0.5)
-    XCTAssertEqual(field.frame.minX - plus.frame.maxX, 9, accuracy: 0.5)
-    XCTAssertEqual(send.frame.minX, field.frame.maxX, accuracy: 0.5)
-    XCTAssertFalse(send.isEnabled)
+    XCTAssertEqual(mic.frame.width, 44, accuracy: 0.5)
+    XCTAssertEqual(mic.frame.height, 44, accuracy: 0.5)
+    XCTAssertEqual(mic.frame.midY, plus.frame.midY, accuracy: 0.5)
+    XCTAssertEqual(field.frame.minX, plus.frame.maxX, accuracy: 0.5)
+    XCTAssertEqual(mic.frame.minX, field.frame.maxX, accuracy: 0.5)
+    XCTAssertFalse(send.exists)
+    XCTAssertTrue(mic.isEnabled)
     field.tap()
     field.typeText("Keep this")
     XCTAssertEqual(plus.frame.minY, field.frame.minY, accuracy: 0.5)
+    guard wait(send, "send") else { return }
+    XCTAssertFalse(mic.exists)
     XCTAssertTrue(send.isEnabled)
     shot("typing")
-    field.typeText("\nLine two\nLine three")
+    field.typeText("\nLine two")
+    let second = field.frame.height
+    XCTAssertEqual(second, 52, accuracy: 2)
+    field.typeText("\nLine three")
     XCTAssertTrue((field.value as? String)?.contains("Line three") == true)
-    XCTAssertGreaterThan(field.frame.height, 44)
+    XCTAssertEqual(field.frame.height - second, 21, accuracy: 2)
     XCTAssertEqual(plus.frame.midY, send.frame.midY, accuracy: 1)
-    XCTAssertEqual(plus.frame.maxY, field.frame.maxY, accuracy: 1)
+    XCTAssertEqual(field.frame.maxY, plus.frame.minY, accuracy: 1)
+    XCTAssertLessThan(field.frame.minX, plus.frame.midX)
+    XCTAssertGreaterThan(field.frame.maxX, send.frame.midX)
     if app.keyboards.firstMatch.exists {
-      XCTAssertLessThanOrEqual(field.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+      XCTAssertLessThanOrEqual(plus.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
     }
     shot("multiline")
+    app.buttons["profile"].tap()
     let search = app.buttons["search"]
     guard wait(search, "search") else { return }
     search.tap()
@@ -79,6 +91,65 @@ final class ChatTests: XCTestCase {
     guard wait(field, "return") else { return }
     XCTAssertTrue((field.value as? String)?.contains("Line three") == true)
     shot("returned")
+  }
+
+  func testComposerWrapAndShrink() {
+    open("chat")
+    let field = app.textViews["message"]
+    let plus = app.buttons["file"]
+    let send = app.buttons["send"]
+    guard wait(field, "message"), wait(plus, "file"), wait(app.buttons["mic"], "mic") else { return }
+    field.tap()
+    XCTAssertEqual(field.frame.height, 44, accuracy: 1)
+    field.typeText("Can you suggest ")
+    XCTAssertEqual(field.frame.minX, plus.frame.maxX, accuracy: 1)
+    XCTAssertEqual(field.frame.maxY, send.frame.maxY, accuracy: 1)
+    let anchor = send.frame
+    let rest = "two times for Friday afternoon?"
+    field.typeText(rest)
+    XCTAssertEqual(field.frame.height, 52, accuracy: 2)
+    shot("two-lines")
+    let more = " Please include the time zone."
+    field.typeText(more)
+    XCTAssertEqual(field.frame.maxY, plus.frame.minY, accuracy: 1)
+    XCTAssertLessThan(field.frame.minX, plus.frame.midX)
+    XCTAssertGreaterThan(field.frame.maxX, send.frame.midX)
+    XCTAssertEqual(send.frame.maxY, anchor.maxY, accuracy: 1)
+    shot("wrapped")
+    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: rest.count + more.count))
+    let short = NSPredicate(format: "value == %@", "Can you suggest ")
+    let deleted = XCTNSPredicateExpectation(predicate: short, object: field)
+    XCTAssertEqual(XCTWaiter.wait(for: [deleted], timeout: 5), .completed)
+    XCTAssertEqual(field.value as? String, "Can you suggest ")
+    XCTAssertEqual(field.frame.height, 44, accuracy: 1)
+    XCTAssertEqual(field.frame.minX, plus.frame.maxX, accuracy: 1)
+    XCTAssertEqual(field.frame.maxY, send.frame.maxY, accuracy: 1)
+    shot("collapsed")
+  }
+
+  func testAttachmentMenu() {
+    open("chat")
+    let plus = app.buttons["file"]
+    guard wait(plus, "file") else { return }
+    let anchor = plus.frame
+    plus.tap()
+    guard wait(app.buttons["Photo Library"], "photos"),
+          wait(app.buttons["Choose File"], "files") else { return }
+    let file = app.buttons["Choose File"].frame
+    XCTAssertLessThan(file.width, app.frame.width * 0.8)
+    XCTAssertLessThan(file.midY, anchor.midY)
+    XCTAssertLessThan(file.minX, anchor.maxX)
+    XCTAssertFalse(app.sheets.firstMatch.exists)
+    XCTAssertFalse(app.keyboards.firstMatch.exists)
+    XCTAssertTrue(app.buttons["Photo Library"].isHittable)
+    shot("attachment-menu")
+    app.buttons["Photo Library"].tap()
+    let cancel = app.buttons["Cancel"]
+    guard wait(cancel, "photo-picker") else { return }
+    cancel.tap()
+    guard wait(plus, "return") else { return }
+    XCTAssertFalse(app.buttons["send"].exists)
+    XCTAssertTrue(app.buttons["mic"].isEnabled)
   }
 
   func testReactions() {

@@ -45,6 +45,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CADisableMinimumFrameDurationOnPhone: true
+        NSCameraUsageDescription: Take a photo to attach to your message.
+        NSMicrophoneUsageDescription: Dictate a message and review the text before sending.
+        NSSpeechRecognitionUsageDescription: Turn speech into editable text on this device.
         NSLocalNetworkUsageDescription: Meeseeks connects to your private server when it is on this network.
         UILaunchScreen: {}
         UIApplicationSceneManifest:

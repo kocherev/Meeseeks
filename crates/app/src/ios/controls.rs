@@ -1,6 +1,7 @@
+mod voice;
 use super::{
-    Edits, TAP,
-    native::{Action, Model, update},
+    Edits, RIM, TAP,
+    native::{Action, DraftModel, Model, update},
     visible_range,
 };
 use crate::chat::{Chat, Page};
@@ -12,7 +13,9 @@ use objc2::{
     sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSInvocation, NSMethodSignature, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSArray, NSInvocation, NSMethodSignature, NSObject, NSObjectProtocol, NSString,
+};
 use objc2_ui_kit::*;
 use rune::TextEdit;
 use std::{ffi::CStr, ptr::NonNull};
@@ -95,8 +98,14 @@ fn insets(horizontal: f64) -> NSDirectionalEdgeInsets {
     }
 }
 
-fn disc(mtm: MainThreadMarker, key: &str, name: &str, symbol: &str) -> Retained<UIButton> {
-    // The cutout in one monochrome symbol preserves contrast when UIKit dims a disabled action.
+fn disc(
+    mtm: MainThreadMarker,
+    key: &str,
+    name: &str,
+    symbol: &str,
+    palette: Option<&UIImageSymbolConfiguration>,
+) -> Retained<UIButton> {
+    // A single SF Symbol keeps its cutout when UIKit dims a disabled action.
     let button = UIButton::buttonWithType(UIButtonType::System, mtm);
     label(mtm, &button, key, name);
     let config = UIButtonConfiguration::plainButtonConfiguration(mtm);
@@ -105,27 +114,86 @@ fn disc(mtm: MainThreadMarker, key: &str, name: &str, symbol: &str) -> Retained<
     // SF Symbols uses a font size. At 25pt the arrow circle draws about 32pt across.
     let size = UIImageSymbolConfiguration::configurationWithPointSize(25.);
     config.setPreferredSymbolConfigurationForImage(Some(&size));
-    let icon = UIImage::systemImageNamed(&NSString::from_str(symbol));
+    let icon = UIImage::systemImageNamed_withConfiguration(
+        &NSString::from_str(symbol),
+        palette.map(|style| &**style),
+    );
     config.setImage(icon.as_deref());
     button.setConfiguration(Some(&config));
     button
 }
 
+const WIDE_INSET: f64 = 10. - RIM;
+
+#[derive(Clone, Copy, PartialEq)]
+struct DraftConstraints {
+    inline: f64,
+    wide: f64,
+    line: f32,
+    compact: bool,
+}
+
 struct Draft {
+    accessibility: Retained<UIView>,
     panel: Retained<UIVisualEffectView>,
     text: Retained<UITextView>,
     hint: Retained<UILabel>,
+    file: Retained<UIButton>,
     send: Retained<UIButton>,
+    mic: Retained<UIButton>,
+    stop: Retained<UIButton>,
+    voice: std::cell::Cell<super::dictation::Dictation>,
     edits: Edits,
     measured: std::cell::Cell<f32>,
+    constraints: std::cell::Cell<Option<DraftConstraints>>,
 }
 
 impl Draft {
-    fn new(mtm: MainThreadMarker) -> Self {
-        let panel = glass(mtm, TAP / 2.);
+    fn new(mtm: MainThreadMarker, origin: u64) -> Self {
+        let panel = glass(mtm, TAP / 2. + RIM);
         let text = UITextView::new(mtm);
         let hint = UILabel::new(mtm);
-        let send = disc(mtm, "send", "Send message", "arrow.up.circle.fill");
+        let file = disc(
+            mtm,
+            "file",
+            crate::view::composer::ATTACH_LABEL,
+            "plus.circle.fill",
+            Some(
+                &UIImageSymbolConfiguration::configurationWithHierarchicalColor(
+                    &UIColor::secondaryLabelColor(),
+                ),
+            ),
+        );
+        super::attachments::install(mtm, &file, origin);
+        let mic = disc(
+            mtm,
+            "mic",
+            "Dictate message",
+            "mic.circle.fill",
+            Some(
+                &UIImageSymbolConfiguration::configurationWithHierarchicalColor(
+                    &UIColor::secondaryLabelColor(),
+                ),
+            ),
+        );
+        let stop = disc(
+            mtm,
+            "stop",
+            "Stop and edit",
+            "stop.circle.fill",
+            Some(
+                &UIImageSymbolConfiguration::configurationWithHierarchicalColor(
+                    &UIColor::systemRedColor(),
+                ),
+            ),
+        );
+        let send = disc(
+            mtm,
+            "send",
+            crate::view::composer::SEND_LABEL,
+            "arrow.up.circle.fill",
+            None,
+        );
         let font = body_font();
         text.setFont(Some(&font));
         text.setTextColor(Some(&UIColor::labelColor()));
@@ -144,27 +212,66 @@ impl Draft {
         let content = panel.contentView();
         content.addSubview(&text);
         content.addSubview(&hint);
-        content.addSubview(&send);
         Self {
+            accessibility: UIView::new(mtm),
             panel,
             text,
             hint,
+            file,
             send,
+            mic,
+            stop,
+            voice: Default::default(),
             edits: Edits::default(),
             measured: std::cell::Cell::new(0.),
+            constraints: std::cell::Cell::new(None),
+        }
+    }
+
+    // Hidden siblings of the Rune canvas can still appear in the accessibility tree.
+    fn show(&self, button: &UIButton, visible: bool) {
+        match (button.superview().is_some(), visible) {
+            (false, true) => self.panel.contentView().addSubview(button),
+            (true, false) => button.removeFromSuperview(),
+            _ => (),
         }
     }
 
     fn measure(&self) {
-        let width = self.text.bounds().size.width;
-        if width <= 0. {
+        let Some(DraftConstraints {
+            inline,
+            wide,
+            line,
+            compact,
+        }) = self.constraints.get()
+        else {
+            return;
+        };
+        if inline <= 0. {
             return;
         }
-        let height = self
-            .text
-            .sizeThatFits(CGSize::new(width, 500.))
-            .height
-            .ceil() as f32;
+        let line = f64::from(line).ceil();
+        let first = TAP.max(line + 8.);
+        let padding = self.text.textContainerInset();
+        // Normalize UIKit's fit to inline padding so a change of insets can't
+        // trigger another resize. Probe the other width only at the boundary.
+        let fit = |width| {
+            let h = self.text.sizeThatFits(CGSize::new(width, 500.)).height;
+            (h - padding.top - padding.bottom + first - line).ceil()
+        };
+        let height = if compact {
+            fit(inline)
+        } else if f64::from(self.measured.get()) > first + 1. {
+            let full = fit(wide);
+            if full > first + 1. { full } else { fit(inline) }
+        } else {
+            let short = fit(inline);
+            if short > first + 1. {
+                fit(wide).max(first + line)
+            } else {
+                short
+            }
+        } as f32;
         if self.measured.replace(height) != height {
             update(move |chat, _| chat.editor_height = height);
         }
@@ -190,40 +297,75 @@ impl Draft {
         });
     }
 
-    fn apply(
-        &self,
-        mtm: MainThreadMarker,
-        size: CGSize,
-        name: &str,
-        value: &str,
-        line: f32,
-        submit: bool,
-    ) {
-        let (w, h) = (size.width, size.height);
-        label(mtm, &self.text, "message", name);
-        self.text.setFrame(rect(0., 0., (w - TAP).max(1.), h));
-        let line = f64::from(line);
-        let padding = ((TAP - line.ceil()) * 0.5).max(4.);
+    fn layout(&self, size: CGSize, file: bool, line: f32, expanded: bool) {
+        let (w, h) = (size.width - 2. * RIM, size.height - 2. * RIM);
+        let (leading, trailing, toolbar) = if expanded {
+            (WIDE_INSET, WIDE_INSET, TAP)
+        } else {
+            (if file { TAP } else { 0. }, TAP, 0.)
+        };
+        self.file.setFrame(rect(RIM, RIM + h - TAP, TAP, TAP));
+        self.send
+            .setFrame(rect(RIM + w - TAP, RIM + h - TAP, TAP, TAP));
+        self.mic.setFrame(self.send.frame());
+        self.stop.setFrame(self.file.frame());
+        let width = (w - leading - trailing).max(1.);
+        self.text
+            .setFrame(rect(RIM + leading, RIM, width, (h - toolbar).max(1.)));
+        let line = f64::from(line).ceil();
+        let inset = if file { 0. } else { 11. };
+        let padding = ((TAP - line) * 0.5).max(4.);
         self.text.setTextContainerInset(UIEdgeInsets {
-            top: padding,
-            bottom: padding,
-            left: 11.,
+            top: if expanded { 8. } else { padding },
+            bottom: if expanded { 2. } else { padding },
+            left: inset,
             right: 0.,
         });
-        self.hint
-            .setFrame(rect(16., padding, (w - TAP - 21.).max(0.), line.ceil()));
-        self.hint.setText(Some(&NSString::from_str(name)));
-        self.send.setFrame(rect(w - TAP, h - TAP, TAP, TAP));
+        self.hint.setFrame(rect(
+            RIM + leading + inset + 5.,
+            RIM + padding,
+            (width - inset - 10.).max(0.),
+            line,
+        ));
+    }
+
+    fn apply(&self, mtm: MainThreadMarker, model: &DraftModel) {
+        let width = self.panel.bounds().size.width - 2. * RIM;
+        let constraints = DraftConstraints {
+            inline: width - TAP - if model.attach.is_some() { TAP } else { 0. },
+            wide: width - 2. * WIDE_INSET,
+            line: model.line,
+            compact: model.compact,
+        };
+        let mut needs_measure = self.constraints.replace(Some(constraints)) != Some(constraints);
+        if self.voice.get().id().is_some() {
+            if model.dictate && model.attach == Some(true) {
+                if needs_measure {
+                    self.measure();
+                }
+                return;
+            }
+            self.cancel_voice();
+        }
+        self.show(&self.mic, model.dictate);
+        self.show(&self.send, !model.dictate);
+        self.show(&self.file, model.attach.is_some());
+        self.file.setEnabled(model.attach.unwrap_or(false));
+        label(mtm, &self.text, "message", &model.label);
+        self.hint.setText(Some(&NSString::from_str(&model.label)));
         let composing = self.text.markedTextRange().is_some();
         if self.edits.can_restore(composing) {
-            let value = NSString::from_str(value);
+            let value = NSString::from_str(&model.value);
             if !self.text.text().isEqualToString(&value) {
                 self.text.setText(Some(&value));
+                needs_measure = true;
             }
         }
         self.hint.setHidden(!self.text.text().is_empty());
-        self.send.setEnabled(submit && !composing);
-        self.measure();
+        self.send.setEnabled(model.submit && !composing);
+        if needs_measure {
+            self.measure();
+        }
     }
 }
 
@@ -327,7 +469,15 @@ impl SingleLine {
         text.setClearButtonMode(UITextFieldViewMode::WhileEditing);
         let content = panel.contentView();
         content.addSubview(&text);
-        let pair = secure.then(|| disc(mtm, "pair", "Pair this device", "arrow.right.circle.fill"));
+        let pair = secure.then(|| {
+            disc(
+                mtm,
+                "pair",
+                "Pair this device",
+                "arrow.right.circle.fill",
+                None,
+            )
+        });
         if let Some(button) = &pair {
             content.addSubview(button);
         }
@@ -445,10 +595,32 @@ define_class!(
             }
         }
 
+        #[unsafe(method(prepareMenu))]
+        fn prepare_menu(&self) {
+            // UIKit reloads the active keyboard during menu presentation.
+            // Leave a focused draft alone, but avoid waking Rune's keyboard.
+            if let Some((_, canvas)) = super::native::host(self.mtm())
+                && canvas.isFirstResponder()
+            {
+                canvas.resignFirstResponder();
+            }
+        }
+
+        #[unsafe(method(recordVoice))]
+        fn record_voice(&self) {
+            if let Item::Message(editor) = self.ivars() { editor.record(); }
+        }
+
+        #[unsafe(method(endVoice))]
+        fn end_voice(&self) {
+            if let Item::Message(editor) = self.ivars() { editor.finish(false); }
+        }
+
         #[unsafe(method(activate))]
         fn activate(&self) {
             match self.ivars() {
                 Item::Action(_, action) | Item::Toggle(_, action) => activate(*action),
+                Item::Message(editor) if editor.voice.get().id().is_some() => editor.finish(true),
                 Item::Message(editor) if editor.text.markedTextRange().is_none() => activate(Chat::submit),
                 Item::Message(_) => (),
                 Item::Single(field) => field.submit(),
@@ -495,6 +667,21 @@ impl Target {
                     editor
                         .text
                         .setDelegate(Some(ProtocolObject::from_ref(self)));
+                    editor.file.addTarget_action_forControlEvents(
+                        Some(self),
+                        sel!(prepareMenu),
+                        UIControlEvents::MenuActionTriggered,
+                    );
+                    editor.mic.addTarget_action_forControlEvents(
+                        Some(self),
+                        sel!(recordVoice),
+                        UIControlEvents::PrimaryActionTriggered,
+                    );
+                    editor.stop.addTarget_action_forControlEvents(
+                        Some(self),
+                        sel!(endVoice),
+                        UIControlEvents::PrimaryActionTriggered,
+                    );
                     press(&editor.send);
                 }
                 Item::Single(field) => {
@@ -546,7 +733,7 @@ impl Control {
                 action.expect("button action"),
             ),
             Model::Switch(_) => Item::Toggle(UISwitch::new(mtm), action.expect("switch action")),
-            Model::Draft { .. } => Item::Message(Draft::new(mtm)),
+            Model::Draft(model) => Item::Message(Draft::new(mtm, model.origin)),
             Model::Search(_) => Item::Single(SingleLine::new(mtm, false)),
             Model::Invitation { .. } => Item::Single(SingleLine::new(mtm, true)),
         };
@@ -579,8 +766,10 @@ impl Control {
         self.mounted(window)
             && match (self.target.ivars(), model) {
                 (Item::Toggle(toggle, _), Model::Switch(enabled)) => toggle.isOn() == *enabled,
-                (Item::Message(draft), Model::Draft { submit, .. }) => {
-                    draft.send.isEnabled() == (*submit && draft.text.markedTextRange().is_none())
+                (Item::Message(draft), Model::Draft(model)) => {
+                    draft.voice.get().id().is_some()
+                        || draft.send.isEnabled()
+                            == (model.submit && draft.text.markedTextRange().is_none())
                 }
                 _ => true,
             }
@@ -603,13 +792,69 @@ impl Control {
             self.host.setHidden(true);
             return;
         };
-        self.host.setFrame(rect(x, top, w, height));
+        let frame = rect(x, top, w, height);
+        let content = rect(0., y - top, w, h);
+        if let Model::Draft(draft) = model {
+            let previous = self.host.frame();
+            let file = draft.attach.is_some();
+            let line = draft.line;
+            let expanded = draft.expanded;
+            let layout = move |host: &UIView, target: &Target| {
+                host.setFrame(frame);
+                target.view().setFrame(content);
+                if let Item::Message(editor) = target.ivars() {
+                    editor.layout(bounds.size, file, line, expanded);
+                }
+            };
+            // Keyboard and rotation already own their motion. Only animate growth at a fixed bottom.
+            if !first
+                && draft.duration > 0.
+                && previous.size.width == w
+                && previous.size.height != height
+                && (previous.origin.y + previous.size.height - top - height).abs() < 1.
+            {
+                let host = self.host.clone();
+                let target = self.target.clone();
+                UIView::animateWithDuration_delay_options_animations_completion(
+                    draft.duration,
+                    0.,
+                    UIViewAnimationOptions::BeginFromCurrentState
+                        | UIViewAnimationOptions::AllowUserInteraction
+                        | UIViewAnimationOptions::CurveEaseOut,
+                    &block2::StackBlock::new(move || layout(&host, &target)),
+                    None,
+                    mtm,
+                );
+            } else {
+                layout(&self.host, &self.target);
+            }
+        } else {
+            self.host.setFrame(frame);
+            self.target.view().setFrame(content);
+        }
         self.host.setClipsToBounds(height < h);
         self.host.setHidden(false);
         self.host.setUserInteractionEnabled(!blocked);
         self.host.setAccessibilityElementsHidden(blocked, mtm);
-        self.target.view().setFrame(rect(0., y - top, w, h));
-        if first {
+        if let Item::Message(editor) = self.target.ivars()
+            && let Some(root) = window.rootViewController().and_then(|vc| vc.viewIfLoaded())
+        {
+            // UIKit presents menus through the canvas controller. Rune publishes
+            // its own accessibility list, so expose the draft beside the canvas.
+            if first {
+                root.addSubview(&self.host);
+                editor.accessibility.setUserInteractionEnabled(false);
+                let elements = NSArray::from_slice(&[&*self.host as &objc2::runtime::AnyObject]);
+                // SAFETY: the only element is a live accessibility container.
+                unsafe {
+                    editor
+                        .accessibility
+                        .setAccessibilityElements(Some(&elements), mtm)
+                };
+                window.addSubview(&editor.accessibility);
+            }
+            editor.accessibility.setFrame(frame);
+        } else if first {
             window.addSubview(&self.host);
         }
 
@@ -643,17 +888,7 @@ impl Control {
                     toggle.setOn_animated(*enabled, !first);
                 }
             }
-            (
-                Item::Message(editor),
-                Model::Draft {
-                    label,
-                    value,
-                    line,
-                    submit,
-                },
-            ) => {
-                editor.apply(mtm, bounds.size, label, value, *line, *submit);
-            }
+            (Item::Message(editor), Model::Draft(model)) => editor.apply(mtm, model),
             (Item::Single(field), Model::Search(query)) => {
                 field.layout(mtm, bounds.size, self.key, "Search messages", true);
                 if first {
@@ -672,6 +907,8 @@ impl Control {
 impl Drop for Control {
     fn drop(&mut self) {
         if let Item::Message(editor) = self.target.ivars() {
+            editor.accessibility.removeFromSuperview();
+            editor.cancel_voice();
             // SAFETY: nil clears the delegate before its owning Rust control is dropped.
             unsafe { editor.text.setDelegate(None) };
         }
