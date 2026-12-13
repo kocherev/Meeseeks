@@ -75,10 +75,18 @@ impl Owner<'_> {
     }
 }
 
+fn stop(home: &Path, mut server: Server) {
+    run(home, &["stop"]);
+    assert!(server.0.wait().unwrap().success());
+}
+
 pub fn check(available: bool) {
     let temp = memory::profile();
     let home = temp.path();
-    let server = serve(home);
+    // A forced exit skips Turso's temporary database cleanup. Match the
+    // service's PrivateTmp lifetime without putting scratch files in the profile.
+    let scratch = tempfile::tempdir().unwrap();
+    let server = start(home, cli(home).env("TMPDIR", scratch.path()).arg("serve"));
     let device = home.join("phone");
     let phone = device.to_str().unwrap();
     run(home, &["pair", phone]);
@@ -107,6 +115,8 @@ pub fn check(available: bool) {
         owner.complete(Chad, "computer-offline");
         assert_eq!(owner.inspect(Chad, Operation::Status), expected);
         assert_eq!(owner.audit(Chad), json!([]));
+        stop(home, server);
+        assert!(fs::read_dir(scratch.path()).unwrap().next().is_none());
         println!("No worker, no reservation and no fallback passed.");
         return;
     }
@@ -165,7 +175,8 @@ pub fn check(available: bool) {
     let (job, stream) = active(&server, &owner, "computer-crash");
     drop(server);
     drop(stream);
-    let _restarted = serve(home);
+    scratch.close().unwrap();
+    let restarted = serve(home);
     assert_eq!(
         query(home, &["job", &job.to_string()])["status"],
         "attention"
@@ -182,6 +193,7 @@ pub fn check(available: bool) {
     assert_eq!(held.as_array().unwrap().len(), 7);
     assert_eq!(held, query(home, &["computer", "audit", "chad"]));
     owner.saved_files();
+    stop(home, restarted);
     println!(
         "Computer grant, isolated files, long run, cancellation, revocation, lost IPC and crash recovery passed."
     );
