@@ -4,7 +4,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const HISTORY: u8 = 2;
-pub const VERSION: u8 = HISTORY;
+pub const DELEGATION: u8 = 3;
+pub const VERSION: u8 = DELEGATION;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
@@ -26,6 +27,9 @@ pub struct Grant {
     pub version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_revision: Option<i64>,
+    /// A name in an offline message must still refer to the same specialist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster_revision: Option<i64>,
 }
 
 impl Settings {
@@ -39,6 +43,7 @@ impl Settings {
             version: self.version.min(VERSION),
             capture_revision: (policy.enabled && (1..=self.revision).contains(&policy.revision))
                 .then_some(policy.revision),
+            roster_revision: None,
         })
     }
 

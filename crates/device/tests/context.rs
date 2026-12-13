@@ -33,7 +33,8 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         grant,
         Grant {
-            version: 2,
+            version: 3,
+            roster_revision: None,
             capture_revision: Some(2)
         }
     );
@@ -54,7 +55,8 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         settings.grant(id),
         Some(Grant {
-            version: 2,
+            version: 3,
+            roster_revision: None,
             capture_revision: None
         })
     );
@@ -233,7 +235,7 @@ async fn disabled_initial_policies_survive_reopening_and_follow_the_next_roster(
     assert_eq!(sent[0]["agent"], json!(id));
     assert_eq!(
         sent[0]["context"],
-        json!({"version":2,"capture_revision":1})
+        json!({"version":3,"capture_revision":1})
     );
     assert!(sent[0].get("agent_tools").is_none());
     Ok(())
@@ -282,6 +284,73 @@ async fn an_offline_turn_never_gains_another_agents_or_a_later_capture_grant() -
     assert_eq!(fresh[0]["context"]["capture_revision"], 1);
     assert!(fresh[0].get("agent_tools").is_none());
     assert_eq!(fresh[1]["context"], json!({"version":1}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_fresh_main_chat_receives_a_grant_tied_to_the_roster_seen_at_enqueue() -> Result<()> {
+    let mut server = Server::start().await?;
+    let page_at = |version, revision| {
+        let mut next = page();
+        next["context"]["version"] = json!(version);
+        next["context"]["revision"] = json!(revision + 1);
+        next["roster"]["revision"] = json!(revision);
+        next
+    };
+    *server.reply.lock().unwrap() = page_at(2, 2);
+    {
+        let device = server.device().await?;
+        device.sync(false).await?;
+        device.queue("Ask Sales to check A").await?;
+    }
+    *server.reply.lock().unwrap() = page_at(3, 2);
+    {
+        let device = server.device().await?;
+        assert_eq!(device.sync(false).await?["sent"], 1);
+        let sent = server.submissions();
+        assert_eq!(sent[0]["agent_tools"], 1);
+        assert_eq!(
+            sent[0]["context"],
+            json!({"version":2,"capture_revision":1})
+        );
+        device.queue("Ask Sales to check B").await?;
+        device
+            .enqueue_for(Agent::Sales, "Ask Chad to check C", None)
+            .await?;
+        device.queue("data.md\nAsk Sales to check D").await?;
+    }
+    // A rollback blocks protected work, even when the old service supports memory.
+    *server.reply.lock().unwrap() = page_at(2, 2);
+    {
+        let device = server.device().await?;
+        assert_eq!(device.sync(false).await?["sent"], 1);
+        let sent = server.submissions();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].get("context").is_none());
+        assert!(sent[0].get("agent_tools").is_none());
+    }
+    let mut changed = page_at(4, 3);
+    changed["roster"]["main"] = json!("sales");
+    *server.reply.lock().unwrap() = changed;
+    let device = server.device().await?;
+    assert_eq!(device.sync(false).await?["sent"], 2);
+    let sent = server.submissions();
+    assert_eq!(sent[0]["agent_tools"], 2);
+    assert_eq!(
+        sent[0]["context"],
+        json!({"version":3,"capture_revision":1,"roster_revision":2})
+    );
+    assert_eq!(sent[1]["context"], json!({"version":3}));
+    assert!(sent[1].get("agent_tools").is_none());
+    device.queue("Ask Chad to check E").await?;
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let fresh = server.submissions();
+    assert_eq!(fresh[0]["agent"], "sales");
+    assert_eq!(fresh[0]["agent_tools"], 2);
+    assert_eq!(
+        fresh[0]["context"],
+        json!({"version":3,"roster_revision":3})
+    );
     Ok(())
 }
 

@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 mod continuity;
 #[path = "conversation_memory.rs"]
 mod conversation_memory;
+#[path = "delegation.rs"]
+mod delegation;
 #[path = "mcp.rs"]
 mod mcp;
 #[path = "memory.rs"]
@@ -735,6 +737,7 @@ fn agents() {
 }
 
 pub fn check() {
+    delegation::check();
     continuity::check();
     roster_checks::check();
     roster_checks::chat();

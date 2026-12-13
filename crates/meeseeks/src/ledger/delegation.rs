@@ -31,6 +31,7 @@ pub struct Delegation {
     pub main: Agent,
     pub target: Agent,
     pub device: Option<String>,
+    pub roster_revision: i64,
     pub peer: i64,
     pub review: Option<i64>,
     pub due: i64,
@@ -57,7 +58,11 @@ impl Delegation {
 
 pub(super) async fn install(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS delegations(
+        "CREATE TABLE IF NOT EXISTS delegation_grants(
+            job INTEGER PRIMARY KEY REFERENCES chat_grants(job),
+            revision INTEGER NOT NULL CHECK(revision>0)
+        );
+        CREATE TABLE IF NOT EXISTS delegations(
             source INTEGER PRIMARY KEY REFERENCES chat_grants(job),
             peer INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
             review INTEGER UNIQUE REFERENCES jobs(id),
@@ -72,9 +77,11 @@ pub(super) async fn install(db: &Connection) -> Result<()> {
 }
 
 // The current child's job status is the only record of whether the link is closed.
-const LINKS: &str = "SELECT d.source,s.agent,p.agent,a.device,d.peer,d.review,d.due,w.status
+const LINKS: &str =
+    "SELECT d.source,s.agent,p.agent,a.device,d.peer,d.review,d.due,w.status,g.revision
     FROM delegations d JOIN jobs s ON s.id=d.source JOIN jobs p ON p.id=d.peer
     JOIN reminder_actions a ON a.job=d.source
+    JOIN delegation_grants g ON g.job=d.source
     JOIN jobs w ON w.id=coalesce(d.review,d.peer)";
 
 fn link(row: Row) -> Result<Delegation> {
@@ -83,6 +90,7 @@ fn link(row: Row) -> Result<Delegation> {
         main: row.get::<String>(1)?.parse()?,
         target: row.get::<String>(2)?.parse()?,
         device: row.get(3)?,
+        roster_revision: row.get(8)?,
         peer: row.get(4)?,
         review: row.get(5)?,
         due: row.get(6)?,
@@ -152,9 +160,15 @@ async fn start(
         .query(
             "SELECT j.agent FROM jobs j JOIN chat_grants c ON c.job=j.id
              JOIN reminder_actions a ON a.job=j.id
-             WHERE j.id=?1 AND j.status='running' AND c.tools>=?2
+             JOIN delegation_grants g ON g.job=j.id
+             JOIN context_grants x ON x.job=j.id
+             WHERE j.id=?1 AND j.status='running' AND c.tools>=?2 AND x.version>=?3
              AND j.request NOT GLOB 'delegation:*'",
-            (source, i64::from(VERSION)),
+            (
+                source,
+                i64::from(VERSION),
+                i64::from(meeseeks_device::context::DELEGATION),
+            ),
         )
         .await?
         .next()
@@ -373,14 +387,19 @@ impl Ledger {
              AND NOT EXISTS(
                 SELECT 1 FROM delegations d JOIN jobs s ON s.id=d.source
                 JOIN chat_grants c ON c.job=d.source JOIN reminder_actions a ON a.job=d.source
+                JOIN delegation_grants g ON g.job=d.source JOIN context_grants x ON x.job=d.source
                 JOIN jobs p ON p.id=d.peer
-                WHERE d.due>?1 AND c.tools>=?2 AND p.agent!=s.agent
+                WHERE d.due>?1 AND c.tools>=?2 AND x.version>=?3 AND p.agent!=s.agent
                 AND p.request='delegation:peer:'||d.source
                 AND ((d.review IS NULL AND d.peer=jobs.id AND
                      (s.status='complete' OR (s.status='running' AND jobs.status='queued')))
                   OR (d.review=jobs.id AND s.status='complete' AND p.status='complete'
                      AND jobs.agent=s.agent AND jobs.request='delegation:review:'||d.source)))",
-                (now_ms, i64::from(VERSION)),
+                (
+                    now_ms,
+                    i64::from(VERSION),
+                    i64::from(meeseeks_device::context::DELEGATION),
+                ),
             )
             .await?;
         Ok(count.try_into()?)

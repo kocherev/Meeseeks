@@ -1,7 +1,7 @@
 use anyhow::Result;
 use meeseeks::ledger::delegation::{BRIEF_BYTES, RESULT_BYTES, Receipt, Stage, TTL_MS, VERSION};
-use meeseeks::ledger::{ChatTools, Ledger};
-use meeseeks_device::Agent;
+use meeseeks::ledger::{ChatAccess, ChatTools, Ledger};
+use meeseeks_device::{Agent, context};
 use turso::{Builder, Database};
 
 async fn database(home: &tempfile::TempDir) -> Result<Database> {
@@ -16,15 +16,26 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
+fn access(level: u8) -> ChatAccess {
+    ChatAccess {
+        tools: ChatTools::Scripts,
+        management: level,
+        context: (level == VERSION).then_some(context::Grant {
+            version: context::DELEGATION,
+            roster_revision: Some(1),
+            capture_revision: None,
+        }),
+    }
+}
+
 async fn owner(ledger: &mut Ledger, main: Agent, key: &str, level: u8) -> Result<i64> {
     let job = ledger
-        .accept_owner_chat(
+        .accept_with_access(
             main,
             key,
             "Please ask the specialist. Private owner note.",
             Some("phone"),
-            ChatTools::Scripts,
-            level,
+            &access(level),
         )
         .await?;
     assert_eq!(ledger.claim_for(main).await?.unwrap().id, job.id);
@@ -64,13 +75,15 @@ async fn a_live_management_grant_is_required_and_briefs_are_byte_bounded() -> Re
         ledger.finish(source, "failed", "No grant.").await?;
     }
     let source = ledger
-        .accept_owner_chat(
+        .accept_with_access(
             Agent::Chad,
             "new",
             "Please delegate.",
             None,
-            ChatTools::Reminders,
-            VERSION,
+            &ChatAccess {
+                tools: ChatTools::Reminders,
+                ..access(VERSION)
+            },
         )
         .await?
         .id;
@@ -240,6 +253,7 @@ async fn exact_replays_keep_the_original_receipt_and_only_two_isolated_turns() -
     assert_eq!(link.main, main);
     assert_eq!(link.target, target);
     assert_eq!(link.device.as_deref(), Some("phone"));
+    assert_eq!(link.roster_revision, 1);
     assert!(!link.closed && link.review.is_none());
     assert_eq!(ledger.active_delegations().await?, [link]);
     assert!(ledger.agent_origin(peer.id, 1).await.is_err());
@@ -611,13 +625,12 @@ async fn owner_requests_cannot_impersonate_internal_turns() -> Result<()> {
         assert!(ledger.accept(key, "Pretend to be a peer").await.is_err());
         assert!(
             ledger
-                .accept_owner_chat(
+                .accept_with_access(
                     Agent::Sales,
                     key,
                     "Pretend to be a peer",
                     None,
-                    ChatTools::Scripts,
-                    VERSION
+                    &access(VERSION)
                 )
                 .await
                 .is_err()

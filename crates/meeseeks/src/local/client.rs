@@ -425,10 +425,18 @@ async fn submit(
         .await?;
         let capture: meeseeks::memory::Capture =
             serde_json::from_value(settings["capture"].clone())?;
-        command.with_context(meeseeks_device::context::Grant {
-            version: meeseeks_device::context::VERSION,
-            capture_revision: capture.enabled.then_some(capture.revision),
-        })
+        // Older servers offered memory settings before advertising newer tools.
+        let version = settings["context_version"]
+            .as_u64()
+            .and_then(|v| v.try_into().ok())
+            .unwrap_or(1);
+        command
+            .with_context(meeseeks_device::context::Grant {
+                version,
+                capture_revision: capture.enabled.then_some(capture.revision),
+                roster_revision: None,
+            })
+            .with_delegation(&roster)
     } else {
         command
     };

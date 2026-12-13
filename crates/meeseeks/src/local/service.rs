@@ -555,7 +555,7 @@ impl Service {
                         gateway::ClientError::Changed
                     );
                     ensure!(
-                        *agent_tools <= 1
+                        *agent_tools <= meeseeks::ledger::delegation::VERSION
                             && ((*agent_tools == 0 && context.is_none()) || *reminder_tools),
                         "Unsupported chat capabilities."
                     );
@@ -593,16 +593,7 @@ impl Service {
                         } else {
                             ChatTools::Reminders
                         };
-                        let authority = if store.roster.main == *agent {
-                            *agent_tools
-                        } else {
-                            0
-                        };
-                        let access = ChatAccess {
-                            tools,
-                            management: authority,
-                            context: store.permitted_context(*agent, *context)?,
-                        };
+                        let access = store.chat_access(*agent, tools, *agent_tools, *context)?;
                         store
                             .ledger
                             .accept_with_access(*agent, request, prompt, device, &access)

@@ -7,6 +7,40 @@ use meeseeks::memory::{Action, Origin, Reason};
 use meeseeks_device::context::{Grant, Policy, Settings, VERSION};
 
 impl Store {
+    pub(super) fn chat_access(
+        &self,
+        agent: Agent,
+        tools: ChatTools,
+        requested: u8,
+        grant: Option<Grant>,
+    ) -> Result<ChatAccess> {
+        let mut context = self.permitted_context(agent, grant)?;
+        let mut management = if self.roster.main == agent {
+            requested
+        } else {
+            0
+        };
+        if requested == meeseeks::ledger::delegation::VERSION {
+            let pin = context
+                .as_mut()
+                .filter(|g| {
+                    g.version >= meeseeks_device::context::DELEGATION
+                        && g.roster_revision.is_some_and(|r| r > 0)
+                })
+                .context("Delegation needs a supported context and a known roster.")?;
+            if management == 0 || pin.roster_revision != Some(self.roster.revision) {
+                // Preserve ordinary chat across an edit without authorizing a new recipient.
+                management = management.min(1);
+                pin.roster_revision = None;
+            }
+        }
+        Ok(ChatAccess {
+            tools,
+            management,
+            context,
+        })
+    }
+
     pub(super) fn context_settings(&self) -> Result<Settings> {
         let mut revision = self.roster.revision;
         let mut agents = Vec::with_capacity(self.roster.agents.len());
