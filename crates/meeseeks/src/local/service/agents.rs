@@ -1,5 +1,6 @@
 //! The roster and the ledger share the service lock. A submit cannot slip past an archive.
 use super::*;
+use meeseeks::{roster::Starter, skills};
 use meeseeks_device::roster::{Action, Receipt};
 use std::collections::hash_map::Entry;
 
@@ -16,12 +17,13 @@ impl Store {
         request: &str,
         revision: i64,
         action: &Action,
-    ) -> Result<Receipt> {
+        starter: Option<Starter<'_>>,
+    ) -> Result<(Receipt, Option<skills::Receipt>)> {
         let home = &self.profile.home;
-        let (result, current) = self
+        let (result, current, skill) = self
             .profile
             .registry
-            .apply_prepared(request, revision, action, |agent| {
+            .apply_with_starter(request, revision, action, starter, |agent| {
                 crate::state::workspace(home, agent).map(|_| ())
             })
             .await?;
@@ -35,7 +37,7 @@ impl Store {
                 self.wake(old_main);
             }
         }
-        Ok(result)
+        Ok((result, skill))
     }
 }
 
@@ -88,6 +90,32 @@ impl Service {
 }
 
 impl Service {
+    async fn starter<'a>(
+        &self,
+        store: &mut Store,
+        thread: &str,
+        turn: &str,
+        expected: i64,
+        skill: &'a skills::InitialSkill,
+    ) -> Result<Starter<'a>> {
+        self.check_external_policy(store).await?;
+        self.refresh_computer(store).await?;
+        let (job, grant) = store.context_turn(thread, turn).await?;
+        ensure!(
+            grant.version >= meeseeks_device::context::CAPABILITIES
+                && grant.roster_revision == Some(expected),
+            "Send a fresh message with current roster and library access."
+        );
+        store.library_call(job.agent)?;
+        // Success expires this turn's grant. Only the original linked receipts
+        // can be returned if the reply was lost or another policy has changed.
+        Ok(Starter {
+            main: job.agent,
+            skill,
+            replay_only: grant.capability_revision.is_none() || expected != store.roster.revision,
+        })
+    }
+
     pub(super) async fn agent_tool(
         &self,
         store: &mut Store,
@@ -96,8 +124,13 @@ impl Service {
         args: &Value,
     ) -> Result<Value> {
         let job = store.active_chat(thread, turn).await?;
+        let level = if args.get("initial_skill").is_some() {
+            meeseeks::ledger::delegation::VERSION
+        } else {
+            1
+        };
         store
-            .verify_origin(store.ledger.agent_origin(job.id, 1).await?)
+            .verify_origin(store.ledger.agent_origin(job.id, level).await?)
             .await?;
         ensure!(
             job.agent == store.roster.main,
@@ -130,6 +163,20 @@ impl Service {
             _ => {}
         }
 
+        let initial = if verb == "create" {
+            let Ok(skill) = call
+                .remove("initial_skill")
+                .map(skills::InitialSkill::deserialize)
+                .transpose()
+            else {
+                return Ok(rejected(
+                    "Use one reviewed catalog skill with its exact version and library revision.",
+                ));
+            };
+            skill
+        } else {
+            None
+        };
         let (expected, action) = if verb == "approve_soul" {
             let proposal = args["proposal"].as_i64().context("Specify a proposal.")?;
             if call.len() != 2
@@ -177,11 +224,28 @@ impl Service {
             }
             (expected, action)
         };
+        if let Action::Create { name, .. } = &action
+            && !skills::intent::allows_creation(&job.prompt, &store.roster, name, initial.as_ref())
+        {
+            return Ok(rejected(
+                "Ask the owner to name the new agent and one catalog skill in a single request. Do not retry without the requested skill.",
+            ));
+        }
+        let starter = if let Some(skill) = initial.as_ref() {
+            Some(self.starter(store, thread, turn, expected, skill).await?)
+        } else {
+            None
+        };
         let result = store
-            .edit(&format!("chat.{}", job.id), expected, &action)
+            .edit(&format!("chat.{}", job.id), expected, &action, starter)
             .await;
-        let receipt = match result {
+        let (receipt, skill) = match result {
             Ok(saved) => saved,
+            Err(_) if starter.is_some() => {
+                return Ok(rejected(
+                    "No new agent and skill confirmed. Check the name, edition, group and both revisions. Ask before retrying.",
+                ));
+            }
             Err(_) if store.roster.revision != expected => {
                 return Ok(rejected(
                     "The roster changed. Read it again and ask before repeating a change.",
@@ -193,16 +257,24 @@ impl Service {
                 ));
             }
         };
-        store
-            .reconcile_library(Some((
-                job.id,
-                "The roster change was saved. I will use the updated role in the next message.",
-            )))
-            .await?;
+        let mut saved = json!({"saved":true,"receipt":receipt,"profile":store.roster.profile(receipt.agent),"main":store.roster.main});
+        if let Some(skill) = skill {
+            self.refresh_after_change(store, Some(job.id)).await?;
+            store
+                .ledger
+                .bind_source(job.id, &meeseeks::ledger::LibrarySource::Management)
+                .await?;
+            saved["initial_skill"] = serde_json::to_value(skill)?;
+        } else {
+            store
+                .reconcile_library(Some((
+                    job.id,
+                    "The roster change was saved. I will use the updated role in the next message.",
+                )))
+                .await?;
+        }
         self.announce_roster();
-        confirmed(
-            &json!({"saved":true,"receipt":receipt,"profile":store.roster.profile(receipt.agent),"main":store.roster.main}),
-        )
+        confirmed(&saved)
     }
 }
 

@@ -70,7 +70,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) async fn refresh_after_change(
+    pub(in crate::local::service) async fn refresh_after_change(
         &self,
         store: &mut Store,
         own_edit: Option<i64>,

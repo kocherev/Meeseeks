@@ -428,8 +428,13 @@ impl Service {
                                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
                         "Invalid roster request ID."
                     );
-                    let receipt = store
-                        .edit(&format!("owner.{request}"), *expected_revision, action)
+                    let (receipt, _) = store
+                        .edit(
+                            &format!("owner.{request}"),
+                            *expected_revision,
+                            action,
+                            None,
+                        )
                         .await
                         .map_err(|err| {
                             if *expected_revision != store.roster.revision {

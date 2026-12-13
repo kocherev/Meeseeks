@@ -217,6 +217,41 @@ pub(super) fn chat() {
     );
 }
 
+pub(super) const STARTER: &str =
+    "Create Alex to compare supplier quotes with the Quote Comparison skill in Pricing.";
+
+pub(super) fn starter() {
+    let temp = memory::profile();
+    let home = temp.path();
+    let server = serve(home);
+    let job = query(home, &["submit", STARTER]);
+    let answer = run(home, &["wait", &job["id"].to_string()]);
+    assert!(answer.contains("answered team-starter"), "{answer}");
+    drop(server);
+    let _restart = serve(home);
+    let roster = query(home, &["agents"]);
+    assert_eq!(roster["revision"], 2);
+    let alex = &roster["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "Alex")
+        .unwrap()["id"];
+    let skills = &query(home, &["skills", "list"])["snapshot"];
+    assert_eq!(skills["revision"], 1);
+    assert_eq!(
+        skills["assignments"],
+        json!([{"agent":alex,"id":"quote-comparison","version":"1.0.0","group":"Pricing","enabled":true}])
+    );
+    let audit = query(home, &["skills", "audit"]);
+    assert_eq!(audit.as_array().unwrap().len(), 1);
+    assert_eq!(audit[0]["actor"], "chad");
+    assert_eq!(audit[0]["agent"], *alex);
+    println!(
+        "One owner request created Alex with Quote Comparison in Pricing. A repeated call and restart preserved one assignment."
+    );
+}
+
 pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
     if let Some(suffix @ ("revoked" | "moving")) = turn.strip_prefix("team-") {
         fs::write(home.join(turn), b"").unwrap();
@@ -236,6 +271,24 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
         ],
     );
     let args = match turn {
+        "team-starter" => {
+            let parse = |reply: Value| -> Value {
+                assert_ne!(reply["isError"], true, "{reply}");
+                serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+            };
+            let roster = parse(client.invoke("agents", thread, turn, &json!({"action":"list"})));
+            let library =
+                parse(client.invoke("library", thread, turn, &json!({"action":"catalog"})));
+            let skill = library["catalog"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == "quote-comparison")
+                .unwrap();
+            json!({"action":"create","expected_revision":roster["revision"],"name":"Alex","role":"Sourcing",
+                "soul":"Compare supplied quotes.","initial_skill":{"id":skill["id"],"version":skill["version"],
+                    "expected_revision":library["revision"],"group":"Pricing"}})
+        }
         "team-create" => {
             json!({"action":"create","expected_revision":1,"name":"Alex","role":"Sourcing","soul":"Compare quotes."})
         }
@@ -270,6 +323,16 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
             assert_eq!(value["revision"], 4);
         } else {
             assert_eq!(value["saved"], true);
+            if turn == "team-starter" {
+                assert_eq!(value["initial_skill"]["agent"], value["receipt"]["agent"]);
+                assert_eq!(value["initial_skill"]["group"], "Pricing");
+                assert_eq!(
+                    client.invoke("library", thread, turn, &json!({"action":"catalog"}))["isError"],
+                    true
+                );
+            } else {
+                assert!(value.get("initial_skill").is_none());
+            }
         }
         assert_eq!(client.invoke("agents", thread, turn, &args), result);
     }

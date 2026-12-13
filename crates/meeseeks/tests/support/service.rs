@@ -748,6 +748,7 @@ pub fn check() {
     continuity::check();
     roster_checks::check();
     roster_checks::chat();
+    roster_checks::starter();
     conversation_memory::check();
     reminders::conversation();
     reminders::tasks();
@@ -1017,6 +1018,8 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             &memory_turn
         } else if matches!(prompt, library::ADD | library::REMOVE | library::DISABLE) {
             "library-owner-change"
+        } else if prompt == roster_checks::STARTER {
+            "team-starter"
         } else if prompt == "Approve Soul 2" {
             "team-approve"
         } else if prompt == reminders::ASK {
