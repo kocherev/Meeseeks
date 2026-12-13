@@ -2,7 +2,7 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.11** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
+**Core v0.0.12** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
 
 | Path | Authority |
 | --- | --- |
@@ -28,6 +28,10 @@ A new plain chat message can carry `reminder_tools`, `task_tools` and `script_to
 At execution Core checks the device that last authorized the task. Revocation stops new runs and requests cancellation of active ones. Review the [schedule](scheduling.md) on a paired device. A stopped run can have effects that need review.
 
 A completed check can advance a device’s history without showing a message. A `hidden` event applies only to a completed scheduled run. It removes the pending row and keeps the sequence number. A failure cannot be hidden. Clients without this option can show the saved status.
+
+## History access
+
+A server that reports `context.version` of 2 or later supports [source lookup](continuity.md) in normal chat. The header remains `x-meeseeks-context: 1`. Use the lesser of the client and server protocol versions for each new grant. Retain the queued version when resending. A version 1 grant can still use memory. It cannot read previous messages. Tool responses stay inside the private model turn. Message numbers in the answer refer to the same job IDs as the local timeline. Treat model-generated citations as unverified until checked against that agent’s original text.
 
 ## Memory controls
 
