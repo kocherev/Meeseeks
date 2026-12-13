@@ -113,7 +113,7 @@ impl Chat {
                     return;
                 }
                 self.reveal = Some(link);
-                self.reveal_message(tx, false);
+                self.reveal_message(tx, None);
                 if self.latest.paired && self.session.is_some() {
                     self.dispatch(Command::Retry);
                 }

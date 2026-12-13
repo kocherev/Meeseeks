@@ -4,6 +4,74 @@ use serde_json::json;
 use tokio::time::timeout;
 
 #[tokio::test]
+async fn an_alert_waits_for_the_inbox_and_only_switches_to_a_visible_job() -> Result<()> {
+    async fn locate(chat: &mut Conversation, device: &Device, id: i64) -> Result<Snapshot> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(Command::Locate(id)).unwrap();
+        drop(tx);
+        let (out, mut views) = mpsc::unbounded_channel();
+        chat.listen(device, &mut rx, &move |s| out.send(s).unwrap())
+            .await?;
+        let view = views.try_recv()?;
+        assert_eq!(view.located, Some(id));
+        Ok(view)
+    }
+
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("replica");
+    pairing::local(&dir, home.path())?;
+    let device = Device::open(&dir).await?;
+    device.remember_agents(&Agent::ALL).await?;
+    device.draft_for(Agent::Sales, "Sales draft").await?;
+    device.draft_for(Agent::Chad, "Chad draft").await?;
+    let task = |seq, id, hidden| crate::Change {
+        seq,
+        hidden,
+        job: Job {
+            id,
+            agent: Agent::Sales,
+            request: format!("reminder:task:1:1:{seq}"),
+            prompt: "Check totals".into(),
+            status: "complete".into(),
+            output: "Checked".into(),
+            has_image: false,
+        },
+    };
+    device.apply(vec![task(1, 10, true)]).await?;
+    let sent = device.queue("Later message").await?;
+    let key = sent["request"].as_str().unwrap();
+    device
+        .acknowledge(key, json!({"request":key,"id":12}))
+        .await?;
+    drop(device);
+
+    let device = Device::open(&dir).await?;
+    let mut chat = Conversation::open(&device).await?;
+    assert!(device.apply(vec![task(3, 13, false)]).await?);
+    let pending = locate(&mut chat, &device, 11).await?;
+    assert_eq!(pending.location, JobLocation::AwaitingSync);
+    assert_eq!(pending.agent, Agent::Chad);
+    assert_eq!(pending.jobs[0].id, Some(12));
+    for missing in [9, 10] {
+        let unavailable = locate(&mut chat, &device, missing).await?;
+        assert_eq!(unavailable.location, JobLocation::Unavailable);
+        assert_eq!(unavailable.agent, Agent::Chad);
+    }
+    device.apply(vec![task(2, 11, false)]).await?;
+    let sales = locate(&mut chat, &device, 11).await?;
+    assert_eq!(sales.location, JobLocation::Found);
+    assert_eq!(sales.agent, Agent::Sales);
+    assert_eq!(sales.draft, "Sales draft");
+    assert_eq!(sales.jobs.len(), 1);
+    assert_eq!(sales.jobs[0].id, Some(11));
+    let chad = locate(&mut chat, &device, 12).await?;
+    assert_eq!(chad.location, JobLocation::Found);
+    assert_eq!(chad.agent, Agent::Chad);
+    assert_eq!(chad.draft, "Chad draft");
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_offline_opt_out_survives_restart_until_the_server_confirms_it() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = home.path().join("replica");

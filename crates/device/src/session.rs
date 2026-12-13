@@ -48,6 +48,14 @@ pub enum OwnerError {
 
 pub use OwnerError as RosterError;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JobLocation {
+    #[default]
+    AwaitingSync,
+    Found,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub agent: Agent,
@@ -65,6 +73,8 @@ pub struct Snapshot {
     pub activity: Option<Vec<(Agent, crate::Activity)>>,
     pub selected: Option<Agent>,
     pub located: Option<i64>,
+    /// The result of this snapshot's one-shot Locate receipt, when present.
+    pub location: JobLocation,
     pub paired: bool,
     pub commands: crate::Commands,
     pub sent: Option<String>,
@@ -739,6 +749,9 @@ impl Conversation {
                         self.view.located = Some(id);
                         if let Some(agent) = device.agent_for_job(id).await? {
                             self.select(device, agent).await?;
+                            self.view.location = JobLocation::Found;
+                        } else if device.inbox_reached(id).await? {
+                            self.view.location = JobLocation::Unavailable;
                         } else {
                             self.follow = false;
                             self.next = Instant::now();
@@ -957,6 +970,7 @@ impl Conversation {
             self.view.send_failed = false;
             self.view.selected = None;
             self.view.located = None;
+            self.view.location = JobLocation::default();
         }
     }
 }

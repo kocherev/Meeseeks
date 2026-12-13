@@ -281,8 +281,9 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT agent FROM inbox WHERE job=?1
-             UNION ALL SELECT agent FROM outbox WHERE job=?1 LIMIT 1",
+                "SELECT agent FROM inbox WHERE job=?1 AND result IS NOT NULL
+             UNION ALL SELECT agent FROM outbox WHERE job=?1
+                AND NOT EXISTS (SELECT 1 FROM inbox WHERE job=?1) LIMIT 1",
                 [id],
             )
             .await?;
@@ -290,6 +291,18 @@ impl Device {
             .await?
             .map(|row| row.get::<String>(0)?.parse())
             .transpose()
+    }
+
+    // Core records each new job in the event stream on insert. Only the inbox
+    // advances in order. A newer outbox receipt can arrive before earlier jobs.
+    pub(crate) async fn inbox_reached(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .db
+            .query("SELECT 1 FROM inbox WHERE job>=?1 LIMIT 1", [id])
+            .await?
+            .next()
+            .await?
+            .is_some())
     }
 
     pub async fn preferences(&self) -> Result<(String, bool)> {
