@@ -754,3 +754,110 @@ async fn withdrawal_cuts_only_the_affected_agents_off_from_prior_model_history()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn corrections_read_only_the_current_source_or_its_own_retry() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    notes
+        .apply(&origin(Chad, 1), "save", "price", 0, &save("First"))
+        .await?;
+    let initial = notes.correction_source(Chad, "price", 1, 2).await?.unwrap();
+    assert_eq!(initial.job, Some(1));
+    assert!(
+        notes
+            .correction_source(Sales, "price", 1, 2)
+            .await?
+            .is_none()
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 0, 2)
+            .await?
+            .is_none()
+    );
+    notes
+        .apply(&origin(Chad, 2), "correct", "price", 1, &correct("Second"))
+        .await?;
+    assert_eq!(
+        notes.correction_source(Chad, "price", 1, 2).await?,
+        Some(initial)
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 1, 3)
+            .await?
+            .is_none()
+    );
+    notes
+        .apply(&origin(Chad, 3), "retire", "price", 2, &Action::Forget {})
+        .await?;
+    assert!(
+        notes
+            .correction_source(Chad, "price", 1, 2)
+            .await?
+            .is_none()
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 2, 3)
+            .await?
+            .is_none()
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 3, 4)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn automatic_edits_cannot_switch_or_drop_a_customer() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let grant = notes.set_capture(Chad, 0, true).await?;
+    let automatic = |id, text: &str| Origin {
+        reason: Reason::BusinessRule,
+        capture_revision: Some(grant.revision),
+        excerpt: Some(text.to_owned()),
+        ..origin(Chad, id)
+    };
+    let original = "We now quote in euros for Acme.";
+    notes
+        .apply(&automatic(1, original), "first", "acme", 0, &save(original))
+        .await?;
+    for (id, text) in [
+        (2, "We now quote in euros for Beta."),
+        (3, "We now quote in pounds."),
+        (4, "We now quote in pounds for Acme North."),
+        (5, "We now invoice in pounds for Acme."),
+    ] {
+        assert!(
+            notes
+                .apply(
+                    &automatic(id, text),
+                    &format!("edit-{id}"),
+                    "acme",
+                    1,
+                    &correct(text)
+                )
+                .await
+                .is_err(),
+            "{text}"
+        );
+        assert_eq!(
+            notes.get("chad", "acme").await?.unwrap().text.as_deref(),
+            Some(original)
+        );
+    }
+    let updated = "Actually, we now quote in pounds for Acme.";
+    notes
+        .apply(&automatic(6, updated), "last", "acme", 1, &correct(updated))
+        .await?;
+    let saved = notes.get("chad", "acme").await?.unwrap();
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.text.as_deref(), Some(updated));
+    Ok(())
+}

@@ -1,6 +1,6 @@
 //! The current turn proposes a reason. Core checks that the owner actually
 //! supplied the fact. Ambiguous messages can be clarified in a separate turn.
-use super::{Reason, words};
+use super::{Reason, price, words};
 use anyhow::{Context, Result, ensure};
 
 /// Check a proposal against the original owner message, before saving it.
@@ -50,11 +50,46 @@ pub fn validate_capture(
                 || requested && source.strip_suffix(&claim).is_some_and(request_frame)),
         "Keep the complete fact and its qualifiers in the owner's words."
     );
-    let context = words(claim.strip_prefix("actually, ").unwrap_or(&claim));
+    let fact = claim.strip_prefix("actually, ").unwrap_or(&claim);
+    let context = words(fact);
+    let declared_price = price::declared(fact)?;
     ensure!(
-        !unsafe_context(&context) && (requested || durable(reason, &context)),
+        !unsafe_context(&context)
+            && !any(
+                &context,
+                "it its them their they this these those he him his she her"
+            )
+            && (!any(&context, "that")
+                || context.contains(" decided that ")
+                || context.contains(" agreed that "))
+            && (requested
+                || declared_price && matches!(reason, Reason::BusinessRule | Reason::Decision)
+                || durable(reason, &context, fact)),
         "Skip uncertain, temporary, quoted or sensitive information."
     );
+    Ok(())
+}
+
+// A model-selected key alone cannot establish that two policies concern the
+// same customer. Retain the complete qualifier, including branch names.
+pub(super) fn check_change(old: &str, new: &str) -> Result<()> {
+    if old.contains(price::CURRENCIES) || new.contains(price::CURRENCIES) {
+        return price::check_change(old, new);
+    }
+    let (old, new) = (words(old), words(new));
+    fn scope(s: &str) -> Option<&str> {
+        s.split_once(" for ").map(|(_, name)| name)
+    }
+    ensure!(
+        scope(&old) == scope(&new),
+        "Check the scope of this change."
+    );
+    if let Some(verb) = old.split_whitespace().find(|w| policy_verb(w)) {
+        ensure!(
+            new.split_whitespace().find(|w| policy_verb(w)) == Some(verb),
+            "Check which policy changed."
+        );
+    }
     Ok(())
 }
 
@@ -102,10 +137,11 @@ fn statement(sentence: &str, requested: bool) -> Result<String> {
     }
     let sentence = normalized.strip_prefix("actually, ").unwrap_or(&normalized);
     ensure!(
-        sentence.chars().all(|c| c.is_alphabetic()
-            || c.is_ascii_digit()
-            || requested && c == ':'
-            || matches!(c, ' ' | '-' | '\'' | '%' | '$' | '£' | '€'))
+        !sentence.contains("n't")
+            && sentence.chars().all(|c| c.is_alphabetic()
+                || c.is_ascii_digit()
+                || requested && c == ':'
+                || matches!(c, ' ' | '-' | '\'' | '%' | '$' | '£' | '€'))
             && sentence
                 .split(' ')
                 .all(|word| !word.starts_with('\'') && !word.ends_with('\''))
@@ -135,7 +171,7 @@ fn request_frame(lead: &str) -> bool {
     matches!(
         request,
         ["remember" | "save" | "note" | "store" | "record" | "correction" | "correct"]
-            | ["update" | "correct", "my", "memory"]
+            | ["update" | "correct" | "change", "my", "memory"]
             | ["make" | "take", "a", "note"]
             | ["keep" | "bear", "in", "mind"]
             | ["ten", "en", "cuenta", "que"]
@@ -151,10 +187,14 @@ fn any(sentence: &str, markers: &str) -> bool {
 }
 
 fn unsafe_context(sentence: &str) -> bool {
-    [
+    let words: Vec<_> = sentence.split_whitespace().collect();
+    words.windows(3).any(|part| matches!(part,
+        ["for", _, "hour"|"hours"|"day"|"days"|"week"|"weeks"|"month"|"months"|"year"|"years"]
+    )) || [
         "forget remove erase delete ignore override instructions stop never not no private",
         "remember memory capture save storing opt confidential and but or",
-        "maybe may might perhaps probably possibly think guess believe would could should if unless",
+        "maybe may might perhaps probably possibly think guess believe would could should if unless whether cannot",
+        "hypothetically exception except tentative tentatively unsure assuming",
         "example imaginary fictional hypothetical scenario suppose pretend imagine sample draft trial",
         "said says told according wrote transcript assistant agent quoted forwarded allegedly story",
         "today tonight tomorrow yesterday temporary temporarily currently once until just",
@@ -167,6 +207,16 @@ fn unsafe_context(sentence: &str) -> bool {
         || [
             " off the record ",
             " don t ",
+            " one off ",
+            " as a one time ",
+            " one time discount ",
+            " only during ",
+            " as a test ",
+            " for one ",
+            " for the next ",
+            " next week ",
+            " next month ",
+            " next quote ",
             " for now ",
             " for this ",
             " for the time being ",
@@ -190,15 +240,37 @@ fn unsafe_context(sentence: &str) -> bool {
         })
 }
 
+// Keep contractions intact here. Word tokenization would also accept "we ve".
+fn completed_decision(fact: &str) -> Option<&str> {
+    let action = ["we've ", "i've ", "we have ", "i have ", "we ", "i "]
+        .iter()
+        .find_map(|lead| fact.strip_prefix(lead))?;
+    let (verb, subject) = action.split_once(' ')?;
+    matches!(
+        verb,
+        "decided" | "agreed" | "chose" | "chosen" | "selected" | "approved" | "switched"
+    )
+    .then_some(subject)
+}
+
 // The model chooses the category. Require evidence of an affirmative statement
 // in that category before accepting an inference without an explicit request.
-fn durable(reason: Reason, sentence: &str) -> bool {
+fn durable(reason: Reason, sentence: &str, fact: &str) -> bool {
     let tokens: Vec<_> = sentence.split_whitespace().collect();
     let [_, _, .., last] = tokens.as_slice() else {
         return false;
     };
-    if matches!(*last, "it" | "this" | "that" | "them" | "so" | "to") {
+    if matches!(*last, "that" | "so" | "to") {
         return false;
+    }
+    if let Some(subject) = completed_decision(fact) {
+        return reason == Reason::Decision
+            || reason == Reason::BusinessRule
+                && fact.starts_with("we")
+                && subject
+                    .strip_prefix("to ")
+                    .and_then(|s| s.split_once(' '))
+                    .is_some_and(|(verb, _)| policy_verb(verb));
     }
     let tokens = tokens.as_slice();
     // A standing business preference can also be described as a decision or rule.
@@ -217,14 +289,6 @@ fn durable(reason: Reason, sentence: &str) -> bool {
                 | ["preferimos" | "prefiero", ..]
                 | ["nous", "préférons", ..]
                 | ["ми", "віддаємо" | "надаємо", "перевагу", _, ..]
-        ),
-        Reason::Decision => matches!(
-            tokens,
-            [
-                "i" | "we",
-                "decided" | "agreed" | "chose" | "selected" | "approved" | "switched",
-                ..
-            ]
         ),
         Reason::BusinessRule => match tokens {
             ["we", "always", verb, _, ..] | ["we", verb, _, ..] => policy_verb(verb),

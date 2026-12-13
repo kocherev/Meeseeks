@@ -8,6 +8,7 @@ mod admission;
 mod changes;
 mod history;
 mod index;
+mod price;
 pub use admission::validate_capture;
 pub use changes::Origin;
 pub use index::{Hits, MAX_DOCUMENT_TAGS, Publication, SearchBank};

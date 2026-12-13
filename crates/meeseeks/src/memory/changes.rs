@@ -207,10 +207,14 @@ impl Notebook {
                     grant.enabled && grant.revision == version,
                     "Automatic memory permission changed."
                 );
+                let previous = before.first().and_then(|r| r.note.text.as_deref());
                 ensure!(
-                    before.first().is_none_or(|r| r.note.text.is_some()),
+                    before.is_empty() || previous.is_some(),
                     "A forgotten topic needs an explicit request."
                 );
+                if let (Some(old), Action::Correct { text }) = (previous, action) {
+                    super::admission::check_change(old, text)?;
+                }
             }
             let change = prepare(scope, key, expected, &before, action, Some(origin))?;
             history::store(tx, &change, before.first(), Some((&operation, &digest))).await?;

@@ -1,7 +1,7 @@
 //! Interpret intent in the model. Reserve authority for a direct request from the owner.
 use super::*;
 
-fn words(s: &str) -> String {
+pub(super) fn words(s: &str) -> String {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
@@ -9,7 +9,7 @@ fn words(s: &str) -> String {
         .join(" ")
 }
 
-fn command(text: &str) -> Option<String> {
+pub(super) fn command(text: &str) -> Option<String> {
     if text.len() > 512 || text.contains(['\n', '\r', '"', '“', '”', '`', ';', '/']) {
         return None;
     }
@@ -98,12 +98,10 @@ pub(super) fn requested(action: &Action, prompt: &str, recipient: Option<&str>) 
             "ten en cuenta que",
         ],
         Action::Correct { .. } => &[
-            "correct",
-            "actually",
-            "update",
-            "change",
+            "correct my memory",
+            "update my memory",
+            "change my memory",
             "remember",
-            "correction",
             "save",
             "recuerda que",
         ],

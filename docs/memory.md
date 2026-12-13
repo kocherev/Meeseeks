@@ -17,6 +17,22 @@ Core checks the source of each proposed save. A short, complete statement can ap
 
 Forgetting removes saved text and source excerpts from the notebook. It leaves the audit trail, visible conversation, earlier backups and any provider copies. When a fact is forgotten or sharing ends, Core rotates the model context for each agent that lost access, including any running turn. Older messages in **that agent’s chat** stay visible to the owner but are excluded from the model’s history search. This can also remove unrelated context. Other agents retain their own conversations and eligible memories. An existing user-authored instruction, routine, independent copy or later message can still provide the same information.
 
+### Correct a price in the next message
+
+With automatic memory on in 0.0.16, try “We've decided to charge $500 for onboarding.” Check that Chad saved the decision. In the same chat, on the same device, say “Actually, we're increasing it to $750.” The note should keep the subject and show $750. The history should show both owner statements. A price change does not need a separate model turn for extraction.
+
+Core can resolve “it” only for an immediate follow-up to one visible, private decision with one whole amount in dollars, euros or pounds up to 9,999. Another job, a changed device, a hidden source, two amounts, a different currency or a conflicting direction can prevent the change. Name the service, customer and terms if there is any doubt. Check the current record before relying on a change.
+
+“What if we charged $1,000?” and “For this client only, waive onboarding” stay in the conversation. They leave the standard price alone. Give the customer and the lasting rule explicitly to save a separate exception. With automatic memory off, a request to update a quote does not change the notebook. For a deliberate correction, say “Update my memory: We charge $750 for onboarding.”
+
+### Identify one fact and one recipient
+
+In 0.0.16, name the saved subject and the agent that should see it. “Share the onboarding price memory with Alex” can identify one saved price. “Share the quote with Alex” can mean a document and does not grant memory access. If multiple rules have matching terms, add the customer or another distinguishing detail. “Undo that memory change” requires an immediately preceding change from this device with a visible source in the same chat.
+
+A queued request can arrive after a recipient was renamed, archived or replaced. Core checks the current team against the permissions recorded for the message. When it cannot confirm the intended recipient, review the current list before asking again. On older clients, use a current device for a new request. Direct changes in the owner API use the permanent agent ID and expected note revision.
+
+A stale edit from another client returns a conflict. Read the new version, review the difference and submit a new decision with a new request ID. To recover a lost receipt for the same decision, keep its original ID and arguments. The replay cannot undo a later change.
+
 ## Inspect settings and receipts
 
 Use `meeseeks memory settings chad`, `meeseeks memory visible chad` and `meeseeks memory history chad acme-currency` with the actual topic key. A new setting has revision zero. To enable it from the terminal run `meeseeks memory capture chad 0 on`. Supply the latest revision to turn it off. To change a fact, pipe a single action to the owner command. This example assumes an existing Sales agent and topic revision 1.

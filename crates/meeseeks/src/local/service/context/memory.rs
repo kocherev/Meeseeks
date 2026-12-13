@@ -1,4 +1,5 @@
 use super::*;
+mod amount;
 use meeseeks::memory::validate_capture;
 
 #[derive(Deserialize)]
@@ -44,7 +45,13 @@ impl Edit {
         Ok(Self { input, action })
     }
 
-    fn source(&self, job: &Job, grant: Grant, recipient: Option<&str>) -> Result<Origin> {
+    async fn source(
+        &mut self,
+        store: &Store,
+        job: &Job,
+        grant: Grant,
+        recipient: Option<&str>,
+    ) -> Result<Origin> {
         let reason = self.input.reason.unwrap_or(Reason::Requested);
         let capture_revision = if reason == Reason::Requested {
             ensure!(
@@ -59,21 +66,42 @@ impl Edit {
                     .context("Automatic memory is off for this message.")?,
             )
         };
-        let excerpt = match &self.action {
+        let correction = matches!(self.action, Action::Correct { .. });
+        let excerpt = match &mut self.action {
             Action::Save { text } | Action::Correct { text } => {
                 let excerpt = self
                     .input
                     .excerpt
                     .as_deref()
                     .context("Provide the complete original statement.")?;
-                validate_capture(reason, &job.prompt, excerpt, text)?;
+                if correction
+                    && grant.version >= meeseeks_device::context::HISTORY
+                    && matches!(reason, Reason::Decision | Reason::BusinessRule)
+                    && let Some(change) = amount::Change::parse(&job.prompt)
+                {
+                    *text = change
+                        .resolve(store, job, &self.input, excerpt, text)
+                        .await?;
+                } else {
+                    validate_capture(reason, &job.prompt, excerpt, text)?;
+                }
                 Some(excerpt.to_owned())
             }
-            _ => {
+            action => {
                 ensure!(
                     reason == Reason::Requested && self.input.excerpt.is_none(),
                     "Only the owner can request this action."
                 );
+                subject::verify(
+                    store,
+                    job,
+                    grant,
+                    &self.input.key,
+                    self.input.expected_revision,
+                    action,
+                    recipient,
+                )
+                .await?;
                 None
             }
         };
@@ -179,8 +207,7 @@ impl Service {
             self.changed.send_replace(());
             return Ok(serde_json::to_value(setting)?);
         }
-        let edit = Edit::parse(args)?;
-        let input = &edit.input;
+        let mut edit = Edit::parse(args)?;
         let recipient = match &edit.action {
             Action::Share { recipient } => Some(store.active_profile(*recipient)?.name.as_str()),
             Action::Unshare { recipient } => Some(
@@ -195,7 +222,7 @@ impl Service {
         };
         let (mut origin, key) = match caller {
             Caller::Chat(job, grant) => (
-                edit.source(job, grant, recipient)?,
+                edit.source(store, job, grant, recipient).await?,
                 format!("chat.{}", job.id),
             ),
             Caller::Owner(request) => {
@@ -209,7 +236,7 @@ impl Service {
                     "Invalid memory request ID."
                 );
                 ensure!(
-                    input.reason.is_none() && input.excerpt.is_none(),
+                    edit.input.reason.is_none() && edit.input.excerpt.is_none(),
                     "A manual change cannot supply a chat source."
                 );
                 (
@@ -225,6 +252,7 @@ impl Service {
                 )
             }
         };
+        let input = &edit.input;
         if let Some(job) = origin.job {
             origin.at_ms = store
                 .ledger
