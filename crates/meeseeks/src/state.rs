@@ -14,6 +14,7 @@ pub const PROFILE_FORMAT: u32 = 9;
 
 pub struct Profile {
     pub home: PathBuf,
+    database: turso::Database,
     pub db: turso::Connection,
     pub registry: Registry,
     runtime_home: Option<PathBuf>,
@@ -119,13 +120,13 @@ impl Profile {
         );
         let instructions = fs::read_to_string(file)?;
         let path = home.join("core.db");
-        let db = turso::Builder::new_local(
+        let database = turso::Builder::new_local(
             path.to_str()
                 .context("Use a UTF-8 path for MEESEEKS_HOME.")?,
         )
         .build()
-        .await?
-        .connect()?;
+        .await?;
+        let db = database.connect()?;
         // Import before creating any legacy tables, including on login and offline restore.
         let legacy = db
             .query(
@@ -215,10 +216,15 @@ impl Profile {
         Ok(Self {
             home: home.into(),
             runtime_home,
+            database,
             db,
             registry,
             _lock: lock,
         })
+    }
+
+    pub fn history_reader(&self) -> Result<turso::Connection> {
+        Ok(self.database.connect()?)
     }
 
     pub async fn main(&self) -> Result<State> {

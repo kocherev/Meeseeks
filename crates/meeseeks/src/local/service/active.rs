@@ -8,6 +8,7 @@ use tokio::sync::watch;
 pub(super) struct Active {
     pub id: i64,
     pub context_revision: i64,
+    pub history_reads: u8,
     pub task_device: Option<String>,
     pub withdrawal: Option<&'static str>,
     pub cancel: watch::Sender<bool>,
@@ -24,6 +25,7 @@ impl Active {
             Self {
                 id,
                 context_revision,
+                history_reads: 0,
                 task_device: None,
                 withdrawal: None,
                 cancel,
@@ -43,7 +45,8 @@ impl Active {
     }
 
     pub fn accepts(&self, thread: &str, turn: &str) -> bool {
-        !self.cancel.is_closed()
+        self.withdrawal.is_none()
+            && !self.cancel.is_closed()
             && !*self.cancel.borrow()
             && self
                 .binding

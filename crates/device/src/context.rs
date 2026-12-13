@@ -3,7 +3,8 @@ use crate::{Agent, roster::Roster};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u8 = 1;
+pub const HISTORY: u8 = 2;
+pub const VERSION: u8 = HISTORY;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Policy {

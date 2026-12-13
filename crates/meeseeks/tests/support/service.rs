@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "continuity.rs"]
+mod continuity;
 #[path = "conversation_memory.rs"]
 mod conversation_memory;
 #[path = "mcp.rs"]
@@ -733,6 +735,7 @@ fn agents() {
 }
 
 pub fn check() {
+    continuity::check();
     roster_checks::check();
     roster_checks::chat();
     conversation_memory::check();
@@ -1056,6 +1059,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         );
         if home.join("test-memory").exists() {
             conversation_memory::invoke(&home, thread, text, prompt);
+        }
+        if text.starts_with("history-") {
+            continuity::invoke(&home, thread, text);
         }
         if text.starts_with("team-") || text.starts_with("Approve Soul ") {
             roster_checks::invoke(&home, thread, text);

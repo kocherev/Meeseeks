@@ -4,7 +4,6 @@ use super::{Agent, Connection, Ledger};
 use anyhow::{Result, ensure};
 use meeseeks_device::reminder;
 use serde::Serialize;
-use std::ops::RangeInclusive;
 
 const MAX_SOURCES: usize = 8;
 const MAX_TERMS: usize = 8;
@@ -156,7 +155,31 @@ impl Ledger {
         query: &str,
         limit: usize,
     ) -> Result<Vec<HistorySource>> {
-        ensure!(before > 0, "Invalid current job.");
+        HistoryQuery::search(query, limit)?
+            .run(&self.db, agent, before)
+            .await
+    }
+
+    /// Read the original prompt and reply prefixes with the same bounds as search.
+    pub async fn history_job(
+        &self,
+        agent: Agent,
+        before: i64,
+        job: i64,
+    ) -> Result<Vec<HistorySource>> {
+        HistoryQuery::read(job)?.run(&self.db, agent, before).await
+    }
+}
+
+/// The caller supplies an authenticated agent and upper bound only at execution.
+pub struct HistoryQuery {
+    job: Option<i64>,
+    terms: Vec<String>,
+    limit: usize,
+}
+
+impl HistoryQuery {
+    pub fn search(query: &str, limit: usize) -> Result<Self> {
         ensure!(
             (1..=MAX_SOURCES).contains(&limit),
             "Request one to eight sources."
@@ -172,28 +195,33 @@ impl Ledger {
             (1..=MAX_TERMS).contains(&terms.len()),
             "Search for one to eight words."
         );
-        self.sources(agent, 1..=before - 1, &terms, limit).await
+        Ok(Self {
+            job: None,
+            terms,
+            limit,
+        })
     }
 
-    /// Return the original prompt and reply prefixes under the same restrictions as search.
-    pub async fn history_job(
-        &self,
+    pub fn read(job: i64) -> Result<Self> {
+        ensure!(job > 0, "Invalid job.");
+        Ok(Self {
+            job: Some(job),
+            terms: Vec::new(),
+            limit: 2,
+        })
+    }
+
+    pub async fn run(
+        self,
+        db: &Connection,
         agent: Agent,
         before: i64,
-        job: i64,
     ) -> Result<Vec<HistorySource>> {
-        ensure!(before > 0 && job > 0, "Invalid job.");
-        self.sources(agent, job..=job.min(before - 1), &[], 2).await
-    }
-
-    async fn sources(
-        &self,
-        agent: Agent,
-        jobs: RangeInclusive<i64>,
-        terms: &[String],
-        limit: usize,
-    ) -> Result<Vec<HistorySource>> {
-        let mut rows = self.db.query(
+        ensure!(before > 0, "Invalid current job.");
+        let Self { job, terms, limit } = self;
+        let first = job.unwrap_or(1);
+        let last = job.unwrap_or(before - 1).min(before - 1);
+        let mut rows = db.query(
             "SELECT j.id,t.created_at,CASE WHEN j.request NOT GLOB 'reminder:*' THEN j.prompt END,j.output
              FROM jobs j LEFT JOIN job_times t ON t.job=j.id
              WHERE j.agent=?1 AND j.status='complete' AND j.id BETWEEN ?2 AND ?3
@@ -203,13 +231,19 @@ impl Ledger {
                AND NOT EXISTS(SELECT 1 FROM quiet_runs WHERE run=j.id)
                AND NOT EXISTS(SELECT 1 FROM lookup_jobs WHERE job=j.id)
              ORDER BY j.id DESC",
-            (agent.id(), *jobs.start(), *jobs.end()),
+            (agent.id(), first, last),
         ).await?;
         // The existing agent queue index gives newest first. Keep only limited fallback
         // results so frequent routine messages cannot displace an interactive decision.
         let mut chat = Vec::new();
         let mut routines = Vec::new();
+        let mut scanned = 0usize;
         while let Some(row) = rows.next().await? {
+            // A long search shares Core's runtime with interactive messages.
+            if scanned >= 256 * 1024 {
+                tokio::task::yield_now().await;
+                scanned = 0;
+            }
             let prompt: Option<String> = row.get(2)?;
             if prompt.as_deref().is_some_and(|s| !reminder::chat(s)) {
                 continue;
@@ -220,6 +254,7 @@ impl Ledger {
                 continue;
             }
             let output: String = row.get(3)?;
+            scanned += prompt.as_ref().map_or(0, String::len) + output.len();
             for (origin, text) in [
                 (
                     HistoryOrigin::OwnerPrompt,
@@ -227,7 +262,7 @@ impl Ledger {
                 ),
                 (HistoryOrigin::AgentReply, output.as_str()),
             ] {
-                if let Some(snippet) = excerpt(text, terms) {
+                if let Some(snippet) = excerpt(text, &terms) {
                     results.push(HistorySource {
                         agent,
                         job: row.get(0)?,

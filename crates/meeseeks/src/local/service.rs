@@ -397,6 +397,14 @@ impl Service {
                         .memory_owner(&mut store, *agent, request.as_deref(), arguments)
                         .await;
                 }
+                Request::HistoryTool {
+                    thread,
+                    turn,
+                    arguments,
+                } => {
+                    drop(store);
+                    return self.history_tool(thread, turn, arguments).await;
+                }
                 Request::MemoryTool {
                     thread,
                     turn,

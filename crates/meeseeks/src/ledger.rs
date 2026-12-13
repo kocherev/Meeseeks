@@ -13,7 +13,8 @@ mod reactions;
 mod reminders;
 pub(crate) use history::withdraw_history;
 pub use history::{
-    HistoryOrigin, HistorySource, advance_history_floor, context_revision, install_history_limits,
+    HistoryOrigin, HistoryQuery, HistorySource, advance_history_floor, context_revision,
+    install_history_limits,
 };
 pub use reminders::{
     ChatTools, ReminderAction, ReminderPoll, Reply as ReminderReply, ScriptApprovals, Task,
