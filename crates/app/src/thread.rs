@@ -1,10 +1,11 @@
 use crate::{
     character::avatar,
-    chat::{Chat, Page},
+    chat::{Chat, Page, owner_prompt},
     help, reactions,
     session::{Command, Message, Side},
     view::Layout,
 };
+use meeseeks_device::reminder;
 use rune::{
     Anim, Beat, Curve, Easing, El, GrowthSpec, ScrollSpec, Sequence, Transition, col, el, icon,
     memo, row, text,
@@ -181,7 +182,7 @@ fn list(s: &Chat, l: Layout) -> El {
     }
 }
 
-fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
+fn owner_bubble(prompt: &str, has_image: bool, l: Layout) -> El {
     let t = l.t;
     let owner_width = (l.width * 0.88).min(560.);
     let mut owner = col()
@@ -192,7 +193,7 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
         .radius(20.)
         .gap(5.)
         .fill(t.ink);
-    if job.has_image {
+    if has_image {
         owner = owner.child(
             row()
                 .gap(6.)
@@ -201,21 +202,31 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
                 .child(text("Image").font(l.label).color(t.bg)),
         );
     }
-    if !job.prompt.is_empty() {
+    if !prompt.is_empty() {
         owner = owner.child(
-            text(&job.prompt)
+            text(prompt)
                 .font(l.body)
                 .color(t.bg)
                 .wrap_anywhere()
                 .selectable(true),
         );
     }
-    let pair = col().w_full().gap(12.).py(12.);
-    let mut pair = reactions::append(pair, owner, l, job, Side::User);
+    owner
+}
+
+fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
+    let t = l.t;
+    let prompt = owner_prompt(job);
+    let mut pair = col().w_full().gap(12.).py(12.);
+    if let Some(prompt) = prompt {
+        let owner = owner_bubble(prompt, job.has_image, l);
+        pair = reactions::append(pair, owner, l, job, Side::User);
+    }
     if let Some(reply) = job.reply() {
         let words = reply.trim_end();
         let width = (l.width * if l.small { 0.96 } else { 0.9 }).min(640.);
-        let rich = words.contains(['\n', '*', '_', '`', '[', '|', '#', '~']);
+        let rich = words.contains(['\n', '*', '_', '`', '[', '|', '#', '~'])
+            && prompt.is_some_and(|text| reminder::body(text).is_none());
         let content = if rich {
             let style = MarkdownStyle::neutral(t.is_dark())
                 .body_font(l.body)

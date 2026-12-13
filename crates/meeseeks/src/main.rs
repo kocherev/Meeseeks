@@ -74,6 +74,10 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
                 eprintln!("Start the service with `meeseeks start` to ask Sales for a review.");
                 continue;
             }
+            s if meeseeks_device::reminder::body(s).is_some() => {
+                eprintln!("Use meeseeks start to keep reminders running when you close the chat.");
+                continue;
+            }
             s if meeseeks_device::recall::question(s).is_some() => {
                 eprintln!(
                     "Use meeseeks start for /recall. Ordinary chat uses matching local notes."

@@ -318,3 +318,84 @@ fn a_missed_lookup_explains_how_to_search_again_without_exposing_internal_errors
         assert_eq!(rt.state.latest.jobs.len(), 1);
     }
 }
+
+#[test]
+fn reminder_errors_explain_the_next_step_and_edit_only_an_empty_draft() {
+    use meeseeks_device::reminder;
+    for (error, title) in [
+        (reminder::LEGACY, "Update needed"),
+        (reminder::INVALID, "Check the reminder"),
+        (reminder::PAST, "That time has passed"),
+        (reminder::MISSING, "Reminder not found"),
+        (reminder::LIMIT, "Reminder limit reached"),
+    ] {
+        let mut rt = failure("failed", error);
+        rt.update(|s, _| s.latest.jobs[0].prompt = "/remind in 10m Tea".into());
+        settle(&mut rt);
+        assert!(contains(&rt, title), "{title}");
+        assert!(rt.presented("chad-local-1").is_none());
+        assert!(rt.accessibility_action("edit-local-1", Action::Click, None));
+        settle(&mut rt);
+        assert_eq!(rt.state.draft.text, "/remind in 10m Tea");
+        assert!(rt.state.pending.is_none());
+        assert!(rt.presented("edit-local-1").is_none());
+    }
+}
+
+#[test]
+fn a_reminder_waiting_for_server_support_cannot_be_resubmitted_by_editing() {
+    let mut rt = failure("local", "");
+    rt.update(|s, _| s.latest.jobs[0].prompt = "/remind in 10m Tea".into());
+    settle(&mut rt);
+    assert!(contains(&rt, "Update the server to use reminders"));
+    assert!(rt.presented("edit-local-1").is_none());
+    rt.update(|s, _| s.latest.commands.reminder = true);
+    settle(&mut rt);
+    assert!(contains(&rt, "Saved on this device"));
+    assert!(rt.presented("recovery-local-1").is_none());
+}
+
+#[test]
+fn an_unrecognized_reminder_error_stays_out_of_chat_and_search() {
+    let mut rt = failure("failed", "PRIVATE scheduler diagnostic");
+    rt.update(|s, _| {
+        s.latest.jobs[0].prompt = "/remind in 10m Tea".into();
+        s.draft = TextEdit::new("In progress");
+    });
+    settle(&mut rt);
+    assert!(!contains(&rt, "PRIVATE"));
+    assert!(rt.presented("edit-local-1").is_none());
+    rt.update(|s, tx| {
+        s.show_search(tx);
+        s.query = TextEdit::new("PRIVATE");
+        s.query_changed(tx);
+    });
+    assert!(rt.state.matches.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn reminder_text_is_literal_in_both_lists_and_deliveries() {
+    use meeseeks_device::reminder;
+    let text = "[Check](https://example.invalid) **the kettle**";
+    let mut rt = open(393., 852., 2);
+    rt.update(|s, _| {
+        let jobs = &mut s.latest.jobs;
+        jobs[0].prompt = "/remind list".into();
+        jobs[0].output =
+            format!("1 · 2026-12-12 19:40:00 UTC · {text}\n\n2 · 2026-12-12 20:00:00 UTC · Tea");
+        jobs[1].request = format!("{}1:100", reminder::DELIVERY);
+        jobs[1].prompt = "Reminder 1".into();
+        jobs[1].output = format!("Reminder · {text}");
+    });
+    settle(&mut rt);
+    let elements = rt.elements();
+    for message in &rt.state.latest.jobs {
+        let count = elements
+            .iter()
+            .filter(|node| !node.exiting && node.text.as_ref() == Some(&message.output))
+            .count();
+        assert_eq!(count, 1, "Each reminder should appear once, as written");
+    }
+    rect(&rt, "user-local-1");
+    rect(&rt, "chad-local-1");
+}

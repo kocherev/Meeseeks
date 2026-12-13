@@ -4,7 +4,7 @@ use crate::{
     state::State,
     turn,
 };
-use meeseeks::ledger::{Assignment, Job, Ledger};
+use meeseeks::ledger::{Assignment, Job, Ledger, ReminderPoll};
 use meeseeks::memory::Notebook;
 use meeseeks_device::{Agent, batch};
 use serde_json::json;
@@ -40,6 +40,7 @@ struct Service {
     endpoint: Option<Endpoint>,
     store: Mutex<Store>,
     work: HashMap<Agent, Notify>,
+    reminders: Notify,
     changed: watch::Sender<()>,
     device_waiters: tokio::sync::Semaphore,
 }
@@ -77,6 +78,7 @@ pub async fn reset_devices(home: &Path) -> Result<Value> {
             "BEGIN IMMEDIATE;
              UPDATE devices SET revoked=1;
              DELETE FROM invitations;
+             UPDATE reminders SET paused=1 WHERE paused=0;
              UPDATE jobs SET status='attention',
                  output='Restored from backup. Check what already happened before retrying.'
              WHERE status IN ('queued','running');
@@ -133,6 +135,7 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
             stopping: None,
         }),
         work: Agent::ALL.into_iter().map(|a| (a, Notify::new())).collect(),
+        reminders: Notify::new(),
         changed: watch::channel(()).0,
         device_waiters: tokio::sync::Semaphore::new(gateway::MAX_WAITERS),
     });
@@ -161,6 +164,7 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
     }
     let result = tokio::select! {
         result = service.listen(listener) => result,
+        result = service.deliver_reminders() => result,
         result = push::dispatch(&service,apns) => result,
         result = gateway::serve(device_listener, https, service.clone()) => result,
         result = async {
@@ -261,10 +265,19 @@ impl Service {
             let mut progress = None;
             match &request {
                 Request::Status => {
-                    return Ok(json!({"pid":std::process::id(),"active":self.busy(&store),
-                        "https_port":self.endpoint.as_ref().map(|endpoint|endpoint.port),
-                        "notifications":store.push.status().await?,
-                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}));
+                    let (enabled, paused) = store.ledger.reminder_counts().await?;
+                    return Ok(json!({
+                        "pid": std::process::id(),
+                        "active": self.busy(&store),
+                        "https_port": self.endpoint.as_ref().map(|endpoint|endpoint.port),
+                        "notifications": store.push.status().await?,
+                        "reminders": {"enabled":enabled,"paused":paused},
+                        "memory": {
+                            "configured": self.hindsight.is_some(),
+                            "chat_queries": self.hindsight.as_ref().is_some_and(|c| c.chat_queries)
+                        },
+                        "device_waiters": gateway::MAX_WAITERS-self.device_waiters.available_permits()
+                    }));
                 }
                 Request::Invite { digest } => {
                     let endpoint = self.endpoint.as_ref().context(
@@ -364,11 +377,16 @@ impl Service {
                     image,
                     qualification,
                     recall,
+                    reminder,
                 } => {
                     use meeseeks_device::recall::{question, valid_question};
                     ensure!(
                         recall.is_none() || question(prompt).is_some(),
                         "Expected a note search."
+                    );
+                    ensure!(
+                        reminder.is_none() || meeseeks_device::reminder::body(prompt).is_some(),
+                        "Expected a reminder."
                     );
                     ensure!(
                         !*qualification || batch::body(prompt).is_some(),
@@ -382,7 +400,20 @@ impl Service {
                         "Use a request ID with up to 128 letters, digits, dots, underscores or hyphens."
                     );
                     ensure!(prompt.len() < REQUEST_LIMIT, "Message too large.");
-                    let job = if *recall == Some(true)
+                    let job = if *reminder == Some(true) {
+                        let job = store
+                            .ledger
+                            .accept_reminder(
+                                *agent,
+                                request,
+                                prompt,
+                                image.as_deref(),
+                                jiff::Timestamp::now().as_millisecond(),
+                            )
+                            .await?;
+                        self.reminders.notify_one();
+                        job
+                    } else if *recall == Some(true)
                         && image.is_none()
                         && question(prompt).is_some_and(valid_question)
                         && let Some(client) = self.hindsight.as_ref().filter(|c| c.chat_queries)
@@ -403,7 +434,7 @@ impl Service {
                         }
                         self.work[agent].notify_one();
                     }
-                    if matches!(job.status.as_str(), "queued" | "failed") {
+                    if reminder.is_some() || matches!(job.status.as_str(), "queued" | "failed") {
                         self.changed.send_replace(());
                     }
                     return Ok(summary(job));
@@ -490,6 +521,34 @@ impl Service {
                 }
             } else {
                 let _ = wait.await;
+            }
+        }
+    }
+
+    async fn deliver_reminders(&self) -> Result<()> {
+        loop {
+            let mut store = self.store.lock().await;
+            if store.stopping.is_some() {
+                drop(store);
+                // Let the workers finish and acknowledge the stop.
+                return std::future::pending().await;
+            }
+            let time = jiff::Timestamp::now().as_millisecond();
+            let due = match store.ledger.poll_reminders(time).await? {
+                ReminderPoll::Delivered => {
+                    store.push.wake();
+                    self.changed.send_replace(());
+                    continue;
+                }
+                ReminderPoll::WaitUntil(due) => due,
+            };
+            drop(store);
+            if let Some(due) = due {
+                // A wall clock correction must not stretch a long monotonic sleep.
+                let wait = Duration::from_millis((due - time).min(60_000) as u64);
+                let _ = timeout(wait, self.reminders.notified()).await;
+            } else {
+                self.reminders.notified().await;
             }
         }
     }

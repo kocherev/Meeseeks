@@ -37,7 +37,7 @@ cp -R "$root/releases/second" "$root/releases/old"
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 (
     cd "$root/releases/old"
-    printf '3\n' >PROFILE_FORMAT
+    printf '4\n' >PROFILE_FORMAT
     sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
@@ -82,6 +82,9 @@ meeseeks memory recall sales 'market label' >"$root/sales-notes"
 jq -e 'map(.text) | sort == ["North","Yellow"]' "$root/chad-notes" > /dev/null
 jq -e 'map(.text) | sort == ["Blue","North"]' "$root/sales-notes" > /dev/null
 jq -e '[.result.rows[].verdict] == ["qualified","rejected","duplicate","review"]' "$root/qualified" >/dev/null
+reminder='/remind daily 09:00 America/New_York Review notes'
+meeseeks submit --agent sales --id morning "$reminder" | jq -e '.id == 5 and .status == "complete"' >/dev/null
+meeseeks status | jq -e '.reminders == {"enabled":1,"paused":0}' >/dev/null
 meeseeks events >"$root/events"
 stop
 echo "Local control, pinned HTTPS, wrong-host rejection and busy-profile safeguards passed."
@@ -158,6 +161,8 @@ reject meeseeks device "$root/device" sync
 reject meeseeks join "$root/unused.meeseeks" "$root/late"
 meeseeks devices | jq -e 'all(.[]; .revoked)' >/dev/null
 meeseeks events | cmp - "$root/events"
+meeseeks status | jq -e '.reminders == {"enabled":0,"paused":1}' >/dev/null
+meeseeks submit --agent sales --id morning "$reminder" | jq -e '.id == 5 and .status == "complete"' >/dev/null
 meeseeks submit --id monday '/qualify demo' | jq -e '.id == 3 and .status == "complete"' >/dev/null
 meeseeks report 3 | cmp - "$root/qualified"
 meeseeks memory recall chad 'market label' | cmp - "$root/chad-notes"
@@ -167,14 +172,17 @@ meeseeks submit --id first synthetic | jq -e '.id == 1 and .status == "complete"
 [[ $(meeseeks wait 1) == "answered synthetic" ]]
 meeseeks invite "$root/new.meeseeks" >/dev/null
 meeseeks join "$root/new.meeseeks" "$root/new-device" >/dev/null
-meeseeks device "$root/new-device" sync | jq -e '.cursor == 12' >/dev/null
+meeseeks device "$root/new-device" sync | jq -e '.cursor == 14' >/dev/null
 meeseeks device "$root/new-device" history | jq -e 'length == 2 and .[1].output == "answered synthetic\n" and (.[0].output | contains("No outreach sent."))' >/dev/null
-meeseeks device "$root/new-device" history --agent sales | jq -e 'length == 2 and .[1].output == "sales answered synthetic\n" and (.[0].output | contains("1 rejected"))' >/dev/null
+meeseeks device "$root/new-device" history --agent sales | jq -e 'length == 3 and .[2].output == "sales answered synthetic\n" and (.[1].output | contains("1 rejected")) and (.[0].output | contains("Reminder 5 set"))' >/dev/null
 [[ ! -s "$MEESEEKS_HOME/sends" && ! -s "$MEESEEKS_HOME/sends-sales" ]]
-meeseeks submit --id second followup | jq -e '.id == 5' >/dev/null
-[[ $(meeseeks wait 5) == "answered followup" ]]
-meeseeks submit --agent sales --id more followup | jq -e '.id == 6' >/dev/null
-[[ $(meeseeks wait 6) == "sales answered followup" ]]
+meeseeks submit --id second followup | jq -e '.id == 6' >/dev/null
+[[ $(meeseeks wait 6) == "answered followup" ]]
+meeseeks submit --agent sales --id more followup | jq -e '.id == 7' >/dev/null
+[[ $(meeseeks wait 7) == "sales answered followup" ]]
+meeseeks submit --agent sales --id restored-list '/remind list' | jq -e '.id == 8 and .status == "complete"' >/dev/null
+meeseeks wait 8 | grep -q '5 · Paused · .*Review notes'
+echo "The restored reminder stayed in the Sales chat, paused until review."
 [[ $(cat "$MEESEEKS_HOME/sends-sales") == followup ]]
 [[ $(cat "$MEESEEKS_HOME/sends") == followup ]]
 stop

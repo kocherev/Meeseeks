@@ -7,7 +7,9 @@ use turso::{Connection, Row};
 
 mod handoff;
 mod reactions;
+mod reminders;
 pub use handoff::Assignment;
+pub use reminders::ReminderPoll;
 
 fn from_row(row: Row) -> Result<Job> {
     Ok(Job {
@@ -41,6 +43,14 @@ impl Ledger {
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
                 destination TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reminders (
+                job INTEGER PRIMARY KEY REFERENCES jobs(id),
+                due INTEGER NOT NULL CHECK(due>0),
+                rule TEXT,
+                message TEXT NOT NULL,
+                paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1))
+            );
+            CREATE INDEX IF NOT EXISTS reminder_clock ON reminders(paused,due,job);
             CREATE TABLE IF NOT EXISTS qualifications (
                 chad INTEGER PRIMARY KEY REFERENCES jobs(id),
                 sales INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
@@ -94,6 +104,16 @@ impl Ledger {
         Ok(Self { db })
     }
 
+    fn validate_request(request: &str) -> Result<()> {
+        ensure!(!request.trim().is_empty(), "Missing request ID.");
+        ensure!(
+            !request.starts_with(meeseeks_device::batch::SALES_REQUEST)
+                && !request.starts_with(meeseeks_device::reminder::DELIVERY),
+            "Reserved request ID."
+        );
+        Ok(())
+    }
+
     pub async fn accept(&mut self, request: &str, prompt: &str) -> Result<Job> {
         self.accept_with_image(request, prompt, None).await
     }
@@ -117,18 +137,18 @@ impl Ledger {
         if let Some(value) = image {
             image::validate(value)?;
         }
-        ensure!(!request.trim().is_empty(), "Missing request ID.");
+        Self::validate_request(request)?;
         ensure!(!prompt.trim().is_empty(), "Missing message.");
-        ensure!(
-            !request.starts_with(meeseeks_device::batch::SALES_REQUEST),
-            "Reserved request ID."
-        );
         if let Some(body) = meeseeks_device::batch::body(prompt) {
             return self.accept_batch(agent, request, prompt, image, body).await;
         }
-        Ok(Self::insert(&self.db, agent, request, prompt, image, None)
-            .await?
-            .0)
+        let failure =
+            meeseeks_device::reminder::body(prompt).map(|_| meeseeks_device::reminder::LEGACY);
+        Ok(
+            Self::insert(&self.db, agent, request, prompt, image, failure)
+                .await?
+                .0,
+        )
     }
 
     /// Bind permission to the original receipt. A replay cannot opt in a legacy message.
@@ -140,11 +160,7 @@ impl Ledger {
         destination: &str,
     ) -> Result<Job> {
         use meeseeks_device::recall::{question, valid_question};
-        ensure!(!request.trim().is_empty(), "Missing request ID.");
-        ensure!(
-            !request.starts_with(meeseeks_device::batch::SALES_REQUEST),
-            "Reserved request ID."
-        );
+        Self::validate_request(request)?;
         ensure!(
             question(prompt).is_some_and(valid_question) && !destination.is_empty(),
             "Invalid note search."

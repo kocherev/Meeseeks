@@ -1,6 +1,6 @@
 # Next assignment · Verify the Apple pilot
 
-Core v0.0.7 adds explicit [note search](memory.md) to both agents. Chad and Sales can run a [lead review](qualification.md). Read the [connectivity contract](connectivity.md) and [app guide](app.md). Run `make check` for Core and run the separate app checks with access to its pinned dependencies.
+Chad and Sales each support [approved notes](memory.md) and [reminders](scheduling.md). Chad and Sales can run a [lead review](qualification.md). Read the [connectivity contract](connectivity.md) and [app guide](app.md). Run `make check` for Core and run the separate app checks with access to its pinned dependencies.
 
 ## Release checks
 
@@ -10,6 +10,7 @@ Core v0.0.7 adds explicit [note search](memory.md) to both agents. Chad and Sale
 - Leave different drafts with each agent. Switch rapidly and restart. Hold a Sales turn open while Chad replies. Stop one and check the other. Tap a Sales alert from Chad and recover the matching message.
 - Give Chad and Sales different notes on the same topic. Ask both agents with `/recall`, restart, change one note and check both again. Confirm that ordinary messages stay out of Hindsight and that an outage leaves local lookup available.
 - Send `/qualify demo` to Chad. Check four outcomes and one final alert. Stop a second run and check both jobs. Confirm a blocked batch stays on the device until the server supports it.
+- Create a reminder in Sales and leave Chad open. Close the apps, wait for delivery and tap the alert. Check both devices for one Sales reply. Verify pause, resume, cancel and restore without repeating a delivery.
 - Open the same chat from both devices. Hold a reply, choose a reaction, change it on the other device and clear it. Repeat offline and after restarting. Verify one message and one model turn.
 - Compare the attachment circle and message field on both platforms. Check empty, single-line, multiline, keyboard, split and compact layouts. Check alternate characters, dark appearance, reduced motion, larger type and reduced transparency.
 - Switch between Wi-Fi and cellular with a request in flight. Resume after closing both apps. Measure the [delivery targets](connectivity.md#release-targets) separately from model latency.

@@ -193,6 +193,7 @@ async fn encrypted_alerts_are_private_merged_and_outcomes_are_distinct() -> Resu
             Delivery::RetryAfter(Duration::from_secs(1200)),
         ),
         (13, Alert::Complete, Delivery::InvalidToken),
+        (1, Alert::Reminder, Delivery::Accepted),
     ] {
         assert_eq!(
             provider.send("ABcd", job, kind, &route).await,
@@ -211,11 +212,17 @@ async fn encrypted_alerts_are_private_merged_and_outcomes_are_distinct() -> Resu
         ids.push(head.headers["apns-id"].clone());
         assert_eq!(body["job"], job.to_string());
         assert_eq!(body["route"], route);
-        if kind == Alert::Complete {
+        if matches!(kind, Alert::Complete | Alert::Reminder) {
+            let expected = if kind == Alert::Reminder {
+                assert_ne!(ids.last().unwrap(), &ids[0]);
+                "You have a reminder."
+            } else {
+                "Your result is ready."
+            };
             assert_eq!(
                 body,
                 json!({"job":job.to_string(), "route":route, "aps":{
-                    "alert":{"title":"Meeseeks","body":"Your result is ready."},
+                    "alert":{"title":"Meeseeks","body":expected},
                     "sound":"default", "thread-id":"meeseeks"
                 }})
             );

@@ -1,5 +1,5 @@
 use crate::{
-    chat::Chat,
+    chat::{Chat, owner_prompt},
     session::{Command, Message, Reaction, Side},
     view::Layout,
 };
@@ -31,7 +31,7 @@ impl Picker {
         }
     }
 
-    pub fn message<'a>(&self, s: &'a Chat) -> Option<&'a Message> {
+    pub fn message<'a>(&self, s: &'a Chat) -> Option<(&'a Message, &'a str)> {
         let index = s
             .latest
             .jobs
@@ -44,14 +44,20 @@ impl Picker {
             return None;
         }
         let job = &s.latest.jobs[index];
-        (self.side == Side::User || job.reply().is_some()).then_some(job)
+        let text = match self.side {
+            Side::User => owner_prompt(job),
+            Side::Chad => job.reply(),
+        }?;
+        Some((job, text))
     }
 
     fn choose(s: &mut Chat, tx: &mut Tx, choice: Reaction) {
         let Some(target) = s.picker.take() else {
             return;
         };
-        let Some(job) = target.message(s) else { return };
+        let Some((job, _)) = target.message(s) else {
+            return;
+        };
         let reaction = (job.reaction(target.side) != Some(choice)).then_some(choice);
         tx.haptic(Haptic::Selection);
         #[cfg(any(test, feature = "preview"))]
@@ -78,12 +84,9 @@ impl Picker {
 
     fn copy(s: &mut Chat, tx: &mut Tx) {
         if let Some(target) = s.picker.take()
-            && let Some(job) = target.message(s)
+            && let Some((_, text)) = target.message(s)
         {
-            tx.copy(match target.side {
-                Side::User => &job.prompt,
-                Side::Chad => &job.output,
-            });
+            tx.copy(text);
         }
     }
 }
@@ -148,9 +151,9 @@ pub fn append(pair: El, body: El, l: Layout, job: &Message, side: Side) -> El {
 
 pub fn menu(s: &Chat, l: Layout) -> Option<El> {
     let target = s.picker.as_ref()?;
-    let job = target.message(s)?;
+    let (job, text) = target.message(s)?;
     let selected = job.reaction(target.side);
-    let copyable = target.side == Side::Chad || !job.prompt.is_empty();
+    let copyable = !text.is_empty();
     let t = l.t;
     let mut bar = row()
         .key("reactions")

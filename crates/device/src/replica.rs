@@ -72,12 +72,14 @@ impl Device {
             .context("Missing device schema version.")?
             .get(0)?;
         ensure!(
-            matches!(version, 0..=2),
+            matches!(version, 0..=3),
             "Update Meeseeks to open this device."
         );
         // Never reconstruct an empty queue under an existing version marker.
         if version > 0 {
-            let schema = if version == 2 {
+            let schema = if version == 3 {
+                "SELECT agent,request,prompt,job,recall,reminder FROM outbox LIMIT 0"
+            } else if version == 2 {
                 "SELECT agent,request,prompt,job,recall FROM outbox LIMIT 0"
             } else {
                 "SELECT agent,request,prompt,job FROM outbox LIMIT 0"
@@ -141,6 +143,16 @@ impl Device {
                 "BEGIN IMMEDIATE;
                  ALTER TABLE outbox ADD COLUMN recall INTEGER NOT NULL DEFAULT 0;
                  PRAGMA user_version=2;
+                 COMMIT;",
+            )
+            .await?;
+        }
+        if version < 3 {
+            // A previously queued message must never create a new recurring reminder.
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE outbox ADD COLUMN reminder INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version=3;
                  COMMIT;",
             )
             .await?;
@@ -354,7 +366,7 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT o.id, o.request, o.prompt, a.data, o.agent, o.recall FROM outbox o
+                "SELECT o.id, o.request, o.prompt, a.data, o.agent, o.recall, o.reminder FROM outbox o
              LEFT JOIN attachments a ON a.request=o.request WHERE o.job IS NULL",
                 (),
             )
@@ -392,6 +404,7 @@ impl Device {
                     row.get(2)?,
                     row.get(3)?,
                     row.get::<i64>(5)? == 1,
+                    row.get::<i64>(6)? == 1,
                 );
                 save_private(&dir.join(format!("message-{id}.json")), &request)?;
                 next = rows.next().await?;
@@ -469,12 +482,13 @@ impl Device {
             .await?;
         }
         tx.execute(
-            "INSERT INTO outbox(request,prompt,agent,recall) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO outbox(request,prompt,agent,recall,reminder) VALUES(?1,?2,?3,?4,?5)",
             (
                 request.as_str(),
                 prompt,
                 agent.id(),
                 i64::from(recall::question(prompt).is_some()),
+                i64::from(reminder::body(prompt).is_some()),
             ),
         )
         .await?;
@@ -520,7 +534,7 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT o.request,o.prompt,a.data,o.agent,o.recall FROM outbox o
+                "SELECT o.request,o.prompt,a.data,o.agent,o.recall,o.reminder FROM outbox o
              LEFT JOIN attachments a ON o.request=a.request
              WHERE o.job IS NULL AND o.agent IN (SELECT agent FROM agents WHERE known=1)
              ORDER BY o.id",
@@ -538,6 +552,7 @@ impl Device {
                 prompt,
                 row.get(2)?,
                 row.get::<i64>(4)? == 1,
+                row.get::<i64>(5)? == 1,
             )));
         }
         Ok(None)
@@ -622,6 +637,7 @@ impl Device {
             agent,
             qualification,
             recall,
+            reminder,
             ref request,
             ..
         } = item
@@ -632,7 +648,10 @@ impl Device {
         match self.request(item).await {
             Ok(receipt) => Ok(Some((id, receipt))),
             Err(e)
-                if (qualification || recall.is_some() || agent != Agent::Chad)
+                if (qualification
+                    || recall.is_some()
+                    || reminder.is_some()
+                    || agent != Agent::Chad)
                     && e.downcast_ref::<reqwest::Error>()
                         .and_then(reqwest::Error::status)
                         == Some(StatusCode::UNPROCESSABLE_ENTITY) =>
@@ -649,6 +668,7 @@ impl Device {
             let Request::Submit {
                 qualification,
                 recall,
+                reminder,
                 ..
             } = item
             else {
@@ -659,6 +679,8 @@ impl Device {
                     commands.qualification = false;
                 } else if recall.is_some() {
                     commands.recall = false;
+                } else if reminder.is_some() {
+                    commands.reminder = false;
                 } else {
                     self.remember_agents(&[]).await?;
                 }
@@ -905,6 +927,7 @@ mod tests {
                         if supported {
                             page["qualification"] = json!(true);
                             page["recall"] = json!(true);
+                            page["reminder"] = json!(true);
                         }
                         Json(page)
                     }
@@ -922,6 +945,10 @@ mod tests {
                 (),
             )
             .await?;
+        let clock = device.queue("/remind in 5m Coffee").await?;
+        device.db.execute(
+            "INSERT INTO outbox(request,prompt,agent) VALUES('old-timer','/remind in 1h Hello','chad')", ()
+        ).await?;
         device.queue("ordinary").await?;
         assert_eq!(device.sync(false).await?["sent"], 1);
         assert_eq!(sent.lock().unwrap()[0]["prompt"], "ordinary");
@@ -929,10 +956,14 @@ mod tests {
         drop(device);
         compatible.store(true, Ordering::SeqCst);
         let device = Device::open(&dir).await?;
-        assert_eq!(device.sync(false).await?["sent"], 3);
+        assert_eq!(device.sync(false).await?["sent"], 5);
         assert_eq!(device.sync(false).await?["sent"], 0);
         let log = sent.lock().unwrap();
-        assert_eq!(log.len(), 4);
+        assert_eq!(log.len(), 6);
+        assert_eq!(log[4]["request"], clock["request"]);
+        assert_eq!(log[4]["reminder"], true);
+        assert_eq!(log[5]["reminder"], false);
+        assert!(log[0].get("reminder").is_none());
         assert_eq!(log[2]["request"], lookup["request"]);
         assert_eq!(log[2]["recall"], true);
         assert_eq!(log[3]["request"], "legacy");

@@ -15,7 +15,7 @@ async fn future_or_incomplete_caches_cannot_be_opened() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = home.path().join("device");
     pairing::local(&dir, home.path())?;
-    for version in [3, 2] {
+    for version in [4, 3, 2] {
         {
             let db = turso::Builder::new_local(dir.join("cache.db").to_str().unwrap())
                 .build()

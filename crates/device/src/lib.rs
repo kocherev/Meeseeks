@@ -6,6 +6,7 @@ pub mod image;
 pub mod pairing;
 pub mod reactions;
 pub mod recall;
+pub mod reminder;
 mod replica;
 pub mod session;
 pub use replica::{AccessDenied, Device};
@@ -50,17 +51,20 @@ pub struct Change {
 pub struct Commands {
     pub qualification: bool,
     pub recall: bool,
+    pub reminder: bool,
 }
 
 impl Commands {
     pub const ALL: Self = Self {
         qualification: true,
         recall: true,
+        reminder: true,
     };
 
     pub fn supports(self, prompt: &str) -> bool {
         (self.qualification || batch::body(prompt).is_none())
             && (self.recall || recall::question(prompt).is_none())
+            && (self.reminder || reminder::body(prompt).is_none())
     }
 }
 
@@ -119,6 +123,8 @@ pub enum Request {
         qualification: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recall: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reminder: Option<bool>,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
@@ -198,7 +204,7 @@ impl Request {
         prompt: String,
         image: Option<String>,
     ) -> Self {
-        Self::queued(agent, request, prompt, image, true)
+        Self::queued(agent, request, prompt, image, true, true)
     }
 
     fn queued(
@@ -207,11 +213,13 @@ impl Request {
         prompt: String,
         image: Option<String>,
         allow_lookup: bool,
+        allow_reminder: bool,
     ) -> Self {
         // Unknown fields also protect a client if the server rolls back after sync.
         Self::Submit {
             recall: recall::question(&prompt).map(|_| allow_lookup),
             qualification: batch::body(&prompt).is_some(),
+            reminder: reminder::body(&prompt).map(|_| allow_reminder),
             agent,
             request,
             prompt,
