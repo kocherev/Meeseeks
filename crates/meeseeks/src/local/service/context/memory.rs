@@ -321,7 +321,8 @@ impl Store {
                     .map(|p| json!({"id":p.id,"name":p.name}))
                     .collect();
                 Ok(
-                    json!({"agent":agent,"capture":capture,"allowed_for_message":available,"recipients":agents}),
+                    json!({"agent":agent,"capture":capture,"allowed_for_message":available,
+                        "recipients":agents,"context_version":VERSION}),
                 )
             }
             Read::List { query, offset } => {

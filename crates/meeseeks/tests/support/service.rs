@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 mod continuity;
 #[path = "conversation_memory.rs"]
 mod conversation_memory;
+#[path = "delegation.rs"]
+mod delegation;
 #[path = "mcp.rs"]
 mod mcp;
 #[path = "memory.rs"]
@@ -735,6 +737,7 @@ fn agents() {
 }
 
 pub fn check() {
+    delegation::check();
     continuity::check();
     roster_checks::check();
     roster_checks::chat();
@@ -975,6 +978,9 @@ pub fn check() {
 
 pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &str, sales: bool) {
     let home = std::path::PathBuf::from(std::env::var_os("MEESEEKS_HOME").unwrap());
+    if home.join("check-handoffs").exists() {
+        return delegation::turns(&home, lines, thread, sales);
+    }
     let mut log = fs::File::options()
         .create(true)
         .append(true)

@@ -48,6 +48,10 @@ A new owner opens directly into Chad’s chat. The pilot uses a paired owner pro
 - Start without a permissions editor. **Full access** means all capabilities the owner has already authorized for that agent and space. Enable those capabilities by default. A new agent starts within the pilot’s existing tool restrictions. Keep credentials, other conversations, unrelated skills, system administration and unapproved external actions outside that scope. A later toggle may narrow access. Only the owner may expand it.
 - Test concurrent edits from two clients, duplicate names, archive during work, old clients, offline drafts and revoked devices. An unsupported agent must never fall back to Chad. Trace roster use in storage, worker startup, device sync, notifications, restore and Apple clients before replacing the fixed list.
 
+### Ask another agent for a review
+
+The [handoff contract](docs/delegation.md) limits the main agent to one named specialist and one review on each direct request. The [release checks](docs/releases.md) cover replay, two clients, cancellation and the extra tokens. Use a fresh private turn for each step so that the specialist sees only the supplied brief. Preserve the main agent’s visible conclusion for follow-up questions.
+
 ### How we deliver each stage
 
 The backend team owns Rust Core, storage, the device protocol, runtime integration, migrations, fixtures and recovery. Split independent research, implementation and adversarial tests among subagents. One integrator owns shared schema changes, reviews the combined diff and repeats the checks. Before each substantial capability compare mature alternatives, their tests, failure reports and licences. Record the choice here or in the PR.

@@ -14,6 +14,7 @@ const SNIPPET_BYTES: usize = 768;
 pub enum HistoryOrigin {
     OwnerPrompt,
     AgentReply,
+    Review,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -160,7 +161,7 @@ impl Ledger {
             .await
     }
 
-    /// Read the original prompt and reply prefixes with the same bounds as search.
+    /// Read visible message prefixes with the same bounds as search.
     pub async fn history_job(
         &self,
         agent: Agent,
@@ -221,12 +222,20 @@ impl HistoryQuery {
         let Self { job, terms, limit } = self;
         let first = job.unwrap_or(1);
         let last = job.unwrap_or(before - 1).min(before - 1);
+        // A review quotes a specialist in its internal prompt. Select only the
+        // published answer and apply withdrawals to the original owner request.
         let mut rows = db.query(
-            "SELECT j.id,t.created_at,CASE WHEN j.request NOT GLOB 'reminder:*' THEN j.prompt END,j.output
+            "SELECT j.id,t.created_at,
+                CASE WHEN d.review IS NULL AND j.request NOT GLOB 'reminder:*' THEN j.prompt END,
+                j.output,d.source
              FROM jobs j LEFT JOIN job_times t ON t.job=j.id
+             LEFT JOIN delegations d ON d.review=j.id
              WHERE j.agent=?1 AND j.status='complete' AND j.id BETWEEN ?2 AND ?3
-               AND j.id > COALESCE((SELECT through FROM history_floors WHERE agent=?1),0)
+               AND COALESCE(d.source,j.id) > COALESCE((SELECT through FROM history_floors WHERE agent=?1),0)
                AND j.image IS NULL AND j.request NOT GLOB 'sales:*'
+               AND (j.request NOT GLOB 'delegation:*' OR (
+                    j.request='delegation:review:' || d.source AND
+                    EXISTS(SELECT 1 FROM jobs s WHERE s.id=d.source AND s.agent=j.agent AND s.status='complete')))
                AND NOT EXISTS(SELECT 1 FROM jobs child WHERE child.request='sales:' || j.id)
                AND NOT EXISTS(SELECT 1 FROM quiet_runs WHERE run=j.id)
                AND NOT EXISTS(SELECT 1 FROM lookup_jobs WHERE job=j.id)
@@ -248,19 +257,25 @@ impl HistoryQuery {
             if prompt.as_deref().is_some_and(|s| !reminder::chat(s)) {
                 continue;
             }
-            let routine = prompt.is_none();
+            let review = row.get::<Option<i64>>(4)?.is_some();
+            let routine = prompt.is_none() && !review;
             let results = if routine { &mut routines } else { &mut chat };
             if results.len() == limit {
                 continue;
             }
             let output: String = row.get(3)?;
             scanned += prompt.as_ref().map_or(0, String::len) + output.len();
+            let reply = if review {
+                HistoryOrigin::Review
+            } else {
+                HistoryOrigin::AgentReply
+            };
             for (origin, text) in [
                 (
                     HistoryOrigin::OwnerPrompt,
                     prompt.as_deref().unwrap_or_default(),
                 ),
-                (HistoryOrigin::AgentReply, output.as_str()),
+                (reply, output.as_str()),
             ] {
                 if let Some(snippet) = excerpt(text, &terms) {
                     results.push(HistorySource {

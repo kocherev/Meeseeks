@@ -1,5 +1,5 @@
 //! A reconnect can recover the original receipt, but cannot expand the owner's grant.
-use super::{ChatTools, Job, Ledger};
+use super::{ChatTools, Job, Ledger, delegation};
 use anyhow::{Context, Result, ensure};
 use meeseeks_device::{Agent, context, reminder};
 
@@ -68,6 +68,18 @@ impl Ledger {
         let result: Result<Job> = async {
             let (job, inserted) = Self::insert(&tx, agent, request, prompt, None, None).await?;
             if inserted {
+                let roster = access.context.and_then(|grant| grant.roster_revision);
+                let valid = match access.management {
+                    0 | 1 => roster.is_none(),
+                    delegation::VERSION => {
+                        access
+                            .context
+                            .is_some_and(|g| g.version >= context::DELEGATION)
+                            && roster.is_some_and(|revision| revision > 0)
+                    }
+                    _ => false,
+                };
+                ensure!(valid, "Unsupported agent grant.");
                 tx.execute(
                     "INSERT INTO reminder_actions(job,device,tasks) VALUES(?1,?2,?3)",
                     (job.id, device, access.tools as i64),
@@ -84,6 +96,13 @@ impl Ledger {
                     tx.execute(
                         "INSERT INTO context_grants(job,version,capture) VALUES(?1,?2,?3)",
                         (job.id, i64::from(grant.version), grant.capture_revision),
+                    )
+                    .await?;
+                }
+                if let Some(revision) = roster {
+                    tx.execute(
+                        "INSERT INTO delegation_grants(job,revision) VALUES(?1,?2)",
+                        (job.id, revision),
                     )
                     .await?;
                 }
@@ -124,8 +143,9 @@ impl Ledger {
         let row = self
             .db
             .query(
-                "SELECT a.device,c.version,c.capture FROM context_grants c
+                "SELECT a.device,c.version,c.capture,g.revision FROM context_grants c
             JOIN reminder_actions a ON a.job=c.job
+            LEFT JOIN delegation_grants g ON g.job=c.job
             JOIN jobs j ON j.id=c.job WHERE c.job=?1 AND j.status='running'",
                 [id],
             )
@@ -138,6 +158,7 @@ impl Ledger {
             context::Grant {
                 version: row.get::<i64>(1)?.try_into()?,
                 capture_revision: row.get(2)?,
+                roster_revision: row.get(3)?,
             },
         ))
     }

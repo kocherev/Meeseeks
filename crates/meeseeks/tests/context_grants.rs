@@ -9,6 +9,7 @@ async fn capture_is_bound_to_the_original_active_chat_and_device() -> Result<()>
     let grant = Grant {
         version: 1,
         capture_revision: Some(7),
+        roster_revision: None,
     };
     let access = ChatAccess {
         tools: ChatTools::Scripts,
@@ -35,6 +36,7 @@ async fn capture_is_bound_to_the_original_active_chat_and_device() -> Result<()>
         context: Some(Grant {
             version: 1,
             capture_revision: Some(9),
+            roster_revision: None,
         }),
     };
     ledger
@@ -61,10 +63,12 @@ async fn invalid_grants_leave_no_work_or_authority() -> Result<()> {
         Grant {
             version: 0,
             capture_revision: None,
+            roster_revision: None,
         },
         Grant {
             version: 1,
             capture_revision: Some(0),
+            roster_revision: None,
         },
     ] {
         let access = ChatAccess {
@@ -80,5 +84,68 @@ async fn invalid_grants_leave_no_work_or_authority() -> Result<()> {
         );
     }
     assert!(ledger.recent(10).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn delegation_needs_a_pinned_roster_and_never_advances_on_replay() -> Result<()> {
+    let db = turso::Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let grant = |version, revision| Grant {
+        version,
+        capture_revision: None,
+        roster_revision: revision,
+    };
+    let access = |management, context| ChatAccess {
+        tools: ChatTools::Scripts,
+        management,
+        context,
+    };
+    let prompt = "Ask Sales to review the quote";
+    for invalid in [
+        access(2, None),
+        access(2, Some(grant(2, Some(1)))),
+        access(2, Some(grant(3, None))),
+        access(2, Some(grant(3, Some(0)))),
+        access(3, Some(grant(3, Some(1)))),
+        access(1, Some(grant(3, Some(1)))),
+    ] {
+        assert!(
+            ledger
+                .accept_with_access(Agent::Chad, "bad", prompt, None, &invalid)
+                .await
+                .is_err()
+        );
+    }
+    assert!(ledger.recent(10).await?.is_empty());
+    let first = grant(3, Some(2));
+    let source = ledger
+        .accept_with_access(
+            Agent::Chad,
+            "ask",
+            prompt,
+            Some("phone"),
+            &access(2, Some(first)),
+        )
+        .await?;
+    ledger
+        .accept_with_access(
+            Agent::Chad,
+            "ask",
+            prompt,
+            None,
+            &access(2, Some(grant(3, Some(5)))),
+        )
+        .await?;
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    ledger.claim().await?;
+    assert_eq!(
+        ledger.context_origin(source.id).await?,
+        (Some("phone".to_owned()), first)
+    );
+    ledger
+        .delegate(source.id, Agent::Sales, "Review the quote", 1)
+        .await?;
     Ok(())
 }

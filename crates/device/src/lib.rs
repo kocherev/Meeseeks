@@ -184,6 +184,11 @@ pub enum Request {
         turn: String,
         arguments: serde_json::Value,
     },
+    DelegationTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
+    },
     HistoryTool {
         thread: String,
         turn: String,
@@ -296,7 +301,32 @@ impl Request {
             *context = Some(context::Grant {
                 version: grant.version.min(context::VERSION),
                 capture_revision: grant.capture_revision.filter(|&r| r > 0),
+                roster_revision: grant
+                    .roster_revision
+                    .filter(|&r| r > 0 && grant.version >= context::DELEGATION),
             });
+        }
+        self
+    }
+
+    /// Call only when composing a new chat. Restoration keeps its exact saved grant.
+    pub fn with_delegation(mut self, roster: &roster::Roster) -> Self {
+        if let Self::Submit {
+            agent,
+            agent_tools,
+            context: Some(grant),
+            reminder_tools: true,
+            image: None,
+            ..
+        } = &mut self
+            && *agent_tools == 1
+            && *agent == roster.main
+            && roster.revision > 0
+            && grant.version >= context::DELEGATION
+            && grant.roster_revision.is_none()
+        {
+            grant.roster_revision = Some(roster.revision);
+            *agent_tools = 2;
         }
         self
     }

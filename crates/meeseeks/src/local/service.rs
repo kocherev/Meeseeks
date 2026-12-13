@@ -23,6 +23,7 @@ mod active;
 mod context;
 use active::Active;
 mod agents;
+mod delegation;
 mod gateway;
 mod invitations;
 mod notes;
@@ -65,7 +66,7 @@ impl Store {
         Ok(None)
     }
 
-    async fn revoke(&self, id: &str) -> Result<Value> {
+    async fn revoke(&mut self, id: &str) -> Result<Value> {
         let result = self.devices.revoke(id).await?;
         // The worker may be opening its conversation between claim and turn/start.
         for active in self
@@ -75,6 +76,8 @@ impl Store {
         {
             active.cancel.send_replace(true);
         }
+        self.handoff_deadline(jiff::Timestamp::now().as_millisecond())
+            .await?;
         Ok(result)
     }
 }
@@ -405,6 +408,15 @@ impl Service {
                     drop(store);
                     return self.history_tool(thread, turn, arguments).await;
                 }
+                Request::DelegationTool {
+                    thread,
+                    turn,
+                    arguments,
+                } => {
+                    return self
+                        .delegation_tool(&mut store, thread, turn, arguments)
+                        .await;
+                }
                 Request::MemoryTool {
                     thread,
                     turn,
@@ -450,7 +462,14 @@ impl Service {
                         .await;
                 }
                 Request::Cancel { id } => {
-                    if let Some(active) = store.active.values().find(|a| a.id == *id) {
+                    if let Some(link) = store.ledger.delegation(*id).await?
+                        && !link.closed
+                        && store.stop_handoff(&link, "Stopped by you.").await?
+                    {
+                        store.push.suppress(link.current()).await?;
+                        self.reminders.notify_one();
+                        self.changed.send_replace(());
+                    } else if let Some(active) = store.active.values().find(|a| a.id == *id) {
                         active.cancel.send_replace(true);
                     } else if store.ledger.cancel_queued(*id).await? {
                         self.reminders.notify_one();
@@ -478,6 +497,9 @@ impl Service {
                     context_revision,
                 } => {
                     let mut page = store.ledger.changes(*after).await?;
+                    for change in &mut page.changes {
+                        delegation::present(&mut change.job);
+                    }
                     page.agents = store.roster.active().collect();
                     let roster_changed =
                         roster_revision.is_some_and(|rev| rev != store.roster.revision);
@@ -555,7 +577,7 @@ impl Service {
                         gateway::ClientError::Changed
                     );
                     ensure!(
-                        *agent_tools <= 1
+                        *agent_tools <= meeseeks::ledger::delegation::VERSION
                             && ((*agent_tools == 0 && context.is_none()) || *reminder_tools),
                         "Unsupported chat capabilities."
                     );
@@ -593,16 +615,7 @@ impl Service {
                         } else {
                             ChatTools::Reminders
                         };
-                        let authority = if store.roster.main == *agent {
-                            *agent_tools
-                        } else {
-                            0
-                        };
-                        let access = ChatAccess {
-                            tools,
-                            management: authority,
-                            context: store.permitted_context(*agent, *context)?,
-                        };
+                        let access = store.chat_access(*agent, tools, *agent_tools, *context)?;
                         store
                             .ledger
                             .accept_with_access(*agent, request, prompt, device, &access)
@@ -753,12 +766,13 @@ impl Service {
                     )?);
                 }
                 Request::Job { id, wait, agent } => {
-                    let job = store.ledger.get(*id).await?.context("No such job.")?;
+                    let mut job = store.ledger.get(*id).await?.context("No such job.")?;
                     ensure!(
                         agent.is_none_or(|a| a == job.agent),
                         "This job belongs to another agent."
                     );
                     if !wait || expired || !matches!(job.status.as_str(), "queued" | "running") {
+                        delegation::present(&mut job);
                         return Ok(serde_json::to_value(job)?);
                     }
                 }
@@ -799,6 +813,10 @@ impl Service {
                 return std::future::pending().await;
             }
             let time = jiff::Timestamp::now().as_millisecond();
+            let (deadline, changed) = store.handoff_deadline(time).await?;
+            if changed {
+                self.changed.send_replace(());
+            }
             let due = match store.ledger.poll_reminders(time).await? {
                 ReminderPoll::Queued(agent) => {
                     store.wake(agent);
@@ -813,7 +831,7 @@ impl Service {
                 ReminderPoll::WaitUntil(due) => due,
             };
             drop(store);
-            if let Some(due) = due {
+            if let Some(due) = due.into_iter().chain(deadline).min() {
                 // A wall clock correction must not stretch a long monotonic sleep.
                 let wait = Duration::from_millis((due - time).min(60_000) as u64);
                 let _ = timeout(wait, self.reminders.notified()).await;
@@ -879,6 +897,18 @@ impl Service {
                 }
                 continue;
             };
+            let handoff = if job
+                .request
+                .starts_with(meeseeks::ledger::delegation::PREFIX)
+            {
+                let Some(link) = store.claim_handoff(&job).await? else {
+                    self.changed.send_replace(());
+                    continue;
+                };
+                Some(link)
+            } else {
+                None
+            };
             let task = if job.request.starts_with(meeseeks_device::reminder::TASK) {
                 let Some(task) = store.authorize_task(job.id).await? else {
                     self.reminders.notify_one();
@@ -891,7 +921,10 @@ impl Service {
             };
             let (mut active, cancel) = Active::start(job.id, context_revision);
             active.task_device = task.as_ref().and_then(|task| task.device.clone());
-            if task.is_some() || meeseeks_device::recall::question(&job.prompt).is_some() {
+            if handoff.is_some()
+                || task.is_some()
+                || meeseeks_device::recall::question(&job.prompt).is_some()
+            {
                 active.withhold();
             }
             let image = if job.has_image {
@@ -902,6 +935,23 @@ impl Service {
             store.active.insert(agent, active.clone());
             drop(store);
             self.changed.send_replace(());
+            if let Some(link) = handoff {
+                // Neither private memories nor a saved Codex thread may enter this turn.
+                let input = Input {
+                    text: &job.prompt,
+                    image: None,
+                    schema: None,
+                };
+                let (status, output) = self
+                    .execute(state, runtime, Mode::Delegation, input, active, cancel)
+                    .await;
+                let mut store = self.store.lock().await;
+                store.handoff_finished(&job, &link, status, &output).await?;
+                store.active.remove(&agent);
+                store.push.wake();
+                self.changed.send_replace(());
+                continue;
+            }
             let mut selected = None;
             let (mut status, mut output) = if let Some(script) =
                 task.as_ref().and_then(|t| t.script.as_ref())
@@ -926,7 +976,8 @@ impl Service {
                             image: None,
                             schema: Some(&schema),
                         };
-                        self.execute(state, runtime, input, active, cancel).await
+                        self.execute(state, runtime, Mode::Selection, input, active, cancel)
+                            .await
                     }
                     notes::Prepared::Prompt(mut question) => {
                         if let Some(condition) = task.as_ref().and_then(|t| t.only_if.as_ref()) {
@@ -939,7 +990,8 @@ impl Service {
                             image: image.as_deref(),
                             schema: None,
                         };
-                        let turn = self.execute(state, runtime, input, active, cancel);
+                        let turn =
+                            self.execute(state, runtime, Mode::chat(state), input, active, cancel);
                         if task.is_none() {
                             turn.await
                         } else if let Ok(result) = timeout(Duration::from_secs(300), turn).await {
@@ -981,6 +1033,9 @@ impl Service {
                 self.reminders.notify_one();
             } else {
                 store.ledger.finish(job.id, status, &output).await?;
+                if store.active.get(&agent).is_some_and(|a| a.delegating) {
+                    store.owner_finished(job.id, status).await?;
+                }
             }
             if status == "failed" && store.active.get(&agent).is_some_and(|a| *a.cancel.borrow()) {
                 store.push.suppress(job.id).await?;
@@ -996,12 +1051,12 @@ impl Service {
         &self,
         state: &mut State,
         runtime: &mut Option<Codex>,
+        mode: Mode,
         input: Input<'_>,
         output: Active,
-        cancel: watch::Receiver<bool>,
+        mut cancel: watch::Receiver<bool>,
     ) -> (&'static str, String) {
-        // Structured checks must neither use nor update the agent’s ongoing conversation.
-        let ephemeral = input.schema.is_some();
+        let ephemeral = mode.ephemeral();
         let mut temporary = None;
         let runtime = if ephemeral { &mut temporary } else { runtime };
         let opened = async {
@@ -1012,18 +1067,18 @@ impl Service {
                     .context("Missing Codex conversation.");
             }
             let codex = runtime.insert(Codex::launch(state)?);
-            let id = codex
-                .open(
-                    state,
-                    if ephemeral {
-                        Mode::Selection
-                    } else {
-                        Mode::chat(state)
-                    },
-                )
-                .await?;
-            let policy = Mode::chat(state).policy(state);
-            if !ephemeral && state.needs_policy(&policy) {
+            // If a handoff expires during startup, close the temporary process
+            // immediately. There is no accepted turn to interrupt yet.
+            let id = tokio::select! {
+                biased;
+                _ = cancel.wait_for(|stopped| *stopped), if ephemeral => {
+                    anyhow::bail!("The isolated turn was stopped.");
+                }
+                opened = codex.open(state, mode) => opened?,
+            };
+            if let Some(policy) = (!ephemeral).then(|| mode.policy(state))
+                && state.needs_policy(&policy)
+            {
                 // State and Ledger share the same Turso connection.
                 let _guard = self.store.lock().await;
                 state.remember(&id, &policy).await?;
@@ -1031,38 +1086,34 @@ impl Service {
             Ok(id)
         }
         .await;
-        let result = match opened {
-            Ok(thread) => {
-                let codex = runtime.as_mut().expect("opened a Codex process");
-                let active = output.clone();
-                turn::reply(
-                    codex,
-                    &thread,
-                    input,
-                    output,
-                    Some(cancel),
-                    |event| match event {
-                        turn::Progress::Accepted(id) => {
-                            if !ephemeral {
-                                active.bind(&thread, id);
+        let result =
+            match opened {
+                Ok(thread) => {
+                    let codex = runtime.as_mut().expect("opened a Codex process");
+                    let active = output.clone();
+                    turn::reply(codex, &thread, mode, input, output, Some(cancel), |event| {
+                        match event {
+                            turn::Progress::Accepted(id) => {
+                                if !ephemeral {
+                                    active.bind(&thread, id);
+                                }
+                            }
+                            turn::Progress::Activity(next) => {
+                                if active.activity.send_replace(next) != next {
+                                    self.changed.send_replace(());
+                                }
                             }
                         }
-                        turn::Progress::Activity(next) => {
-                            if active.activity.send_replace(next) != next {
-                                self.changed.send_replace(());
-                            }
-                        }
-                    },
-                )
-                .await
-            }
-            Err(err) => {
-                if let Some(codex) = runtime.take() {
-                    let _ = codex.shutdown().await;
+                    })
+                    .await
                 }
-                return ("failed", format!("Could not open Codex. {err}"));
-            }
-        };
+                Err(err) => {
+                    if let Some(codex) = runtime.take() {
+                        let _ = codex.shutdown().await;
+                    }
+                    return ("failed", format!("Could not open Codex. {err}"));
+                }
+            };
         if (ephemeral || !matches!(result, Ok(turn::Outcome::Done(_))))
             && let Some(codex) = runtime.take()
         {

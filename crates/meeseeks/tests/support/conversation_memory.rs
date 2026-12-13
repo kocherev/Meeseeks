@@ -90,7 +90,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, original: &str) {
     let mut client = mcp::Client::start(
         home,
         "owner-mcp",
-        &["reminders", "agents", "memory", "history"],
+        &["reminders", "agents", "memory", "history", "delegate"],
     );
     let mut args = match prompt {
         EURO | QUOTE | OFF | FAKE | POUNDS | MANUAL => {

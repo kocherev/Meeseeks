@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-pub const PROFILE_FORMAT: u32 = 9;
+mod format;
+pub use format::PROFILE_FORMAT;
 
 pub struct Profile {
     pub home: PathBuf,
@@ -91,13 +92,13 @@ impl Profile {
                     info.is_file() && info.len() <= 12,
                     "Invalid profile format marker."
                 );
-                let contents = fs::read_to_string(&marker)?;
+                let contents = fs::read(&marker)?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::MetadataExt;
                     ensure!(info.nlink() == 1, "Invalid profile format marker.");
                 }
-                let version = (7..=PROFILE_FORMAT).find(|n| contents == format!("{n}\n"));
+                let version = format::supported(&contents);
                 ensure!(
                     version.is_some(),
                     "Unsupported profile format. Check the installed release."
