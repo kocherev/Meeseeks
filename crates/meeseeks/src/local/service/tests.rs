@@ -1,5 +1,7 @@
 use super::*;
 
+mod subjects;
+
 pub(super) async fn test_service(home: &Path) -> Result<Arc<Service>> {
     let profile = Profile::open(&home.canonicalize()?).await?;
     let db = &profile.db;

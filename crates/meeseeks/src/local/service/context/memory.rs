@@ -193,6 +193,18 @@ impl Service {
             ),
             _ => None,
         };
+        if let Caller::Chat(job, grant) = &caller {
+            subject::verify(
+                store,
+                job,
+                *grant,
+                &input.key,
+                input.expected_revision,
+                &edit.action,
+                recipient,
+            )
+            .await?;
+        }
         let (mut origin, key) = match caller {
             Caller::Chat(job, grant) => (
                 edit.source(job, grant, recipient)?,
