@@ -247,6 +247,11 @@ impl Service {
                 ));
             }
             if initial.is_none() && !intent::allows(&job.prompt, &store.roster, &action) {
+                if matches!(action, Action::Create { .. }) {
+                    return Ok(rejected(
+                        "No agent created. I couldn't match the proposed name to one direct creation request. Check the name and use a standalone instruction such as 'Create Alex as a buyer.'",
+                    ));
+                }
                 return Ok(rejected(
                     "No change saved. Ask for one direct roster change with the agent's name and the intended change.",
                 ));
