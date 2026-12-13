@@ -10,7 +10,7 @@ mod history;
 mod index;
 pub use admission::validate_capture;
 pub use changes::Origin;
-pub use index::{Hits, Publication};
+pub use index::{Hits, MAX_DOCUMENT_TAGS, Publication, SearchBank};
 pub use meeseeks_device::memory::{Action, Capture, Note, Reason, Receipt, Revision};
 
 pub struct Notebook {
@@ -64,6 +64,10 @@ impl Notebook {
              );
              CREATE TABLE IF NOT EXISTS note_index (
                 document TEXT NOT NULL, bank TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(document,bank)
+             );
+             CREATE TABLE IF NOT EXISTS tagged_documents (
+                document TEXT NOT NULL, bank TEXT NOT NULL,
                 PRIMARY KEY(document,bank)
              );",
         )
