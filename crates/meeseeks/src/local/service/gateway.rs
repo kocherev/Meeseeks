@@ -30,6 +30,7 @@ impl std::fmt::Display for ClientError {
 pub(super) struct DeviceCall<'a> {
     pub id: &'a str,
     pub roster: bool,
+    pub context: bool,
 }
 impl std::fmt::Display for Denied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -184,6 +185,7 @@ async fn handle(
     let call = DeviceCall {
         id: &id,
         roster: multi_agent && headers.get("x-meeseeks-roster").is_some_and(|v| v == "1"),
+        context: headers.get("x-meeseeks-context").is_some_and(|v| v == "1"),
     };
     let result = service.handle(request, Some(call)).await.map_err(|err| {
         if err.is::<Denied>() {

@@ -2,7 +2,7 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.10** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
+**Core v0.0.11** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
 
 | Path | Authority |
 | --- | --- |
@@ -28,6 +28,14 @@ A new plain chat message can carry `reminder_tools`, `task_tools` and `script_to
 At execution Core checks the device that last authorized the task. Revocation stops new runs and requests cancellation of active ones. Review the [schedule](scheduling.md) on a paired device. A stopped run can have effects that need review.
 
 A completed check can advance a device’s history without showing a message. A `hidden` event applies only to a completed scheduled run. It removes the pending row and keeps the sequence number. A failure cannot be hidden. Clients without this option can show the saved status.
+
+## Memory controls
+
+Send `x-meeseeks-agents: 1`, `x-meeseeks-roster: 1` and `x-meeseeks-context: 1` on paired requests. A page can contain `context` with a protocol version, a monotonic revision and an array of agent capture policies. Pass `context_revision` on the next poll. Use the policy for the message’s agent at enqueue time. Never add consent during a retry. If permission changed, Core can still deliver the message without automatic capture. Cache version 5 preserves old drafts and leaves existing queued messages without this grant.
+
+The [native session](../crates/device/src/session.rs) exposes `Snapshot.context` and accepts `Command::Memory(memory::Query)`. Read [the operations and replies](../crates/device/src/memory.rs). Use a unique request ID of up to 110 letters, numbers, hyphens, underscores or dots. Match `Snapshot.memory` by agent and request ID before rendering it. The reply is transient. A new session does not recover a page of private text from the device database. Refresh after a confirmed change. If an outcome is uncertain, retry with the original ID. Re-read after HTTP 409. Disable unsupported controls on 426. An unpaired client cannot call the API. No device can issue a model tool request.
+
+For example, `{"op":"memory_owner","agent":"chad","request":"read-1","arguments":{"action":"list","offset":0}}` returns `{"entries":[],"next":null}` for an empty notebook. See [the source and visibility rules](memory.md) and [synthetic session checks](../crates/device/tests/context.rs).
 
 ## What a user can trust
 

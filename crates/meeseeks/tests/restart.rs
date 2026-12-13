@@ -217,7 +217,10 @@ fn server() {
         format!("sends-{key}")
     };
     let ephemeral = params["ephemeral"] == true;
-    let thread = if ephemeral {
+    let after_forget = home.join("new-context").exists() && key == "chad";
+    let thread = if after_forget {
+        "thread-new"
+    } else if ephemeral {
         "thread-review"
     } else if custom {
         custom_thread.as_str()
@@ -242,6 +245,10 @@ fn server() {
                     .unwrap()
                     .contains("Private chat canary")
             );
+        } else if after_forget && !home.join("new-started").exists() {
+            assert_eq!(opening["method"], "thread/start");
+            assert!(params["threadId"].is_null());
+            std::fs::write(home.join("new-started"), b"").unwrap();
         } else if std::fs::read_to_string(home.join(&log))
             .is_ok_and(|log| log.is_empty() || log.lines().any(|s| s != "selection"))
         {
@@ -327,7 +334,8 @@ fn server() {
         );
         assert_eq!(tools["env"]["MEESEEKS_HOME"], home.to_str().unwrap());
         assert_eq!(tools["required"], true);
-        let mut allowed = json!({"reminders":{"name":"reminders"}});
+        let mut allowed = json!({"reminders":{"name":"reminders"},"memory":{"name":"memory"}});
+        assert!(instructions.contains("mcp__meeseeks__memory"));
         assert_eq!(
             instructions.contains("mcp__meeseeks__agents"),
             expected_main
@@ -335,18 +343,21 @@ fn server() {
         if expected_main {
             assert_eq!(
                 tools["tools"],
-                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"}})
+                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["owner-mcp"]));
-            assert_eq!(tools["enabled_tools"], json!(["reminders", "agents"]));
+            assert_eq!(
+                tools["enabled_tools"],
+                json!(["reminders", "agents", "memory"])
+            );
             allowed["agents"] = json!({"name":"agents"});
         } else {
             assert_eq!(
                 tools["tools"],
-                json!({"reminders":{"approval_mode":"approve"}})
+                json!({"reminders":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["reminder-mcp"]));
-            assert_eq!(tools["enabled_tools"], json!(["reminders"]));
+            assert_eq!(tools["enabled_tools"], json!(["reminders", "memory"]));
         }
         servers.push(json!({"name":"meeseeks","runtimeStatus":"connected","tools":allowed}));
     } else {

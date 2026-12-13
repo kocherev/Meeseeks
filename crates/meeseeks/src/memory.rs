@@ -1,7 +1,7 @@
 //! Durable facts for one profile. Only explicit, source-attributed operations change notes.
 use anyhow::{Result, ensure};
 use meeseeks_device::Agent;
-use serde::{Deserialize, Serialize};
+
 use std::borrow::Cow;
 use turso::{Connection, Row};
 mod admission;
@@ -9,20 +9,12 @@ mod changes;
 mod history;
 mod index;
 pub use admission::validate_capture;
-pub use changes::{Action, Capture, Origin, Reason, Receipt, Revision};
+pub use changes::Origin;
 pub use index::{Hits, Publication};
+pub use meeseeks_device::memory::{Action, Capture, Note, Reason, Receipt, Revision};
 
 pub struct Notebook {
     db: Connection,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Note {
-    pub scope: String,
-    pub key: String,
-    pub revision: i64,
-    pub text: Option<String>,
-    pub id: String,
 }
 
 fn decode(row: &Row) -> Result<Note> {
@@ -76,6 +68,7 @@ impl Notebook {
              );",
         )
         .await?;
+        crate::ledger::install_history_limits(&db).await?;
         history::initialize(&db).await?;
         Ok(Self { db })
     }

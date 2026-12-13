@@ -37,12 +37,82 @@ pub(super) async fn install(db: &Connection) -> Result<()> {
          );
          CREATE TRIGGER IF NOT EXISTS record_job_time AFTER INSERT ON jobs BEGIN
             INSERT INTO job_times(job,created_at) VALUES(NEW.id,unixepoch());
-         END;
-         CREATE TABLE IF NOT EXISTS history_floors (
+         END;",
+    )
+    .await?;
+    install_history_limits(db).await
+}
+
+pub async fn install_history_limits(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS history_floors (
             agent TEXT PRIMARY KEY NOT NULL, through INTEGER NOT NULL CHECK(through >= 0)
+         );
+         CREATE TABLE IF NOT EXISTS context_revisions (
+            scope TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0)
          );",
     )
     .await?;
+    Ok(())
+}
+
+pub async fn context_revision(db: &Connection, agent: Agent) -> Result<i64> {
+    let mut rows = db
+        .query(
+            "SELECT coalesce(sum(revision),0) FROM context_revisions WHERE scope IN (?1,'company')",
+            [agent.id()],
+        )
+        .await?;
+    Ok(rows.next().await?.expect("sum returns one row").get(0)?)
+}
+
+async fn visible_after(db: &Connection, agent: Agent) -> Result<i64> {
+    let row = db
+        .query(
+            "SELECT through FROM history_floors WHERE agent=?1",
+            [agent.id()],
+        )
+        .await?
+        .next()
+        .await?;
+    Ok(row.map(|r| r.get(0)).transpose()?.unwrap_or(0))
+}
+
+pub(crate) async fn withdraw_history(db: &Connection, scope: &str) -> Result<()> {
+    // Standalone turns and failed turns can reach the model without a completed ledger job.
+    db.execute(
+        "INSERT INTO context_revisions(scope,revision) VALUES(?1,1)
+         ON CONFLICT(scope) DO UPDATE SET revision=context_revisions.revision+1",
+        [scope],
+    )
+    .await?;
+    if db
+        .query(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='jobs'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let mut rows = db
+        .query(
+            "SELECT agent,max(id) FROM jobs WHERE (?1='company' OR agent=?1)
+           AND status!='queued' GROUP BY agent",
+            [scope],
+        )
+        .await?;
+    let mut limits = Vec::new();
+    while let Some(row) = rows.next().await? {
+        limits.push((row.get::<String>(0)?.parse()?, row.get::<i64>(1)?));
+    }
+    drop(rows);
+    for (agent, through) in limits {
+        advance_history_floor(db, agent, through).await?;
+    }
     Ok(())
 }
 
@@ -70,17 +140,12 @@ impl Ledger {
         Ok(row.map(|r| r.get(0)).transpose()?)
     }
 
+    pub async fn context_revision(&self, agent: Agent) -> Result<i64> {
+        context_revision(&self.db, agent).await
+    }
+
     pub async fn history_floor(&self, agent: Agent) -> Result<i64> {
-        let row = self
-            .db
-            .query(
-                "SELECT through FROM history_floors WHERE agent=?1",
-                [agent.id()],
-            )
-            .await?
-            .next()
-            .await?;
-        Ok(row.map(|r| r.get(0)).transpose()?.unwrap_or(0))
+        visible_after(&self.db, agent).await
     }
 
     /// Bind the agent and exclusive upper bound to the authenticated turn.

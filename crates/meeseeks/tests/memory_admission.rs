@@ -268,3 +268,51 @@ fn respect_the_byte_limit_and_real_word_boundaries() {
         assert!(validate_capture(Requested, source, excerpt, excerpt).is_err());
     }
 }
+
+#[test]
+fn a_follow_up_request_does_not_hide_a_standing_fact_or_qualify_it() {
+    let fact = "We now quote in euros for Acme.";
+    for request in [
+        "Can you summarize the new policy?",
+        "Could you please check the pricing sheet?",
+        "Please draft a response.",
+    ] {
+        let source = format!("{fact} {request}");
+        validate_capture(BusinessRule, &source, fact, fact).unwrap();
+        validate_capture(BusinessRule, &source, fact.trim_end_matches('.'), fact).unwrap();
+    }
+    for other in [
+        "Please summarize this fictional example.",
+        "Can you summarize it without storing that?",
+        "Can you draft that as a temporary rule?",
+        "Can you summarize it? Do not save it.",
+        "Could you summarize this quote from the transcript?",
+        "Can you check whether that is true?",
+        "Only for this week.",
+        "Should we change back?",
+    ] {
+        let source = format!("{fact} {other}");
+        assert!(
+            validate_capture(BusinessRule, &source, fact, fact).is_err(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn an_owner_can_correct_a_fact_without_dropping_the_account_name() {
+    let fact = "We now quote in pounds for Acme.";
+    for prefix in ["Correction: ", "Please update my memory: "] {
+        let prompt = format!("{prefix}{fact}");
+        validate_capture(Requested, &prompt, fact, fact).unwrap();
+        assert!(
+            validate_capture(
+                Requested,
+                &prompt,
+                "We now quote in pounds",
+                "We now quote in pounds"
+            )
+            .is_err()
+        );
+    }
+}

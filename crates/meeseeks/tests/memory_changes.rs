@@ -673,3 +673,84 @@ async fn specialists_keep_their_capture_settings_and_cannot_replace_a_peer_share
     assert_eq!(notes.visible(Chad).await?[0].text.as_deref(), Some("EUR"));
     Ok(())
 }
+
+#[tokio::test]
+async fn withdrawal_cuts_only_the_affected_agents_off_from_prior_model_history() -> Result<()> {
+    use meeseeks::ledger::Ledger;
+    let db = database().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let alex = Agent::generate();
+    notes
+        .apply(&origin(Chad, 1), "fact", "tint", 0, &save("Ocean blue"))
+        .await?;
+    notes
+        .apply(
+            &origin(Chad, 2),
+            "send",
+            "tint",
+            1,
+            &Action::Share { recipient: Sales },
+        )
+        .await?;
+    for agent in [Chad, Sales, alex] {
+        let job = ledger
+            .accept_for(agent, agent.id(), "What tint?", None)
+            .await?;
+        ledger.claim_for(agent).await?;
+        ledger
+            .finish(
+                job.id,
+                "complete",
+                if agent == alex {
+                    "No idea."
+                } else {
+                    "Ocean blue."
+                },
+            )
+            .await?;
+    }
+    let visible = ledger.search_history(Sales, 4, "ocean", 3).await?;
+    assert_eq!(visible.len(), 1);
+    notes
+        .apply(
+            &origin(Chad, 3),
+            "revoke",
+            "tint",
+            2,
+            &Action::Unshare { recipient: Sales },
+        )
+        .await?;
+    assert_eq!(ledger.history_floor(Sales).await?, 2);
+    assert_eq!(ledger.history_floor(Chad).await?, 0);
+    assert!(ledger.history_job(Sales, 4, 2).await?.is_empty());
+    notes
+        .apply(&origin(Chad, 4), "remove", "tint", 3, &Action::Forget {})
+        .await?;
+    assert_eq!(ledger.history_floor(Chad).await?, 1);
+    assert!(ledger.search_history(Chad, 5, "ocean", 3).await?.is_empty());
+    assert_eq!(ledger.history_floor(alex).await?, 0);
+    assert_eq!(ledger.get(2).await?.unwrap().output, "Ocean blue.");
+    let job = ledger
+        .accept_for(Sales, "other", "Which city?", None)
+        .await?;
+    ledger.claim_for(Sales).await?;
+    ledger.finish(job.id, "complete", "London.").await?;
+    notes
+        .apply(
+            &origin(Chad, 3),
+            "revoke",
+            "tint",
+            2,
+            &Action::Unshare { recipient: Sales },
+        )
+        .await?;
+    assert_eq!(
+        ledger
+            .search_history(Sales, job.id + 1, "London", 2)
+            .await?
+            .len(),
+        1
+    );
+    Ok(())
+}

@@ -151,6 +151,7 @@ impl Service {
         let item = {
             let mut store = self.store.lock().await;
             ensure!(store.stopping.is_none(), "Service is stopping.");
+            store.memory_scope(scope)?;
             store
                 .notes
                 .approve_index(scope, key, version, &client.destination)
@@ -159,7 +160,9 @@ impl Service {
         if !item.indexed {
             client.index(&item.bank,&item.document,&item.text).await
                 .context("Hindsight did not confirm the note. Check the index before retrying the same version.")?;
-            self.store.lock().await.notes.confirm_index(&item).await?;
+            let mut store = self.store.lock().await;
+            store.memory_scope(scope)?;
+            store.notes.confirm_index(&item).await?;
         }
         Ok(json!({"scope":scope,"key":key,"revision":version,"indexed":true}))
     }
@@ -183,6 +186,7 @@ impl Service {
         };
         let [own, shared] = {
             let store = self.store.lock().await;
+            store.active_profile(agent)?;
             if let Some(id) = job
                 && (!client.chat_queries
                     || !store.ledger.allows_lookup(id, &client.destination).await?)

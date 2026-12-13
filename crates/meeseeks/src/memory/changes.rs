@@ -1,27 +1,9 @@
+use super::{Action, Capture, Reason, Receipt, Revision};
 use super::{Agent, Note, Notebook, history, valid_scope};
 use anyhow::{Context, Result, ensure};
 use meeseeks_device::fingerprint;
-use serde::{Deserialize, Serialize};
 use turso::Connection;
 use uuid::Uuid;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Capture {
-    pub enabled: bool,
-    pub revision: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    Legacy,
-    Manual,
-    Requested,
-    Preference,
-    Decision,
-    BusinessRule,
-    Commitment,
-}
 
 /// Created by the service after it verifies the caller and the source message.
 /// An automatic proposal carries the permission version recorded at intake.
@@ -72,37 +54,6 @@ impl Origin {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Action {
-    Save { text: String },
-    Correct { text: String },
-    Undo {},
-    Share { recipient: Agent },
-    Unshare { recipient: Agent },
-    Forget {},
-}
-
-/// Receipts remain safe to replay after a correction or retirement.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Receipt {
-    pub scope: String,
-    pub key: String,
-    pub revision: i64,
-    pub id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Revision {
-    pub note: Note,
-    pub action: String,
-    pub reason: Reason,
-    pub job: Option<i64>,
-    pub at_ms: Option<i64>,
-    pub excerpt: Option<String>,
-    pub audience: Vec<Agent>,
 }
 
 async fn capture(db: &Connection, agent: Agent) -> Result<Capture> {

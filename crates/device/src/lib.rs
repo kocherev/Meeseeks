@@ -2,7 +2,9 @@
 mod agent;
 pub use agent::{AgentId, AgentId as Agent};
 pub mod batch;
+pub mod context;
 pub mod image;
+pub mod memory;
 pub mod pairing;
 pub mod reactions;
 pub mod recall;
@@ -88,6 +90,8 @@ pub struct Updates {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roster: Option<roster::Roster>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<context::Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<Vec<(Agent, Activity)>>,
     #[serde(flatten)]
     pub commands: Commands,
@@ -114,9 +118,9 @@ pub const REQUEST_LIMIT: usize = 64 * 1024;
 pub const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 pub const PAGE: i64 = 128;
 pub const FRAGMENT_LIMIT: usize = 64 * 1024;
-// The largest roster needs 32 KiB, plus the active IDs, activity and envelope.
+// The largest roster needs 32 KiB, plus policies, active IDs, activity and envelope.
 // A control byte in a live fragment may take six bytes in JSON.
-pub const CHANGES_LIMIT: usize = RESPONSE_LIMIT - 6 * FRAGMENT_LIMIT - 40 * 1024;
+pub const CHANGES_LIMIT: usize = RESPONSE_LIMIT - 6 * FRAGMENT_LIMIT - 48 * 1024;
 
 fn no_agent_tools(level: &u8) -> bool {
     *level == 0
@@ -161,6 +165,8 @@ pub enum Request {
         script_tools: bool,
         #[serde(default, skip_serializing_if = "no_agent_tools")]
         agent_tools: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<context::Grant>,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
@@ -176,6 +182,17 @@ pub enum Request {
     AgentTool {
         thread: String,
         turn: String,
+        arguments: serde_json::Value,
+    },
+    MemoryTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
+    },
+    MemoryOwner {
+        agent: Agent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
         arguments: serde_json::Value,
     },
     Roster,
@@ -239,6 +256,8 @@ pub enum Request {
         follow: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         roster_revision: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_revision: Option<i64>,
         seen: Option<(i64, usize)>,
         #[serde(default)]
         stream: bool,
@@ -258,6 +277,25 @@ pub enum Request {
 }
 
 impl Request {
+    pub fn with_context(mut self, grant: context::Grant) -> Self {
+        if let Self::Submit {
+            context,
+            prompt,
+            image: None,
+            ..
+        } = &mut self
+            && context.is_none()
+            && reminder::chat(prompt)
+            && grant.version > 0
+        {
+            *context = Some(context::Grant {
+                version: grant.version.min(context::VERSION),
+                capture_revision: grant.capture_revision.filter(|&r| r > 0),
+            });
+        }
+        self
+    }
+
     pub fn submission(
         agent: Agent,
         request: String,
@@ -300,6 +338,7 @@ impl Request {
             task_tools: matches!(grant, reminder::SCHEDULES | reminder::PROGRAMS) && chat,
             script_tools: grant == reminder::PROGRAMS && chat,
             agent_tools: if chat { agent_tools } else { 0 },
+            context: None,
             agent,
             request,
             prompt,

@@ -222,7 +222,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
         fs::write(home.join(turn), b"").unwrap();
         until(|| home.join(format!("{suffix}-done")).exists());
     }
-    let mut client = mcp::Client::start(home, "owner-mcp", &["reminders", "agents"]);
+    let mut client = mcp::Client::start(home, "owner-mcp", &["reminders", "agents", "memory"]);
     let args = match turn {
         "team-create" => {
             json!({"action":"create","expected_revision":1,"name":"Alex","role":"Sourcing","soul":"Compare quotes."})
