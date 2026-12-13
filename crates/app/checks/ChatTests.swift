@@ -93,6 +93,48 @@ final class ChatTests: XCTestCase {
     shot("returned")
   }
 
+  func testPortraitSelection() throws {
+    open("chat")
+    let profile = app.buttons["profile"]
+    guard wait(profile, "profile") else { return }
+    profile.tap()
+    let chad = app.buttons["face-0"]
+    guard wait(chad, "chad") else { return }
+    shot("initial-gallery")
+    // The controls and live eyes can exist even if the first frame lost its bodies.
+    let tile = try XCTUnwrap(chad.screenshot().image.cgImage)
+    var pixels = [UInt8](repeating: 0, count: 16 * 16 * 4)
+    let blue = try pixels.withUnsafeMutableBytes { bytes in
+      let context = try XCTUnwrap(CGContext(
+        data: bytes.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      ))
+      context.draw(tile, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+      return stride(from: 0, to: bytes.count, by: 4).filter {
+        Int(bytes[$0 + 2]) - Int(bytes[$0]) > 60
+      }.count
+    }
+    XCTAssertGreaterThan(blue, 40, "Chad is missing from the blue gallery")
+    chad.tap()
+    let glass = app.buttons["material-item-2"]
+    guard wait(glass, "glass") else { return }
+    glass.tap()
+    let teal = app.buttons["color-4"]
+    teal.tap()
+    shot("chad-glass")
+    app.buttons["done"].tap()
+    guard wait(profile, "chad-in-chat") else { return }
+    shot("chad-chat")
+    profile.tap()
+    guard wait(chad, "saved-chad") else { return }
+    XCTAssertTrue(chad.isSelected)
+    XCTAssertTrue(teal.isSelected)
+    XCTAssertTrue(glass.isSelected)
+    app.buttons["face-24"].tap()
+    shot("meeseeks-glass")
+    XCTAssertFalse(glass.exists)
+  }
+
   func testComposerWrapAndShrink() {
     open("chat")
     let field = app.textViews["message"]
