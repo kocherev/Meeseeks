@@ -1544,7 +1544,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "meeseeks"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "axum",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "meeseeks-computer"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "libc",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "meeseeks-device"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "axum",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "meeseeks-notify"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

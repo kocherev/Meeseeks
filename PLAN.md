@@ -32,6 +32,7 @@ These are release targets. A merge, a pilot deployment and a verified device rel
 | 0.0.13 · Collaboration | Ask Chad to have Sales research a question. Sales replies and Chad reviews the result. | Link requests and replies in the job ledger. Pass only authorized context. Test cancellation, duplicates, restart, cycles, time and turn limits. Keep named peers distinct from temporary [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents). |
 | 0.0.14 · Skills and integrations | Ask the main agent to install and organize skills for selected agents and connect approved tools. | Assign one skill to Sales. Check another agent cannot discover or invoke it. Revoke a connection during a queued job. Roll back a failed upgrade without affecting other agents. |
 | 0.0.15 · Independent computers | Give an agent its own isolated execution environment when its work needs one. | Test network and file boundaries, unavailable workers, cancellation, resource limits, recovery and teardown. Verify that the host, credentials and other agents remain inaccessible. |
+| 0.0.16 · Specialist setup and memory corrections | Ask the main agent to create a specialist with one named skill. Update a price in the next message and share the decision with that specialist. | Verify both receipts after a restart, both statements in memory history, the correct recipient, a stale edit from another device and loss of access after withdrawal. |
 
 ### Create and manage agents
 
