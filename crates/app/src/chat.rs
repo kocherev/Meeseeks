@@ -366,6 +366,8 @@ impl Chat {
     }
 
     pub fn show_settings(&mut self, tx: &mut Tx) {
+        // Interpolating from the chat can leave the first iPhone frame without bodies or labels.
+        tx.instant();
         if !matches!(self.page, Page::Settings | Page::SignOut) {
             self.settings_from_roster = self.page == Page::Roster;
         }
