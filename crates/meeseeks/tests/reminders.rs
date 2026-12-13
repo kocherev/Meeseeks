@@ -339,6 +339,7 @@ async fn edits_respect_chat_ownership_and_cannot_resurrect_a_cancelled_timer() -
         id,
         when: Some("in 1m".into()),
         message: Some("Stand up".into()),
+        only_if: None,
     };
     for (request, action, counts) in [
         ("pause", Pause { id }, (0, 1)),

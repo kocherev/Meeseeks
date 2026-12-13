@@ -64,6 +64,13 @@ impl Ledger {
                 authority INTEGER NOT NULL REFERENCES reminder_actions(job),
                 run INTEGER UNIQUE REFERENCES jobs(id)
             );
+            CREATE TABLE IF NOT EXISTS task_conditions (
+                job INTEGER PRIMARY KEY REFERENCES scheduled_tasks(job),
+                only_if TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS quiet_runs (
+                run INTEGER PRIMARY KEY REFERENCES jobs(id)
+            );
             CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY,
                 job INTEGER NOT NULL REFERENCES jobs(id),
@@ -281,7 +288,9 @@ impl Ledger {
         }
         let mut rows=self.db.query(
             "SELECT j.id,j.request,j.prompt,e.status,CASE WHEN e.status IN ('queued','running') THEN '' ELSE j.output END,
-            j.image IS NOT NULL,j.agent,e.seq FROM events e JOIN jobs j ON e.job=j.id
+            j.image IS NOT NULL,j.agent,e.seq,
+            e.status='complete' AND EXISTS(SELECT 1 FROM quiet_runs WHERE run=j.id)
+            FROM events e JOIN jobs j ON e.job=j.id
             WHERE e.seq>?1 ORDER BY e.seq LIMIT ?2",(after,PAGE+1)).await?;
         let mut result = Updates::default();
         let mut bytes = 0;
@@ -289,6 +298,7 @@ impl Ledger {
             let seq = row.get(7)?;
             let change = Change {
                 seq,
+                hidden: row.get::<i64>(8)? == 1,
                 job: from_row(row)?,
             };
             bytes += serde_json::to_vec(&change)?.len() + 1;

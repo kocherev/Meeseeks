@@ -9,6 +9,7 @@ Ask the agent that should do the work. Chad and Sales each use their own convers
 | “In ten minutes, summarize our latest decision.” | A new turn uses the conversation at the deadline. The reply appears here. |
 | “Every Friday at 4 pm in New York, write a short recap of this chat.” | The agent runs each Friday and posts its answer here. |
 | “Every two hours, list the open questions from this chat.” | One task per interval, starting two hours from acceptance. |
+| “Every Friday, check this week’s notes. Only tell me if a deadline moved.” | Each run checks the condition. A negative result stays in the job history. |
 | “What’s scheduled here?” | Active and paused schedules for this agent. |
 | “Pause that one.” · “Move it to Friday at 11 am New York time.” | The saved reminder changes. A paused entry stays paused. |
 | “Resume it.” · “Cancel it.” | The agent uses the existing reminder. It should ask which one if several match. |
@@ -20,6 +21,12 @@ A relative delay starts when Core saves the request. See [interval and five-fiel
 ## What an agent can use
 
 Each scheduled task is one Codex turn in the same thread. It sees the latest discussion and relevant approved notes in that agent’s scope. Tool access stays limited. It cannot schedule work, send an email, open a website or read a calendar. Ask for a result that the agent can produce from the information it has. No external memory search runs automatically.
+
+## Quiet checks
+
+Tell the agent when to notify you. Include what to examine and the condition that matters. For example, “Every morning, read our approved launch notes. Only tell me if the date moves past Friday.” You can change the condition or say “Send me the result every time.”
+
+The model evaluates the condition on every run, so a quiet run still uses a turn. Core suppresses only an explicit no-update result for a conditional task. Failures, an interrupted check or an inability to calculate the next time remain visible. Use `meeseeks jobs` and `meeseeks job ID` to inspect the run. Update both clients to keep quiet results out of chat.
 
 ## How it works
 

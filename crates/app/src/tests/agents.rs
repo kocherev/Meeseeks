@@ -58,6 +58,7 @@ fn switching_agents_keeps_drafts_attachments_receipts_and_alerts_in_the_right_ch
         db.apply(
             (1..=201)
                 .map(|seq| Change {
+                    hidden: false,
                     seq,
                     job: Job {
                         id: seq,

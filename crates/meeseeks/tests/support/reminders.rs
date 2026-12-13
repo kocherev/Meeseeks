@@ -181,7 +181,9 @@ pub(super) fn tasks() {
     run(home, &["wait", "2"]);
     run(home, &["submit", "--agent", "sales", "brief"]);
     run(home, &["wait", "3"]);
-    assert_eq!(query(home, &["status"])["reminders"]["enabled"], 3);
+    run(home, &["submit", "--id", "lost-grant", "weeklycheck"]);
+    run(home, &["wait", "4"]);
+    assert_eq!(query(home, &["status"])["reminders"]["enabled"], 4);
     memory::put(home, "chad", "brief", "NEW_CHAD_NOTE");
     memory::put(home, "sales", "brief", "NEW_SALES_NOTE");
     run(home, &["revoke", owner["id"].as_str().unwrap()]);
@@ -191,14 +193,18 @@ pub(super) fn tasks() {
     until(|| {
         let jobs = query(home, &["jobs"]);
         let rows = jobs.as_array().unwrap();
-        rows.len() == 6
-            && rows
-                .iter()
-                .all(|job| matches!(job["status"].as_str(), Some("complete" | "failed")))
+        rows.len() == 8
+            && rows.iter().all(|job| {
+                matches!(
+                    job["status"].as_str(),
+                    Some("complete" | "failed" | "attention")
+                )
+            })
     });
     let jobs = query(home, &["jobs"]);
     let mut completed = vec![];
     let mut revoked = 0;
+    let mut lost = 0;
     for item in jobs
         .as_array()
         .unwrap()
@@ -207,7 +213,11 @@ pub(super) fn tasks() {
     {
         let job = query(home, &["job", &item["id"].to_string()]);
         let output = job["output"].as_str().unwrap().trim();
-        if job["status"] == "failed" {
+        if job["status"] == "attention" {
+            assert_eq!(job["agent"], "chad");
+            assert!(output.contains("permission"));
+            lost += 1;
+        } else if job["status"] == "failed" {
             assert_eq!(job["agent"], "sales");
             assert!(output.contains("no longer paired"));
             revoked += 1;
@@ -225,10 +235,10 @@ pub(super) fn tasks() {
     }
     completed.sort();
     assert_eq!(completed, ["chad", "sales"]);
-    assert_eq!(revoked, 1);
+    assert_eq!((revoked, lost), (1, 1));
     assert_eq!(
         query(home, &["status"])["reminders"],
-        json!({"enabled":0,"paused":1})
+        json!({"enabled":0,"paused":2})
     );
     drop(server);
     let _server = serve(home);
@@ -260,7 +270,8 @@ fn due_now(home: &Path) {
                 .unwrap();
             db.connect()
                 .unwrap()
-                .execute("UPDATE reminders SET due=1000", ())
+                .execute_batch("UPDATE reminders SET due=1000;
+                    UPDATE reminder_actions SET tasks=0 WHERE job=(SELECT id FROM jobs WHERE request='lost-grant');")
                 .await
                 .unwrap();
         });

@@ -43,6 +43,9 @@ pub struct Event {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Change {
     pub seq: i64,
+    /// Advance the cursor but retire the pending row after a quiet check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     pub job: Job,
 }
 

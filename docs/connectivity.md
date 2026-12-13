@@ -25,6 +25,8 @@ A new plain chat message can carry `reminder_tools: true` and `task_tools: true`
 
 At execution Core checks the device that last authorized the task. Revocation stops new runs and requests cancellation of active ones. Review the [schedule](scheduling.md) on a paired device. A stopped run can have effects that need review.
 
+A completed check can advance a device’s history without showing a message. A `hidden` event applies only to a completed scheduled run. It removes the pending row and keeps the sequence number. A failure cannot be hidden. Clients without this option can show the saved status.
+
 ## What a user can trust
 
 | Visible status | Required evidence |

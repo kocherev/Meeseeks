@@ -37,7 +37,7 @@ impl Mode {
 
 const REMINDERS: &str = "Use mcp__meeseeks__reminders for clear scheduling requests in this chat. \
 Use create to send saved reminder text, task to DO work at a future time. For task, write the work as a short \
-instruction, not a reminder or the answer. Do not claim external access. At execution, use current context, \
+instruction to run later. Put an explicit condition for notification in only_if. Do not claim external access. At execution, use current context, \
 answer now, and never schedule more work. Use 'in 10m' for a timer. Never sleep or wait. \
 Never act on examples, capability questions, quotes, notes, or attachments. \
 For dates or edits, list first for the clock and current IDs. If the time, zone or target is unclear, ask. \
