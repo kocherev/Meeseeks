@@ -85,33 +85,6 @@ impl Service {
     }
 }
 
-impl Store {
-    pub(super) async fn owner_job(&mut self, thread: &str, turn: &str, version: u8) -> Result<Job> {
-        let (agent, active) = self
-            .active
-            .iter()
-            .find(|(_, a)| a.accepts(thread, turn))
-            .context("This turn is no longer active.")?;
-        let origin = self.ledger.agent_origin(active.id, version).await?;
-        if let Some(id) = origin {
-            ensure!(
-                self.devices.active(&id).await?,
-                "This device is no longer paired."
-            );
-        }
-        let job = self
-            .ledger
-            .get(active.id)
-            .await?
-            .context("Missing active job.")?;
-        ensure!(
-            job.agent == *agent && self.roster.profile(*agent).is_some_and(|p| !p.archived),
-            "Agent unavailable."
-        );
-        Ok(job)
-    }
-}
-
 impl Service {
     pub(super) async fn agent_tool(
         &self,
@@ -120,7 +93,10 @@ impl Service {
         turn: &str,
         args: &Value,
     ) -> Result<Value> {
-        let job = store.owner_job(thread, turn, 1).await?;
+        let job = store.active_chat(thread, turn).await?;
+        store
+            .verify_origin(store.ledger.agent_origin(job.id, 1).await?)
+            .await?;
         ensure!(
             job.agent == store.roster.main,
             "Only the current main agent can manage agents."

@@ -31,7 +31,7 @@ Run `make check`, the [app checks](app.md) and the [restore drill](operations.md
 
 ## Next development step
 
-Make agent identities configurable. Add and rename a third agent without changing product code or moving another agent’s history, schedule, memory or access. Keep business workflows and public distribution on hold.
+Verify [conversational memory](memory.md) across two paired clients, including a conflicting correction while one is offline. Exercise repeated compaction and scoped history lookup in a disposable profile. Keep business workflows and public distribution on hold.
 
 ## Apple pilot regression checks
 

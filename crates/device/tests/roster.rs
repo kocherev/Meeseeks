@@ -98,6 +98,18 @@ fn even_a_full_roster_fits_in_32_kib_of_update_metadata() -> Result<()> {
     };
     assert!(serde_json::to_vec(&full)?.len() <= 32 * 1024);
     let page = Updates {
+        context: Some(meeseeks_device::context::Settings {
+            version: u8::MAX,
+            revision: i64::MAX,
+            agents: full
+                .active()
+                .map(|agent| meeseeks_device::context::Policy {
+                    agent,
+                    enabled: false,
+                    revision: i64::MAX,
+                })
+                .collect(),
+        }),
         activity: Some(full.active().map(|id| (id, Activity::Thinking)).collect()),
         agents: full.active().collect(),
         roster: Some(full),

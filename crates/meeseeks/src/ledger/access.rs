@@ -1,0 +1,144 @@
+//! A reconnect can recover the original receipt, but cannot expand the owner's grant.
+use super::{ChatTools, Job, Ledger};
+use anyhow::{Context, Result, ensure};
+use meeseeks_device::{Agent, context, reminder};
+
+pub struct ChatAccess {
+    pub tools: ChatTools,
+    pub management: u8,
+    pub context: Option<context::Grant>,
+}
+
+impl Ledger {
+    /// Only the first submission can grant access. Replaying an older request
+    /// from a newer client cannot change its permissions or originating device.
+    pub async fn accept_chat(
+        &mut self,
+        agent: Agent,
+        request: &str,
+        prompt: &str,
+        device: Option<&str>,
+        tools: ChatTools,
+    ) -> Result<Job> {
+        self.accept_owner_chat(agent, request, prompt, device, tools, 0)
+            .await
+    }
+
+    pub async fn accept_owner_chat(
+        &mut self,
+        agent: Agent,
+        request: &str,
+        prompt: &str,
+        device: Option<&str>,
+        tools: ChatTools,
+        agent_tools: u8,
+    ) -> Result<Job> {
+        self.accept_with_access(
+            agent,
+            request,
+            prompt,
+            device,
+            &ChatAccess {
+                tools,
+                management: agent_tools,
+                context: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn accept_with_access(
+        &mut self,
+        agent: Agent,
+        request: &str,
+        prompt: &str,
+        device: Option<&str>,
+        access: &ChatAccess,
+    ) -> Result<Job> {
+        Self::validate_request(request)?;
+        ensure!(reminder::chat(prompt), "Expected a chat message.");
+        if let Some(grant) = access.context {
+            ensure!(
+                (1..=context::VERSION).contains(&grant.version)
+                    && grant.capture_revision.is_none_or(|v| v > 0),
+                "Unsupported context grant."
+            );
+        }
+        let tx = self.db.unchecked_transaction().await?;
+        let result: Result<Job> = async {
+            let (job, inserted) = Self::insert(&tx, agent, request, prompt, None, None).await?;
+            if inserted {
+                tx.execute(
+                    "INSERT INTO reminder_actions(job,device,tasks) VALUES(?1,?2,?3)",
+                    (job.id, device, access.tools as i64),
+                )
+                .await?;
+                if access.management > 0 {
+                    tx.execute(
+                        "INSERT INTO chat_grants(job,tools) VALUES(?1,?2)",
+                        (job.id, i64::from(access.management)),
+                    )
+                    .await?;
+                }
+                if let Some(grant) = access.context {
+                    tx.execute(
+                        "INSERT INTO context_grants(job,version,capture) VALUES(?1,?2,?3)",
+                        (job.id, i64::from(grant.version), grant.capture_revision),
+                    )
+                    .await?;
+                }
+            }
+            Ok(job)
+        }
+        .await;
+        match result {
+            Ok(job) => {
+                tx.commit().await?;
+                Ok(job)
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+
+    /// The caller must also verify that this device and this agent still have access.
+    pub async fn agent_origin(&self, id: i64, minimum: u8) -> Result<Option<String>> {
+        let row = self
+            .db
+            .query(
+                "SELECT a.device FROM chat_grants c JOIN reminder_actions a ON a.job=c.job
+             JOIN jobs j ON j.id=c.job WHERE c.job=?1 AND c.tools>=?2 AND j.status='running'",
+                (id, i64::from(minimum)),
+            )
+            .await?
+            .next()
+            .await?
+            .context("This message has no agent access.")?;
+        Ok(row.get(0)?)
+    }
+
+    /// Read only the grant bound to this executing owner turn, including its original sender.
+    pub async fn context_origin(&self, id: i64) -> Result<(Option<String>, context::Grant)> {
+        let row = self
+            .db
+            .query(
+                "SELECT a.device,c.version,c.capture FROM context_grants c
+            JOIN reminder_actions a ON a.job=c.job
+            JOIN jobs j ON j.id=c.job WHERE c.job=?1 AND j.status='running'",
+                [id],
+            )
+            .await?
+            .next()
+            .await?
+            .context("No active context permission for this message.")?;
+        Ok((
+            row.get(0)?,
+            context::Grant {
+                version: row.get::<i64>(1)?.try_into()?,
+                capture_revision: row.get(2)?,
+            },
+        ))
+    }
+}

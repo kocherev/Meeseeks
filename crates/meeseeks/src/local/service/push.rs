@@ -544,6 +544,7 @@ mod tests {
                 profile,
                 workers: Default::default(),
                 ledger,
+                policies: Default::default(),
                 notes: Notebook::open(db.clone()).await?,
                 invitations: Invitations::open(db).await?,
                 devices,

@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "continuity.rs"]
+mod continuity;
+#[path = "conversation_memory.rs"]
+mod conversation_memory;
 #[path = "mcp.rs"]
 mod mcp;
 #[path = "memory.rs"]
@@ -460,6 +464,10 @@ fn query(home: &Path, args: &[&str]) -> Value {
 }
 
 fn device_request(home: &Path, device: &str, body: Value, expected: u16) -> Value {
+    send_request(home, device, body, expected, false)
+}
+
+fn send_request(home: &Path, device: &str, body: Value, expected: u16, context: bool) -> Value {
     let pairing: Value =
         serde_json::from_slice(&fs::read(Path::new(device).join("pairing-v2.json")).unwrap())
             .unwrap();
@@ -474,8 +482,14 @@ fn device_request(home: &Path, device: &str, body: Value, expected: u16) -> Valu
                 .unix_socket(home.join("device.sock"))
                 .build()
                 .unwrap();
-            let response = http
-                .post("http://localhost/v1/request")
+            let mut request = http.post("http://localhost/v1/request");
+            if context {
+                request = request
+                    .header("x-meeseeks-agents", "1")
+                    .header("x-meeseeks-roster", "1")
+                    .header("x-meeseeks-context", "1");
+            }
+            let response = request
                 .bearer_auth(pairing["token"].as_str().unwrap())
                 .json(&body)
                 .send()
@@ -721,8 +735,10 @@ fn agents() {
 }
 
 pub fn check() {
+    continuity::check();
     roster_checks::check();
     roster_checks::chat();
+    conversation_memory::check();
     reminders::conversation();
     reminders::tasks();
     reminders::scripts();
@@ -983,7 +999,10 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         );
         let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
         let selection = request["params"]["outputSchema"]["properties"]["matches"].is_object();
-        let text = if prompt == "Approve Soul 2" {
+        let memory_turn = format!("memory-{}", log.metadata().unwrap().len());
+        let text = if home.join("test-memory").exists() {
+            &memory_turn
+        } else if prompt == "Approve Soul 2" {
             "team-approve"
         } else if prompt == reminders::ASK {
             "stretch"
@@ -1038,6 +1057,12 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             "{}",
             json!({"id":request["id"],"result":{"turn":{"id":text}}})
         );
+        if home.join("test-memory").exists() {
+            conversation_memory::invoke(&home, thread, text, prompt);
+        }
+        if text.starts_with("history-") {
+            continuity::invoke(&home, thread, text);
+        }
         if text.starts_with("team-") || text.starts_with("Approve Soul ") {
             roster_checks::invoke(&home, thread, text);
         }

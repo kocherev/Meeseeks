@@ -39,7 +39,7 @@ cp -R "$root/releases/second" "$root/releases/old"
     sha256sum meeseeks codex health maint meeseeks.service >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
-for format in 6 7; do
+for format in 6 7 8; do
     (
         cd "$root/releases/old"
         printf '%s\n' "$format" >PROFILE_FORMAT
@@ -50,15 +50,15 @@ done
 # A stale executable can have a freshly generated manifest and the wrong label.
 (
     cd "$root/releases/old"
-    printf '8\n' >PROFILE_FORMAT
-    printf '%s\n' '#!/bin/sh' '[ "$1" = profile-format ] || exit 1' 'echo 7' >meeseeks
+    printf '9\n' >PROFILE_FORMAT
+    printf '%s\n' '#!/bin/sh' '[ "$1" = profile-format ] || exit 1' 'echo 8' >meeseeks
     sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 grep -q 'profile format' "$root/rejected"
 mkdir "$root/future" "$root/linked"
 touch "$root/future/core.lock" "$root/linked/core.lock"
-printf '9\n' >"$root/future/PROFILE_FORMAT"
+printf '10\n' >"$root/future/PROFILE_FORMAT"
 ln -s "$root/releases/first/PROFILE_FORMAT" "$root/linked/PROFILE_FORMAT"
 reject "$maint" activate "$root/future" "$root" second
 reject "$maint" activate "$root/linked" "$root" second
@@ -118,6 +118,11 @@ meeseeks report 3 >"$root/qualified"
 printf '%s\n' 'Yellow' | meeseeks memory set chad label > /dev/null
 printf '%s\n' 'Blue' | meeseeks memory set sales label > /dev/null
 printf '%s\n' 'North' | meeseeks memory set company market > /dev/null
+# The mock must see the new policy on the next resumed turn.
+touch "$profile/refresh-chad"
+meeseeks memory capture chad 0 on | jq -e '.enabled and .revision == 1' >/dev/null
+meeseeks memory settings chad | jq -c .capture >"$root/capture"
+meeseeks memory history chad label >"$root/label-history"
 meeseeks memory recall chad 'market label' >"$root/chad-notes"
 meeseeks memory recall sales 'market label' >"$root/sales-notes"
 jq -e 'map(.text) | sort == ["North","Yellow"]' "$root/chad-notes" > /dev/null
@@ -127,6 +132,7 @@ reminder='/remind daily 09:00 America/New_York Review notes'
 meeseeks submit --agent sales --id morning "$reminder" | jq -e '.id == 5 and .status == "complete"' >/dev/null
 meeseeks submit --id later brief | jq -e '.id == 6' >/dev/null
 [[ $(meeseeks wait 6) == "answered brief" ]]
+[[ ! -e "$profile/refresh-chad" ]]
 meeseeks submit --id script runtally | jq -e '.id == 7' >/dev/null
 [[ $(meeseeks wait 7) == "answered runtally" ]]
 meeseeks status | jq -e '.reminders == {"enabled":3,"paused":0}' >/dev/null
@@ -236,7 +242,10 @@ meeseeks submit --id monday '/qualify demo' | jq -e '.id == 3 and .status == "co
 meeseeks report 3 | cmp - "$root/qualified"
 meeseeks memory recall chad 'market label' | cmp - "$root/chad-notes"
 meeseeks memory recall sales 'market label' | cmp - "$root/sales-notes"
-echo "The restored notes match both agent scopes and the shared company decision."
+meeseeks memory settings chad | jq -c .capture | cmp - "$root/capture"
+meeseeks memory history chad label | cmp - "$root/label-history"
+meeseeks memory settings sales | jq -e '.capture == {"revision":0,"enabled":false}' >/dev/null
+echo "The restored notes, revision history and agent-specific memory settings match."
 meeseeks submit --id first synthetic | jq -e '.id == 1 and .status == "complete"' >/dev/null
 [[ $(meeseeks wait 1) == "answered synthetic" ]]
 meeseeks invite "$root/new.meeseeks" >/dev/null

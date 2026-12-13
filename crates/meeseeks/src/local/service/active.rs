@@ -7,7 +7,10 @@ use tokio::sync::watch;
 #[derive(Clone)]
 pub(super) struct Active {
     pub id: i64,
+    pub context_revision: i64,
+    pub history_reads: u8,
     pub task_device: Option<String>,
+    pub withdrawal: Option<&'static str>,
     pub cancel: watch::Sender<bool>,
     binding: Arc<OnceLock<(String, String)>>,
     text: watch::Sender<String>,
@@ -16,12 +19,15 @@ pub(super) struct Active {
 }
 
 impl Active {
-    pub fn start(id: i64) -> (Self, watch::Receiver<bool>) {
+    pub fn start(id: i64, context_revision: i64) -> (Self, watch::Receiver<bool>) {
         let (cancel, rx) = watch::channel(false);
         (
             Self {
                 id,
+                context_revision,
+                history_reads: 0,
                 task_device: None,
+                withdrawal: None,
                 cancel,
                 binding: Arc::default(),
                 text: watch::channel(String::new()).0,
@@ -39,7 +45,8 @@ impl Active {
     }
 
     pub fn accepts(&self, thread: &str, turn: &str) -> bool {
-        !self.cancel.is_closed()
+        self.withdrawal.is_none()
+            && !self.cancel.is_closed()
             && !*self.cancel.borrow()
             && self
                 .binding
@@ -52,6 +59,15 @@ impl Active {
         self.private_bytes = Some(0);
     }
 
+    pub fn withdraw(&mut self, confirmation: Option<&'static str>) {
+        self.withdrawal = confirmation;
+        self.withhold();
+        self.text.send_replace(String::new());
+        if confirmation.is_none() {
+            self.cancel.send_replace(true);
+        }
+    }
+
     pub fn follow(
         &self,
         seen: Option<(i64, usize)>,
@@ -62,6 +78,9 @@ impl Active {
     }
 
     fn suffix(&self, seen: Option<(i64, usize)>) -> Option<Fragment> {
+        if self.private_bytes.is_some() {
+            return None;
+        }
         let text = self.text.borrow();
         let offset = seen
             .filter(|&(id, n)| id == self.id && text.is_char_boundary(n))
@@ -102,8 +121,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_late_writer_cannot_publish_a_withdrawn_fragment() {
+        let (mut active, cancelled) = Active::start(2, 0);
+        let mut writer = active.clone();
+        writer.write_all(b"early").unwrap();
+        assert_eq!(active.suffix(None).unwrap().text, "early");
+        active.withdraw(None);
+        assert!(*cancelled.borrow());
+        writer.write_all(b"late").unwrap();
+        assert!(active.suffix(None).is_none());
+    }
+
+    #[test]
     fn a_structured_reply_stays_private_even_for_a_streaming_client() {
-        let (mut active, _) = Active::start(7);
+        let (mut active, _) = Active::start(7, 0);
         active.withhold();
         let (_, live) = active.follow(None);
         active.write_all(b"unverified").unwrap();
@@ -114,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_stream_subscriber_catches_a_fragment_before_it_starts_waiting() {
-        let (mut active, _) = Active::start(4);
+        let (mut active, _) = Active::start(4, 0);
         let (first, progress) = active.follow(None);
         assert!(first.is_none());
         write!(active, "draft").unwrap();
@@ -127,7 +158,7 @@ mod tests {
 
     #[test]
     fn resume_a_large_fragment_on_a_unicode_boundary() {
-        let (mut active, _) = Active::start(4);
+        let (mut active, _) = Active::start(4, 0);
         let prefix = "x".repeat(FRAGMENT_LIMIT - 1);
         write!(active, "{prefix}🌊End").unwrap();
         let first = active.suffix(None).unwrap();

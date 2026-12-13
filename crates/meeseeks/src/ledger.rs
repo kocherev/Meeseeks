@@ -5,10 +5,18 @@ use meeseeks_device::{Agent, CHANGES_LIMIT, Change, PAGE, Updates, image};
 pub use meeseeks_device::{Event, Job};
 use turso::{Connection, Row};
 
+mod access;
+pub use access::ChatAccess;
 mod archive;
 pub mod delegation;
+mod history;
 mod reactions;
 mod reminders;
+pub(crate) use history::withdraw_history;
+pub use history::{
+    HistoryOrigin, HistoryQuery, HistorySource, advance_history_floor, context_revision,
+    install_history_limits,
+};
 pub use reminders::{
     ChatTools, ReminderAction, ReminderPoll, Reply as ReminderReply, ScriptApprovals, Task,
 };
@@ -57,6 +65,11 @@ impl Ledger {
             CREATE TABLE IF NOT EXISTS chat_grants (
                 job INTEGER PRIMARY KEY REFERENCES reminder_actions(job),
                 tools INTEGER NOT NULL CHECK(tools>0)
+            );
+            CREATE TABLE IF NOT EXISTS context_grants (
+                job INTEGER PRIMARY KEY REFERENCES reminder_actions(job),
+                version INTEGER NOT NULL CHECK(version>0),
+                capture INTEGER CHECK(capture>0)
             );
             CREATE TABLE IF NOT EXISTS reminders (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
@@ -147,6 +160,7 @@ impl Ledger {
         )
         .await?;
         delegation::install(&db).await?;
+        history::install(&db).await?;
         Ok(Self { db })
     }
 
