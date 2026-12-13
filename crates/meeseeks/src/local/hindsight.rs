@@ -4,7 +4,7 @@ use meeseeks_device::read_private;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{os::unix::fs::MetadataExt, path::Path, time::Duration};
+use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path, time::Duration};
 
 const RESPONSE_LIMIT: usize = 64 * 1024;
 
@@ -31,9 +31,12 @@ fn uuid(id: &str) -> bool {
 
 fn valid_bank(bank: &str) -> bool {
     bank.strip_prefix("m-")
-        .and_then(|v| v.rsplit_once('-'))
-        .is_some_and(|(id, scope)| {
-            uuid(id) && (scope == "company" || scope.parse::<meeseeks_device::Agent>().is_ok())
+        .and_then(|v| v.split_at_checked(36))
+        .is_some_and(|(id, suffix)| {
+            uuid(id)
+                && suffix.strip_prefix('-').is_some_and(|scope| {
+                    scope == "company" || scope.parse::<meeseeks_device::Agent>().is_ok()
+                })
         })
 }
 
@@ -167,6 +170,8 @@ impl Client {
         let hits = page["results"]
             .as_array()
             .ok_or_else(|| anyhow!("Invalid memory results."))?;
+        // Only local validation can tell which ranked IDs are still current.
+        let mut seen = HashSet::new();
         let mut ids = Vec::new();
         for hit in hits {
             ensure!(hit.is_object(), "Invalid memory result.");
@@ -174,11 +179,8 @@ impl Client {
             match hit.get("document_id") {
                 None | Some(Value::Null) => continue,
                 Some(Value::String(id)) if uuid(id) => {
-                    if !ids.contains(id) {
+                    if seen.insert(id) {
                         ids.push(id.clone());
-                        if ids.len() == 8 {
-                            break;
-                        }
                     }
                 }
                 _ => anyhow::bail!("Invalid memory reference."),
@@ -292,6 +294,21 @@ mod tests {
                 .is_err()
         );
         assert!(client.recall(BANK, &"é".repeat(257)).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keep_the_whole_bounded_ranking_until_local_revision_checks() -> Result<()> {
+        let client = fake(Router::new().fallback(post(|| async {
+            let mut hits: Vec<_> = (0..9)
+                .map(|_| json!({"document_id":uuid::Uuid::new_v4().to_string()}))
+                .collect();
+            hits.push(json!({"document_id":DOC}));
+            Json(json!({"results":hits}))
+        })))
+        .await?;
+        let ids = client.recall(BANK, "Explicit").await?;
+        assert_eq!(ids.last().map(String::as_str), Some(DOC));
         Ok(())
     }
 

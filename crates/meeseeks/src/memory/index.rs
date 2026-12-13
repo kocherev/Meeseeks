@@ -98,6 +98,9 @@ impl Notebook {
              WHERE b.scope IN (?1,'company') AND b.destination=?2 AND EXISTS (
                SELECT 1 FROM approved_notes n JOIN note_index i ON n.document=i.document
                WHERE n.scope=b.scope AND n.body IS NOT NULL AND i.confirmed=1 AND i.bank=b.bank
+                 AND (n.scope=?1 OR NOT EXISTS (
+                   SELECT 1 FROM approved_notes a
+                   WHERE a.scope=?1 AND a.name=n.name AND a.body IS NOT NULL))
              )",
                 (agent.id(), destination),
             )
@@ -115,34 +118,55 @@ impl Notebook {
         hits: &Hits,
         notes: &mut Vec<Note>,
     ) -> Result<()> {
+        let slots = 3 - notes.len();
+        if slots == 0 || hits.agent.is_empty() && hits.company.is_empty() {
+            return Ok(());
+        }
+        let mut ranked: Vec<(usize, Note)> = Vec::new();
         for (scope, ids) in [(agent.id(), &hits.agent), ("company", &hits.company)] {
-            for id in ids.iter().take(8) {
-                if notes.len() == 3 {
-                    return Ok(());
+            if ids.is_empty() {
+                continue;
+            }
+            // Resolve the bounded page in rank order with one query per bank.
+            let mut rows = self
+                .db
+                .query(
+                    "SELECT n.scope,n.name,n.revision,n.body,n.document
+                 FROM json_each(?2) h JOIN approved_notes n ON n.document=h.value
+                 JOIN note_index i ON i.document=n.document
+                 JOIN memory_banks b ON b.bank=i.bank AND n.scope=b.scope
+                 WHERE b.destination=?4 AND n.scope=?1 AND n.body IS NOT NULL AND i.confirmed=1
+                   AND (n.scope=?3 OR NOT EXISTS (
+                     SELECT 1 FROM approved_notes a
+                     WHERE a.scope=?3 AND a.name=n.name AND a.body IS NOT NULL))
+                 ORDER BY h.key",
+                    (
+                        scope,
+                        serde_json::to_string(ids)?,
+                        agent.id(),
+                        hits.destination.as_str(),
+                    ),
+                )
+                .await?;
+            let mut rank = 0;
+            while let Some(row) = rows.next().await? {
+                let note = decode(row)?;
+                if notes.iter().any(|n| n.key == note.key)
+                    || ranked.iter().any(|(_, n)| n.key == note.key)
+                {
+                    continue;
                 }
-                let row = self
-                    .db
-                    .query(
-                        "SELECT n.scope,n.name,n.revision,n.body,n.document FROM approved_notes n
-                     JOIN note_index i ON i.document=n.document
-                     JOIN memory_banks b ON b.bank=i.bank AND n.scope=b.scope
-                     WHERE b.destination=?4 AND n.scope=?1 AND n.document=?2 AND n.body IS NOT NULL AND i.confirmed=1
-                       AND (n.scope=?3 OR NOT EXISTS (
-                         SELECT 1 FROM approved_notes a
-                         WHERE a.scope=?3 AND a.name=n.name AND a.body IS NOT NULL))",
-                        (scope, id.as_str(), agent.id(),hits.destination.as_str()),
-                    )
-                    .await?
-                    .next()
-                    .await?;
-                if let Some(row) = row {
-                    let note = decode(row)?;
-                    if !notes.iter().any(|n| n.key == note.key) {
-                        notes.push(note);
-                    }
+                ranked.push((rank, note));
+                rank += 1;
+                if rank == slots {
+                    break;
                 }
             }
         }
+        // The two searches rank independently. Alternate eligible notes so one bot's
+        // private results cannot fill all three slots before we check shared facts.
+        ranked.sort_by_key(|(rank, _)| *rank);
+        notes.extend(ranked.into_iter().take(slots).map(|(_, note)| note));
         Ok(())
     }
 }
