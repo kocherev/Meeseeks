@@ -162,10 +162,10 @@ fn main() {
         setup: Some(|s: &mut Chat, waker| s.images = Some(ImageCache::new(waker))),
         #[cfg(feature = "preview")]
         scenes: preview::SCENES,
-        #[cfg(feature = "preview")]
-        poll: Some(preview::poll),
+        poll: Some(character::poll),
         ..AppSpec::new("Meeseeks", (920., 750.), Chat::default, view)
     })
+    .compositor(character::Portraits::new())
     .app_id(if cfg!(feature = "preview") {
         "com.kocherev.meeseeks.preview"
     } else {

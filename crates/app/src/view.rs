@@ -453,7 +453,7 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
 }
 
 #[cfg(target_os = "ios")]
-fn profile(s: &Chat, _: Layout) -> El {
+fn profile(s: &Chat, l: Layout) -> El {
     let status = if !s.latest.connected {
         "Offline"
     } else if roster::mood(s, s.latest.agent) == MascotState::Thinking {
@@ -461,17 +461,41 @@ fn profile(s: &Chat, _: Layout) -> El {
     } else {
         ""
     };
+    if s.appearance().live() {
+        return portrait_button(s, l, status);
+    }
     crate::ios::title(s.latest.agent.name(), status, Chat::show_settings).size(120., 44.)
 }
 
 #[cfg(not(target_os = "ios"))]
 fn profile(s: &Chat, l: Layout) -> El {
+    portrait_button(s, l, "")
+}
+
+fn portrait_button(s: &Chat, l: Layout, status: &str) -> El {
     let t = l.t;
+    let name = s.latest.agent.name();
+    let mut labels = col().items_center().child(
+        text(name)
+            .font(TextStyle {
+                size: 14.,
+                weight: 600.,
+                ..t.text_control
+            })
+            .color(t.ink),
+    );
+    if !status.is_empty() {
+        labels = labels.child(text(status).font(l.label).color(t.ink_soft));
+    }
     l.glass(
         row()
             .key("profile")
             .role("button")
-            .label(format!("{} settings", s.latest.agent.name()))
+            .label(if status.is_empty() {
+                format!("{name} settings")
+            } else {
+                format!("{name}, {status}, settings")
+            })
             .focusable(true)
             .center()
             .gap(5.)
@@ -491,15 +515,7 @@ fn profile(s: &Chat, l: Layout) -> El {
                 )
                 .size(28., 28.),
             )
-            .child(
-                text(s.latest.agent.name())
-                    .font(TextStyle {
-                        size: 14.,
-                        weight: 600.,
-                        ..t.text_control
-                    })
-                    .color(t.ink),
-            )
+            .child(labels)
             .on_press_tx(Chat::show_settings),
     )
 }

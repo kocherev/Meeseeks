@@ -14,14 +14,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Default, PartialEq, Clone, Copy, Hash)]
+#[derive(Debug, PartialEq, Clone, Copy, Hash)]
 pub struct Appearance {
     pub character: usize,
     pub material: usize,
     pub color: usize,
 }
 
+const LIVE: usize = CHARACTERS.len();
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            character: LIVE,
+            material: 0,
+            color: 5,
+        }
+    }
+}
+
 impl Appearance {
+    pub fn live(self) -> bool {
+        self.character == LIVE
+    }
+
+    fn select(&mut self, character: usize) {
+        self.character = character;
+        if self.live() && MATERIALS[self.material] == "Flat" {
+            self.material = 0;
+        }
+    }
+
     fn initial(agent: Agent) -> Self {
         match agent {
             Agent::Chad => Self::default(),
@@ -33,11 +56,8 @@ impl Appearance {
     pub fn load(value: &str) -> Self {
         let mut lines = value.lines();
         let (face, material, color) = (lines.next(), lines.next(), lines.next());
-        Self {
-            character: CHARACTERS
-                .iter()
-                .position(|&n| Some(n) == face)
-                .unwrap_or_default(),
+        let mut look = Self {
+            character: LIVE,
             material: MATERIALS
                 .iter()
                 .position(|&n| Some(n) == material)
@@ -45,14 +65,23 @@ impl Appearance {
             color: COLORS
                 .iter()
                 .position(|&(n, _)| Some(n) == color)
-                .unwrap_or_default(),
-        }
+                .unwrap_or(Self::default().color),
+        };
+        look.select(
+            CHARACTERS
+                .iter()
+                .position(|&n| Some(n) == face)
+                .unwrap_or(LIVE),
+        );
+        look
     }
 
     pub fn encode(self) -> String {
         format!(
             "{}\n{}\n{}\n",
-            CHARACTERS[self.character], MATERIALS[self.material], COLORS[self.color].0
+            CHARACTERS.get(self.character).unwrap_or(&"Meeseeks"),
+            MATERIALS[self.material],
+            COLORS[self.color].0
         )
     }
 }
@@ -117,7 +146,11 @@ impl Chat {
 }
 
 fn materials(s: &Chat, t: Theme) -> El {
-    let items: Vec<_> = MATERIALS.iter().map(|&name| (name, name)).collect();
+    let items: Vec<_> = MATERIALS
+        .iter()
+        .filter(|&&name| !s.appearance().live() || name != "Flat")
+        .map(|&name| (name, name))
+        .collect();
     Segmented {
         size: Size::Lg,
         ..Default::default()
@@ -177,7 +210,7 @@ fn colors(s: &Chat, t: Theme) -> El {
 
 fn faces(s: &Chat, t: Theme, width: f32) -> El {
     let appearance = s.appearance();
-    let columns = if width >= 308. { 6. } else { 4. };
+    let columns = if width >= 244. { 5. } else { 4. };
     let side = ((width + 6.) / columns).floor() - 6.;
     let mut gallery = row()
         .key("gallery")
@@ -189,12 +222,12 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
         reduced_motion: true,
         ..t
     };
-    for (i, &name) in CHARACTERS.iter().enumerate() {
+    for (i, name) in
+        std::iter::once((LIVE, "Meeseeks")).chain(CHARACTERS.iter().copied().enumerate())
+    {
         let chosen = appearance.character == i;
-        let face = Appearance {
-            character: i,
-            ..appearance
-        };
+        let mut face = appearance;
+        face.select(i);
         gallery = gallery.child(
             el().key(format!("face-{i}"))
                 .size(side, side.min(56.))
@@ -217,7 +250,7 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
                     still,
                 ))
                 .on_press_tx(move |s: &mut Chat, tx| {
-                    s.change_appearance(|look| look.character = i);
+                    s.change_appearance(|look| look.select(i));
                     tx.haptic(Haptic::Selection);
                 }),
         );

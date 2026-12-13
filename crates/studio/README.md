@@ -7,6 +7,8 @@ cd crates/studio
 cargo run --locked --release
 ```
 
+The Apple app depends on this crate with default features disabled. This shares the renderer and motion model without the Studio executable or Rune recording tools.
+
 Move the pointer to guide the heads. Drag a head to turn it. Hold an eye to wink or a cheek to blink. Release to reopen. With a head focused, press Left or Right to wink and Space to blink. Compare shows the sleeping and thinking faces and the 76 and 32 point previews. Press a sleeping face to wake it. Reduce Motion disables tracking and automatic blinking.
 
 ## Rendering

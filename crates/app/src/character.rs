@@ -1,5 +1,7 @@
-//! Native playback of the bundled Open Bot Avatar catalog. See avatars/README.md.
+//! Live Meeseeks and the bundled gallery. See avatars/README.md.
+mod live;
 use crate::settings::Appearance;
+pub use live::{Blink, Portraits, poll};
 use rune::{AnimationControl, Beat, El, Image, ImageCache, ImageLimits, Sequence, el};
 use soft_glass::{MascotState, Theme};
 
@@ -43,8 +45,34 @@ pub fn avatar(
     let side = if large { 76. } else { 32. };
     let focused = matches!(mood, MascotState::Thinking | MascotState::Talking);
     let sleeping = matches!(mood, MascotState::Sleeping);
-    let load =
-        |cache: &ImageCache| load_image(cache, look, focused, theme.reduced_motion && !sleeping);
+    let face = el().size(side, side).key(key).a11y_hidden();
+    let face = if look.live() {
+        live::avatar(face, look, focused, sleeping, theme.reduced_motion)
+    } else {
+        gallery(face, cache, look, focused, sleeping, theme.reduced_motion)
+    };
+    if !focused || theme.reduced_motion {
+        return face;
+    }
+    const TILT: &[Beat] = &[
+        Beat::new(0.),
+        Beat::new(0.55).rotate(-0.09).translate(0., -1.4),
+        Beat::new(1.3).rotate(-0.07).translate(0., -1.),
+        Beat::new(2.2),
+        Beat::new(3.6),
+    ];
+    face.sequence(Sequence::new(TILT).fps(24.).repeating())
+}
+
+fn gallery(
+    face: El,
+    cache: Option<&ImageCache>,
+    look: Appearance,
+    focused: bool,
+    sleeping: bool,
+    still: bool,
+) -> El {
+    let load = |cache: &ImageCache| load_image(cache, look, focused, still && !sleeping);
     let image = match cache {
         Some(cache) => load(cache),
         None => {
@@ -59,25 +87,13 @@ pub fn avatar(
         let _ = image.wait();
     }
 
-    let face = el().size(side, side).key(key).a11y_hidden();
     if sleeping {
         let pause = AnimationControl::new();
         pause.pause();
         pause.seek_frame(1);
         return face.pixels(&image.controlled(&pause));
     }
-    let face = face.pixels(image.pixels());
-    if !focused || theme.reduced_motion {
-        return face;
-    }
-    const TILT: &[Beat] = &[
-        Beat::new(0.),
-        Beat::new(0.55).rotate(-0.09).translate(0., -1.4),
-        Beat::new(1.3).rotate(-0.07).translate(0., -1.),
-        Beat::new(2.2),
-        Beat::new(3.6),
-    ];
-    face.sequence(Sequence::new(TILT).fps(24.).repeating())
+    face.pixels(image.pixels())
 }
 
 #[cfg(test)]
@@ -114,7 +130,14 @@ mod tests {
     #[test]
     fn reduced_motion_skips_blink_without_replacing_live_image() {
         let cache = ImageCache::new(Arc::new(|| {}));
-        let load = |focused, still| load_image(&cache, Appearance::default(), focused, still);
+        let load = |focused, still| {
+            load_image(
+                &cache,
+                Appearance::load("Chad\nFluffy\nRed"),
+                focused,
+                still,
+            )
+        };
         let live = load(false, false);
         let still = load(false, true);
         let focus = load(true, false);

@@ -1,30 +1,9 @@
 #![forbid(unsafe_code)]
-mod art;
-mod dye;
-mod gpu;
-mod mesh;
-mod model;
-mod motion;
-mod paint;
-mod slices;
-mod tuft;
-mod volume;
-
-use motion::{Face, Mode};
+use meeseeks_studio::{Face, Mode, PALETTE, Portrait, Renderer};
 use rune::{AppSpec, Color, Cx, El, Key, Phase, TextStyle, Tx, el, text};
 use std::time::Duration;
 
 const WAKE: rune::WakeKey = rune::WakeKey::new(1);
-const PALETTE: [(&str, &str); 8] = [
-    ("Red", "#e44c46"),
-    ("Orange", "#ff6a1a"),
-    ("Amber", "#f8a01c"),
-    ("Green", "#1fbf68"),
-    ("Teal", "#14b3a5"),
-    ("Blue", "#1f7cf2"),
-    ("Purple", "#8b5cf6"),
-    ("Pink", "#ec4899"),
-];
 const FINISH: [&str; 2] = ["Glass", "Fluffy"];
 const SIZES: [f32; 5] = [164., 164., 164., 76., 32.];
 struct Studio {
@@ -480,7 +459,14 @@ fn main() {
             ],
             ..AppSpec::new("Meeseeks Studio", (960., 740.), Studio::new, view)
         },
-        art::Renderer::default(),
+        Renderer::new(|s: &Studio, data| {
+            let i = data[1] as usize;
+            Portrait {
+                face: s.faces[i].clone(),
+                fluffy: i >= 5,
+                color: s.color,
+            }
+        }),
     );
 }
 
