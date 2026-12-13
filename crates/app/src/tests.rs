@@ -114,6 +114,113 @@ fn messages_travel_with_the_keyboard_in_both_directions() {
 }
 
 #[test]
+fn keyboard_dismissal_follows_the_displayed_bar_after_a_late_frame() {
+    let mut rt = open(402., 874., 12);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    rt.set_keyboard_inset(328.);
+    settle(&mut rt);
+    settle(&mut rt);
+    let y = |rt: &Runtime<Chat>| rt.presented("chad-local-12").unwrap().0[1];
+    let raised = y(&rt);
+    rt.set_keyboard_inset(0.);
+    rt.frame(0.);
+    // The native bar has already moved by the time Rune draws its first frame.
+    for shown in [198., 102., 39., 9., 0.] {
+        assert_eq!(
+            rt.state.keyboard.get().unwrap().sample(Some(shown)),
+            shown > 0.
+        );
+        rt.frame(1. / 60.);
+        let travel = y(&rt) - raised;
+        assert!((travel - (294. - shown)).abs() < 1., "{travel} at {shown}");
+    }
+    // If the native bar disappears while reopening, land at the new target.
+    rt.set_keyboard_inset(328.);
+    rt.frame(0.);
+    assert!(rt.state.keyboard.get().unwrap().sample(Some(100.)));
+    rt.frame(1. / 60.);
+    assert!((y(&rt) - raised - 194.).abs() < 1.);
+    assert!(!rt.state.keyboard.get().unwrap().sample(None));
+    rt.frame(1. / 60.);
+    assert!((y(&rt) - raised).abs() < 1.);
+}
+
+#[test]
+fn dismissing_the_keyboard_keeps_the_last_reply_above_the_draft_before_lift() {
+    let mut rt = open(402., 874., 12);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    rt.set_touch_controls(true);
+    rt.set_keyboard_inset(328.);
+    settle(&mut rt);
+    settle(&mut rt);
+    let reply = |rt: &Runtime<Chat>| rt.presented("chad-local-12").unwrap().0[1];
+    let gap = |rt: &Runtime<Chat>| rt.presented("dock").unwrap().0[1] - reply(rt);
+    let raised = reply(&rt);
+    let resting = gap(&rt);
+    rt.touch(1, rune::TouchPhase::Started, 210., 210., 1.);
+    rt.set_keyboard_inset(0.);
+    rt.frame(0.);
+    let layouts = rt.stats.rebuilds + rt.stats.relayouts;
+    for frame in 1..=24 {
+        let time = frame as f64 / 60.;
+        if frame >= 4 {
+            rt.touch(
+                1,
+                rune::TouchPhase::Moved,
+                210.,
+                210. + (frame - 3) as f32 * 5.,
+                1. + time,
+            );
+        }
+        rt.frame(1. / 60.);
+        assert!(reply(&rt) > raised);
+        assert!(
+            (gap(&rt) - resting).abs() < 1.,
+            "frame {frame}, gap {} vs {resting}",
+            gap(&rt)
+        );
+    }
+    assert!((reply(&rt) - raised - 294.).abs() < 1.);
+    let during = rt.stats.rebuilds + rt.stats.relayouts - layouts;
+    assert!(
+        during <= 1,
+        "{during} full layouts while the keyboard moved"
+    );
+    rt.touch(1, rune::TouchPhase::Ended, 210., 315., 1.7);
+    settle(&mut rt);
+    assert!((gap(&rt) - resting).abs() < 1.);
+
+    // Once the keyboard is down, the next swipe must scroll into history.
+    rt.touch(2, rune::TouchPhase::Started, 210., 210., 2.);
+    rt.touch(2, rune::TouchPhase::Moved, 210., 260., 2.1);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.scroll_at_bottom("thread"), Some(false));
+    rt.touch(2, rune::TouchPhase::Ended, 210., 260., 2.5);
+}
+
+#[test]
+fn keyboard_dismissal_leaves_a_reader_near_the_end_in_control() {
+    let mut rt = open(402., 874., 12);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    rt.set_touch_controls(true);
+    rt.set_keyboard_inset(328.);
+    settle(&mut rt);
+    settle(&mut rt);
+    rt.wheel(210., 210., 40.);
+    settle(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("thread"), Some(false));
+    assert!(rt.presented("latest").is_none());
+    let y = |rt: &Runtime<Chat>| rt.presented("user-local-11").unwrap().0[1];
+    let start = y(&rt);
+    rt.touch(1, rune::TouchPhase::Started, 210., 210., 1.);
+    rt.frame(0.);
+    rt.touch(1, rune::TouchPhase::Moved, 210., 240., 1.1);
+    rt.frame(1. / 60.);
+    assert!((y(&rt) - start - 30.).abs() < 1.);
+    rt.touch(1, rune::TouchPhase::Ended, 210., 240., 1.5);
+}
+
+#[test]
 fn keyboard_travel_preserves_the_readers_scroll_position() {
     let mut rt = open(402., 874., 24);
     rt.set_safe_area([59., 0., 34., 0.]);

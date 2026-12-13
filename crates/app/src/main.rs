@@ -167,7 +167,13 @@ fn main() {
         setup: Some(|s: &mut Chat, waker| s.images = Some(ImageCache::new(waker))),
         #[cfg(feature = "preview")]
         scenes: preview::SCENES,
-        poll: Some(character::poll),
+        poll: Some(|s, now, tx| {
+            #[cfg(target_os = "ios")]
+            if let Some(keyboard) = s.keyboard.get() {
+                keyboard.poll(tx);
+            }
+            character::poll(s, now, tx)
+        }),
         ..AppSpec::new("Meeseeks", (920., 750.), Chat::default, view)
     })
     .compositor(character::Portraits::new())

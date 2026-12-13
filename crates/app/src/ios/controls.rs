@@ -815,6 +815,16 @@ impl Control {
         }
     }
 
+    pub(super) fn keyboard_overlap(&self) -> Option<f32> {
+        let dock = self.dock.as_ref()?;
+        let root = self.host.superview()?;
+        // SAFETY: read the mounted composer's presentation layer on the main thread.
+        let frame = unsafe { self.host.layer().presentationLayer()? }.frame();
+        let rest =
+            root.bounds().size.height - root.safeAreaInsets().bottom + dock.bottom.constant();
+        Some((rest - frame.origin.y - frame.size.height).max(0.) as f32)
+    }
+
     pub(super) fn draft_matches(&self, value: &str) -> bool {
         matches!(self.target.ivars(), Item::Message(editor)
             if editor.edits.can_restore(editor.text.markedTextRange().is_some())

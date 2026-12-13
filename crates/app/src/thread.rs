@@ -20,6 +20,23 @@ pub fn history(s: &Chat, l: Layout) -> El {
         .on_press_tx(|_: &mut Chat, _| crate::ios::blur())
         .role("region")
         .label_static("Conversation");
+    // The dismissal touch belongs to the keyboard. Release Rune's scroll hold
+    // before it can drag the last reply back to the pre-dismissal position.
+    let pane = if l.keyboard_visible && s.page == Page::Chat {
+        pane.on_any_press(|s: &mut Chat, _, point, tx| {
+            if s.thread_pinned
+                && point.touch()
+                && (0.0..point.w).contains(&point.x)
+                && (0.0..point.h).contains(&point.y)
+            {
+                tx.stop_scroll("thread");
+                tx.follow_edge();
+            }
+            tx.live_only();
+        })
+    } else {
+        pane
+    };
     pane.child(list(s, l))
 }
 
@@ -89,6 +106,13 @@ fn list(s: &Chat, l: Layout) -> El {
             })
             .key("earlier"),
         );
+    }
+    if l.phone && !searching {
+        // The jump button has a 100 pt threshold. Only take a dismissal at the exact end.
+        list = list.on_at_bottom_if(|s: &mut Chat, at| {
+            s.thread_pinned = at;
+            false
+        });
     }
     if count == 0 {
         let empty = if searching && s.requested_older.is_some() {
