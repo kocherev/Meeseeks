@@ -64,3 +64,11 @@ Core connects and closes the write half without sending any bytes. The bridge re
 ## Offline verification
 
 Run `cargo test --locked -p meeseeks --test connections`. The tests use synthetic exports, temporary profiles and private local sockets. They cover access changes during reads, restart and retry, failed writes, private file checks, malformed snapshots, hung bridges and separate agent scopes.
+
+## Design choices
+
+The pilot needs up-to-date prices or availability without exposing vendor credentials to a model. A private export supports existing owner systems. A local bridge also supports a changing feed without sending the owner’s query outside Core. Both require an operator to supply the data. Neither permits outbound actions.
+
+- [Tower HTTP path checks](https://github.com/tower-rs/tower-http/blob/1d082ef7bdb6d80a2964698804a46c338b4c6a99/tower-http/src/services/fs/serve_dir/mod.rs#L455-L495) and [invalid filename tests](https://github.com/tower-rs/tower-http/blob/1d082ef7bdb6d80a2964698804a46c338b4c6a99/tower-http/src/services/fs/serve_dir/tests.rs#L833-L880) cover general path resolution, including a [reported invalid name](https://github.com/tower-rs/tower-http/pull/586). Here the caller supplies only a feed ID. Core selects an exact private filename, opens it relative to the private directory and refuses links, aliases and non-regular files.
+- [Tokio peer credentials](https://github.com/tokio-rs/tokio/blob/6eb667dfcfb290b906e40949bb2eccf27a6212fc/tokio/src/net/unix/stream.rs#L976-L983), [disconnect tests](https://github.com/tokio-rs/tokio/blob/6eb667dfcfb290b906e40949bb2eccf27a6212fc/tokio/tests/uds_stream.rs#L277-L301) and a [hang-up regression](https://github.com/tokio-rs/tokio/pull/3898) informed the bridge. Use the existing Unix stream implementation. Verify the peer and require one complete line with EOF before the deadline.
+- Both references use the MIT license. This change adds no dependency. Match locally and discard the snapshot after the read. Each lookup costs one bounded export read. No embedding or model is needed for the search itself.
