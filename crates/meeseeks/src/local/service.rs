@@ -67,12 +67,20 @@ fn now() -> Result<i64> {
 
 pub async fn reset_devices(home: &Path) -> Result<Value> {
     let state = State::open(home).await?;
+    Ledger::open(state.db.clone()).await?;
     Devices::open(state.db.clone()).await?;
     invitations::Invitations::open(state.db.clone()).await?;
+    // Work in a snapshot may have finished later. Revoke first so the hold sends no alert.
     state
         .db
         .execute_batch(
-            "BEGIN IMMEDIATE; UPDATE devices SET revoked=1; DELETE FROM invitations; COMMIT;",
+            "BEGIN IMMEDIATE;
+             UPDATE devices SET revoked=1;
+             DELETE FROM invitations;
+             UPDATE jobs SET status='attention',
+                 output='Restored from backup. Check what already happened before retrying.'
+             WHERE status IN ('queued','running');
+             COMMIT;",
         )
         .await?;
     Ok(json!({"devices_reset":true}))

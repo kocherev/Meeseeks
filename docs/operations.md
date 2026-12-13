@@ -111,6 +111,8 @@ Remove temporary backup access, start the approved release with `systemctl start
 
 Fence the old host first. Keep public ingress closed and the replacement unit disabled. Recreate the account and verified release as above. Leave the final profile path **absent**. Put the verified release on the maintenance PATH and use an unused directory under the private state directory.
 
+Keep authorized devices offline until the owner checks for activity newer than the snapshot. Compare cached replies and receipts with the restored history and any external actions. Save missing evidence privately before reconnecting. The app clears a revoked device's history on contact. Its [recovery folder](app.md#pair-and-use) only preserves local drafts, unacknowledged messages and pending reactions.
+
 ```bash
 set -eu
 sudo -u meeseeks env -i HOME="$state" PATH="$release:/usr/bin:/bin" \
@@ -123,7 +125,11 @@ test ! -e "$state/recovery/profile"
 "$release/maint" activate "$profile" "$base" "$RELEASE"
 ```
 
-Restic verifies the restored files. The helper rejects snapshots containing runtime login files or their backup copies. It invalidates device credentials and unused invitations before promoting the staged directory. Never start a partial `incoming` directory. Store the profile at the original absolute path. Review any work performed after the snapshot, including uncertain external effects, before allowing queued work to run. Remove temporary backup access, sign in again and start with the original host name. Pair fresh clients, check the last expected job IDs and outputs and verify the saved conversation resumes. Only then return the new host to service.
+If the restore stops before promotion, keep the partial `incoming` directory private. Never start it. Retry the restore in a new directory and use that path in the move and verification steps.
+
+Restic verifies the restored files. The helper rejects snapshots containing runtime login files or their backup copies. Before promotion, it revokes devices, clears invitations and marks queued and running jobs as `attention` in one transaction. These jobs stay on hold without sending alerts. Check what happened after the snapshot before submitting new work. An ordinary restart still resumes queued jobs.
+
+Store the profile at the original absolute path. Remove temporary backup access, sign in again and start with the original host name. Pair fresh clients, check the last expected job IDs and outputs and verify the saved conversation resumes. Only then return the new host to service.
 
 ## Upgrade or roll back
 

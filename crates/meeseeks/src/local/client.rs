@@ -40,7 +40,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks device DIR logout     Revoke this device and clear its cache
   meeseeks start | serve [--https PORT]  Enable HTTPS only on 127.0.0.1
   meeseeks serve --listen IP:PORT --host HOST   Serve paired devices at an explicit address
-  meeseeks reset-devices         Invalidate all device credentials after an offline restore
+  meeseeks reset-devices         Revoke devices and hold unfinished jobs after an offline restore
   meeseeks status | stop         Inspect the service or stop it while idle
   meeseeks chat --agent NAME      Use chad or sales on the running service
   meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)

@@ -383,11 +383,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_reset_drops_push_registrations_and_alerts_but_keeps_results() -> Result<()> {
+    async fn offline_reset_holds_unfinished_work_without_alerts_and_keeps_results() -> Result<()> {
         use crate::state::State;
+        use meeseeks_device::Agent;
+
         let dir = tempfile::tempdir()?;
         let home = dir.path().canonicalize()?;
-        let id = {
+        let (id, running, queued, cursor) = {
             let state = State::open(&home).await?;
             let mut ledger = Ledger::open(state.db.clone()).await?;
             let devices = Devices::open(state.db.clone()).await?;
@@ -396,7 +398,12 @@ mod tests {
             queue.register(PHONE, Some("abba")).await?;
             let id = start(&mut ledger, "one").await?;
             ledger.finish(id, "complete", "synthetic").await?;
-            id
+            let running = start(&mut ledger, "two").await?;
+            let queued = ledger
+                .accept_for(Agent::Sales, "three", "synthetic", None)
+                .await?;
+            let cursor = ledger.events(0, 10).await?.last().unwrap().seq;
+            (id, running, queued.id, cursor)
         };
         {
             let state = State::open(&home).await?;
@@ -404,9 +411,23 @@ mod tests {
             assert_eq!(next(&queue, now()?).await?.job, id);
         }
         super::super::reset_devices(&home).await?;
+        super::super::reset_devices(&home).await?;
         let state = State::open(&home).await?;
         let mut ledger = Ledger::open(state.db.clone()).await?;
         assert_eq!(ledger.get(id).await?.unwrap().output, "synthetic");
+        for (agent, request, original) in [
+            (Agent::Sales, "three", queued),
+            (Agent::Chad, "two", running),
+        ] {
+            let replay = ledger.accept_for(agent, request, "synthetic", None).await?;
+            assert_eq!(replay.id, original);
+            assert_eq!(replay.status, "attention");
+            assert!(!replay.output.is_empty());
+            assert!(ledger.claim_for(agent).await?.is_none());
+        }
+        let changes = ledger.changes(cursor).await?.changes;
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().all(|c| c.job.status == "attention"));
         for table in ["push_targets", "push_outbox"] {
             let mut rows = state.db.query(format!("SELECT 1 FROM {table}"), ()).await?;
             assert!(rows.next().await?.is_none());
