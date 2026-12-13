@@ -1,6 +1,6 @@
 //! Shared protocol and the local replica used by both the terminal and Apple clients.
 mod agent;
-pub use agent::Agent;
+pub use agent::{Agent, AgentId};
 pub mod batch;
 pub mod image;
 pub mod pairing;
@@ -8,6 +8,7 @@ pub mod reactions;
 pub mod recall;
 pub mod reminder;
 mod replica;
+pub mod roster;
 pub mod session;
 pub use replica::{AccessDenied, Device};
 
