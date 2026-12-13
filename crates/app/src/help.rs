@@ -3,11 +3,11 @@ pub use copy::Help;
 
 use crate::{
     character::avatar,
-    chat::{Chat, Page},
+    chat::{Chat, Page, owner_prompt},
     session::{Command, Message, Notice},
     view::Layout,
 };
-use meeseeks_device::{batch, recall};
+use meeseeks_device::{batch, recall, reminder};
 use rune::{El, Icon, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use soft_glass::MascotState;
 #[cfg(not(target_os = "ios"))]
@@ -283,7 +283,7 @@ fn editable(job: &Message) -> bool {
         && !job.request.starts_with(batch::SALES_REQUEST)
         && job.output != batch::WRONG_AGENT
         && !job.has_image
-        && !job.prompt.is_empty()
+        && owner_prompt(job).is_some_and(|prompt| !prompt.is_empty())
         && !stopped(job)
 }
 
@@ -294,6 +294,18 @@ pub fn recovery(s: &Chat, l: Layout, job: &Message) -> El {
         Help::new("Check the lead list", detail)
     } else {
         match (job.status.as_str(), job.output.as_str()) {
+            ("failed", reminder::LEGACY) => Help::new("Update needed", reminder::LEGACY),
+            ("failed", reminder::INVALID) => Help::new("Check the reminder", reminder::INVALID),
+            ("failed", reminder::PAST) => Help::new(
+                "That time has passed",
+                "Set a new reminder for a future time.",
+            ),
+            ("failed", reminder::MISSING) => Help::new("Reminder not found", reminder::MISSING),
+            ("failed", reminder::LIMIT) => Help::new("Reminder limit reached", reminder::LIMIT),
+            ("local", _) if reminder::body(&job.prompt).is_some() => Help::new(
+                "Reminder request saved here",
+                "Update the server to use reminders. We’ll send your request when it reconnects.",
+            ),
             ("failed", recall::INVALID) => Help::new(
                 "One question at a time",
                 "Use /recall with one line of up to 512 bytes. Leave out files and images.",

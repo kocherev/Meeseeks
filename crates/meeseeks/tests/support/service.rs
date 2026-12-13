@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 mod handoff;
 #[path = "memory.rs"]
 mod memory;
+#[path = "reminders.rs"]
+mod reminders;
 #[path = "search.rs"]
 mod search;
 
@@ -693,6 +695,7 @@ fn agents() {
 }
 
 pub fn check() {
+    reminders::check();
     search::check();
     memory::check();
     memory::offline_questions();

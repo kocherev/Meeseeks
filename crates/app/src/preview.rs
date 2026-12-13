@@ -1,8 +1,24 @@
 //! Local fixtures only. A named scene never opens the profile or starts a client.
 use super::*;
-use meeseeks_device::Agent;
+use meeseeks_device::{Agent, reminder};
 use session::{Message, Snapshot};
 type Scene = (&'static str, fn(&mut Chat));
+
+fn reminder_scene(delivered: bool) -> Snapshot {
+    let mut state = conversation(Agent::Chad);
+    state.commands.reminder = true;
+    state.jobs.truncate(if delivered { 2 } else { 1 });
+    let command = &mut state.jobs[0];
+    command.request = "preview-reminder".into();
+    command.prompt = "/remind in 10m Check the kettle".into();
+    command.output = "Reminder 1 set · 2026-12-12 19:40:00 UTC".into();
+    if let Some(due) = state.jobs.get_mut(1) {
+        due.request = format!("{}1:1797104400000", reminder::DELIVERY);
+        due.prompt = "Reminder 1".into();
+        due.output = "Reminder · Check the kettle".into();
+    }
+    state
+}
 
 fn batch_preview(s: &mut Chat, status: &str, output: &str) {
     let mut state = conversation(Agent::Chad);
@@ -104,6 +120,18 @@ pub const SCENES: &[Scene] = &[
             ..Snapshot::default()
         });
     }),
+    ("reminder-due", |s| s.apply(reminder_scene(true))),
+    ("reminder-arrival", |s| s.apply(reminder_scene(false))),
+    ("reminder-past", |s| {
+        let mut state = conversation(Agent::Chad);
+        state.commands.reminder = true;
+        state.jobs.truncate(1);
+        let job = &mut state.jobs[0];
+        job.prompt = "/remind at 2026-12-11T10:00-05:00 Check the kettle".into();
+        job.status = "failed".into();
+        job.output = reminder::PAST.into();
+        s.apply(state);
+    }),
     ("lead-update", |s| batch_preview(s, "local", "")),
     ("note-empty", |s| {
         batch_preview(s, "failed", meeseeks_device::recall::EMPTY);
@@ -188,6 +216,14 @@ pub fn poll(s: &mut Chat, now: f64, tx: &mut Tx) -> bool {
     let Some(last) = s.latest.jobs.last() else {
         return false;
     };
+    if last.request == "preview-reminder" {
+        if now < 1. {
+            tx.wake_at(1.);
+            return false;
+        }
+        s.update(reminder_scene(true), tx);
+        return true;
+    }
     if last.request != "preview-arrival" || last.status != "running" {
         return false;
     }

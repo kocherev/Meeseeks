@@ -1067,3 +1067,141 @@ fn reduced_motion_and_restored_history_do_not_move_the_reply() {
     }
     assert_eq!(rt.presented("chad-local-1").unwrap().1, 1.);
 }
+
+fn due_reminder() -> Message {
+    let mut due = job(2);
+    due.request = format!("{}1:1797104400000", meeseeks_device::reminder::DELIVERY);
+    due.prompt = "Reminder 1".into();
+    due.output = "Reminder · Check the kettle".into();
+    due
+}
+
+fn deliver_reminder(rt: &mut Runtime<Chat>) -> String {
+    let due = due_reminder();
+    let key = format!("chad-{}", due.request);
+    rt.update(|s, tx| {
+        let mut next = s.latest.clone();
+        next.connected = true;
+        next.jobs.push(due);
+        next.jobs.sort_by_key(|row| row.id);
+        s.update(next, tx);
+    });
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+    key
+}
+
+#[test]
+fn a_live_reminder_enters_once_like_a_finished_reply() {
+    let mut rt = open(393., 852., 1);
+    let key = deliver_reminder(&mut rt);
+    let (start, alpha) = rt.presented(&key).unwrap();
+    assert!(
+        alpha > 0. && alpha < 1.,
+        "Missing entrance, opacity {alpha}"
+    );
+    settle(&mut rt);
+    let (end, alpha) = rt.presented(&key).unwrap();
+    assert!(start[1] > end[1]);
+    assert_eq!(alpha, 1.);
+    receive(&mut rt, "complete", &due_reminder().output);
+    assert_eq!(rt.presented(&key).unwrap(), (end, 1.));
+}
+
+#[test]
+fn a_later_reminder_does_not_hide_the_earlier_reply_entrance() {
+    let mut rt = open(920., 750., 1);
+    receive(&mut rt, "running", "");
+    settle(&mut rt);
+    let key = deliver_reminder(&mut rt);
+    settle(&mut rt);
+    rt.update(|s, tx| {
+        let mut next = s.latest.clone();
+        next.jobs[0] = job(1);
+        s.update(next, tx);
+    });
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+    let (_, alpha) = rt.presented("chad-local-1").unwrap();
+    assert!(
+        alpha > 0. && alpha < 1.,
+        "Missing reply entrance, opacity {alpha}"
+    );
+    assert_eq!(rt.presented(&key).unwrap().1, 1.);
+}
+
+#[test]
+fn a_reminder_does_not_move_during_history_search_or_reconnect() {
+    let states: [fn(&mut Chat); 5] = [
+        |s| s.latest.jobs[0] = job(3),
+        |s| s.page = Page::Search,
+        |s| s.latest.connected = false,
+        |s| s.at_bottom = false,
+        |s| s.offscreen = true,
+    ];
+    for prepare in states {
+        let mut rt = open(393., 852., 1);
+        prepare(&mut rt.state);
+        let key = deliver_reminder(&mut rt);
+        assert_eq!(rt.presented(&key).unwrap().1, 1.);
+    }
+    let mut rt = open(393., 852., 1);
+    rt.set_system_reduced_motion(true);
+    let key = deliver_reminder(&mut rt);
+    let start = rect(&rt, &key);
+    settle(&mut rt);
+    assert_eq!(rect(&rt, &key), start);
+}
+
+#[test]
+fn a_due_reminder_has_one_reply_target_and_no_synthetic_user_message() {
+    use session::{Reaction, Side};
+    let mut command = job(1);
+    command.prompt = "/remind in 10m Check the kettle".into();
+    command.output = "Reminder 1 set · 2026-12-12 19:40:00 UTC".into();
+    let due = due_reminder();
+    let answer = format!("chad-{}", due.request);
+    let hidden = format!("user-{}", due.request);
+    let mut rt = open(920., 750., 0);
+    rt.update(|s, tx| {
+        s.apply(Snapshot {
+            agent: Agent::Sales,
+            agents: Agent::ALL.to_vec(),
+            jobs: vec![command, due],
+            ..subscribed()
+        });
+        s.page = Page::Roster;
+        s.notification(alert(2), tx);
+    });
+    settle(&mut rt);
+    assert!(rt.state.page == Page::Chat && rt.state.reveal.is_none());
+    assert_eq!(rt.state.latest.agent, Agent::Sales);
+    rect(&rt, "user-local-1");
+    rect(&rt, "chad-local-1");
+    assert!(rt.presented(&hidden).is_none());
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    open_picker(&mut rt, &answer);
+    tap(&mut rt, "copy-message");
+    assert_eq!(
+        clipboard.text().unwrap().as_str(),
+        "Reminder · Check the kettle"
+    );
+    open_picker(&mut rt, &answer);
+    tap(&mut rt, "react-0");
+    assert_eq!(
+        rt.state.latest.jobs[1].reaction(Side::Chad),
+        Some(Reaction::Up)
+    );
+    assert_eq!(rt.state.latest.jobs[1].reaction(Side::User), None);
+    rt.update(Chat::show_search);
+    for (needle, expected) in [("Reminder 1", 0), ("Reminder · Check", 1)] {
+        rt.update(|s, tx| {
+            s.query = TextEdit::new(needle);
+            s.query_changed(tx);
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.matches.as_deref(), Some([expected].as_slice()));
+        assert!(rt.presented(&hidden).is_none());
+    }
+}

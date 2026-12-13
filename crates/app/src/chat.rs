@@ -1,7 +1,7 @@
 mod routing;
 use routing::Routes;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -9,9 +9,31 @@ use std::{
 };
 
 use crate::help::Help;
-use crate::session::{Command, Session, Snapshot};
-use meeseeks_device::Agent;
+use crate::session::{Command, Message, Session, Snapshot};
+use meeseeks_device::{Agent, reminder};
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
+
+// A delivery has a placeholder prompt for older clients, but no owner message.
+pub fn owner_prompt(job: &Message) -> Option<&str> {
+    (!job.request.starts_with(reminder::DELIVERY)).then_some(job.prompt.as_str())
+}
+
+fn has_arrival(previous: &[Message], next: &[Message]) -> bool {
+    let mut newest = None;
+    let mut pending = HashSet::new();
+    for job in previous {
+        newest = newest.max(job.id);
+        if matches!(job.status.as_str(), "local" | "queued" | "running") {
+            pending.insert(job.request.as_str());
+        }
+    }
+    // A reminder arrives complete and can follow an older reply still in progress.
+    next.iter().rev().any(|job| {
+        (pending.contains(job.request.as_str())
+            || (job.id > newest && job.request.starts_with(reminder::DELIVERY)))
+            && job.reply().is_some()
+    })
+}
 
 /// A development device can receive one invitation in its private container before launch.
 pub struct StagedInvitation {
@@ -163,22 +185,15 @@ impl Chat {
         }
         let first = !self.loaded;
         let received = data.sent.is_some();
-        // Play the arrival once for a turn the user saw in progress. Restored
-        // history and search results must land still.
-        if !switched
+        if !first
+            && !switched
+            && !located
             && self.page == Page::Chat
             && self.at_bottom
             && !self.offscreen
             && self.latest.connected
             && data.connected
-            && let Some(reply) = data.jobs.iter().rev().find(|job| job.status == "complete")
-            && let Some(prior) = self
-                .latest
-                .jobs
-                .iter()
-                .rev()
-                .find(|job| job.request == reply.request)
-            && matches!(prior.status.as_str(), "local" | "queued" | "running")
+            && has_arrival(&self.latest.jobs, &data.jobs)
         {
             tx.animated();
         } else {
@@ -215,10 +230,11 @@ impl Chat {
                 .enumerate()
                 .rev()
                 .filter_map(|(i, m)| {
-                    (m.prompt.to_lowercase().contains(&needle)
-                        || m.reply()
-                            .is_some_and(|text| text.to_lowercase().contains(&needle)))
-                    .then_some(i)
+                    owner_prompt(m)
+                        .into_iter()
+                        .chain(m.reply())
+                        .any(|text| text.to_lowercase().contains(&needle))
+                        .then_some(i)
                 })
                 .collect()
         });

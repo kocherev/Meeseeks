@@ -44,6 +44,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks status | stop         Inspect the service or stop it while idle
   meeseeks chat --agent NAME      Use chad or sales on the running service
   meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)
+  meeseeks submit '/remind in 10m Check notes'   Set a reminder or use /remind list
   meeseeks submit '/qualify demo'   Ask Sales to check leads and Chad to review them
   meeseeks report N              Read the full batch, evidence and decisions as JSON
   meeseeks memory set SCOPE TOPIC [VERSION]     Save an approved note from stdin
@@ -60,7 +61,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
 pub async fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if matches!(&args[..], ["profile-format"]) {
-        println!("4");
+        println!("5");
         return Ok(());
     }
     if matches!(&args[..], ["help" | "--help" | "-h"]) {
@@ -429,10 +430,11 @@ pub async fn chat(home: &Path, agent: Agent) -> Result<()> {
             },
             s if s.starts_with('/')
                 && meeseeks_device::batch::body(s).is_none()
-                && meeseeks_device::recall::question(s).is_none() =>
+                && meeseeks_device::recall::question(s).is_none()
+                && meeseeks_device::reminder::body(s).is_none() =>
             {
                 Err(anyhow::anyhow!(
-                    "Use /jobs, /show N, /qualify demo, /recall or /exit."
+                    "Use /jobs, /show N, /qualify demo, /recall, /remind or /exit."
                 ))
             }
             _ => {

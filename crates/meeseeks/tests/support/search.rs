@@ -103,6 +103,10 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
             .unwrap(),
     );
     until(|| cli(home).arg("status").output().unwrap().status.success());
+    assert_eq!(
+        query(home, &["status"])["memory"],
+        json!({"configured":true,"chat_queries":true})
+    );
     super::memory::put(home, "sales", "market", "SALES_CANARY");
     super::memory::put(home, "chad", "market", "CHAD_CANARY");
     super::memory::put(home, "company", "region", "SHARED_CANARY");

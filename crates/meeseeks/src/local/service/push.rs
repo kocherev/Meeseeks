@@ -60,6 +60,13 @@ impl Outbox {
                 INSERT INTO push_outbox(device, job, kind, created)
                     SELECT device, NEW.id, NEW.status, unixepoch() FROM push_targets WHERE enabled=1;
              END;
+             CREATE TRIGGER IF NOT EXISTS push_reminder AFTER INSERT ON jobs
+             WHEN NEW.status='complete' AND NEW.request GLOB 'reminder:*'
+             AND EXISTS (SELECT 1 FROM push_targets WHERE enabled=1) BEGIN
+                DELETE FROM push_outbox WHERE created < unixepoch() - 86400;
+                INSERT INTO push_outbox(device,job,kind,created)
+                    SELECT device,NEW.id,'reminder',unixepoch() FROM push_targets WHERE enabled=1;
+             END;
              CREATE TRIGGER IF NOT EXISTS push_revoked AFTER UPDATE OF revoked ON devices
              WHEN NEW.revoked=1 BEGIN
                 DELETE FROM push_targets WHERE device=NEW.id;
@@ -181,6 +188,7 @@ impl Outbox {
             job: row.get(3)?,
             kind: match row.get::<String>(4)?.as_str() {
                 "complete" => Alert::Complete,
+                "reminder" => Alert::Reminder,
                 "failed" => Alert::Failed,
                 "attention" => Alert::Attention,
                 _ => anyhow::bail!("Unexpected notification status."),
@@ -302,6 +310,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reminder_creation_is_quiet_and_only_the_due_message_alerts() -> Result<()> {
+        use meeseeks::ledger::ReminderPoll;
+        use meeseeks_device::Agent;
+        let (_, mut ledger, _, mut queue) = setup().await?;
+        queue.register(PHONE, Some("02")).await?;
+        ledger
+            .accept_reminder(Agent::Sales, "tea", "/remind in 1m Tea", None, 1000)
+            .await?;
+        assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        assert_eq!(
+            ledger.poll_reminders(61_000).await?,
+            ReminderPoll::Delivered
+        );
+        let alert = next(&mut queue, now()?).await?;
+        assert_eq!(
+            (&*alert.device, alert.job, alert.kind),
+            (PHONE, 2, Alert::Reminder)
+        );
+        assert_eq!(ledger.get(alert.job).await?.unwrap().agent, Agent::Sales);
+        assert_eq!(
+            ledger.poll_reminders(61_000).await?,
+            ReminderPoll::WaitUntil(None)
+        );
+        assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_handoff_only_alerts_for_the_owner_result() -> Result<()> {
         let (_, mut ledger, _, mut queue) = setup().await?;
         queue.register(PHONE, Some("01")).await?;
@@ -340,6 +376,7 @@ mod tests {
                 stopping: None,
             }),
             work: Default::default(),
+            reminders: Notify::new(),
             changed: tokio::sync::watch::channel(()).0,
             device_waiters: tokio::sync::Semaphore::new(super::super::gateway::MAX_WAITERS),
         });
@@ -452,7 +489,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let home = dir.path().canonicalize()?;
-        let (id, running, queued, cursor) = {
+        let (id, running, queued, reminder, cursor) = {
             let state = State::open(&home).await?;
             let mut ledger = Ledger::open(state.db.clone()).await?;
             let devices = Devices::open(state.db.clone()).await?;
@@ -465,8 +502,18 @@ mod tests {
             let queued = ledger
                 .accept_for(Agent::Sales, "three", "synthetic", None)
                 .await?;
+            let scheduled = ledger
+                .accept_reminder(
+                    Agent::Sales,
+                    "schedule",
+                    "/remind daily 09:00 UTC Review notes",
+                    None,
+                    0,
+                )
+                .await?;
+            assert_eq!(scheduled.status, "complete");
             let cursor = ledger.events(0, 10).await?.last().unwrap().seq;
-            (id, running, queued.id, cursor)
+            (id, running, queued.id, scheduled.id, cursor)
         };
         {
             let state = State::open(&home).await?;
@@ -491,6 +538,18 @@ mod tests {
         let changes = ledger.changes(cursor).await?.changes;
         assert_eq!(changes.len(), 2);
         assert!(changes.iter().all(|c| c.job.status == "attention"));
+        use meeseeks::ledger::ReminderPoll::WaitUntil;
+        let tomorrow = 86_400_000;
+        assert_eq!(ledger.poll_reminders(tomorrow).await?, WaitUntil(None));
+        let resume = format!("/remind resume {reminder}");
+        let receipt = ledger
+            .accept_reminder(Agent::Sales, "resume", &resume, None, tomorrow)
+            .await?;
+        assert_eq!(receipt.status, "complete");
+        assert_eq!(
+            ledger.poll_reminders(tomorrow).await?,
+            WaitUntil(Some(tomorrow + 9 * 3_600_000))
+        );
         for table in ["push_targets", "push_outbox"] {
             let mut rows = state.db.query(format!("SELECT 1 FROM {table}"), ()).await?;
             assert!(rows.next().await?.is_none());

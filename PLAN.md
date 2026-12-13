@@ -62,12 +62,18 @@ The owner can [save a fact](docs/memory.md) for one agent or the company. Only r
 
 **Acceptance.** Test both agents against the same topic before and after a correction. Use `/recall` for explicit lookup. Check local fallback, old clients and interrupted saves. With Hindsight enabled, verify each search uses only approved versions for the selected agent and company. Test real ranking separately from the offline API fixture.
 
+## Core v0.0.8 · Private pilot reliability
+
+Keep [reminders](docs/scheduling.md) in the conversation where the owner sets them. The service owns the clock and saves each delivery beside the next deadline. A reminder never invokes a model or a business process. Keep new workflows and distribution on hold.
+
+**Acceptance.** Reconcile a missing receipt with replayed events and restart both clients. Compare Chad and Sales on the same question, including a changed note and a failed private connection. Deliver one scheduled message while both apps are closed. Verify the alert opens the correct chat. Confirm a restored backup holds unfinished work and pauses reminders.
+
 ## Build order
 
 1. **Chief of Staff.** Prove Core v0.0.1 in the terminal. Keep test automation offline and run the live conversation as a separate check.
 2. **Persistent execution.** Keep the core running independently of clients. Record requests, jobs and events. Verify that retrying after a lost acknowledgement returns the same job. Reconcile uncertain external effects before retrying.
 3. **Connectivity.** Use Tokio and Axum for authenticated device access. Keep the Rune app independent of model execution. Test the [delivery and recovery contract](docs/connectivity.md) on iPhone and Mac with a deterministic job, then the real Chief of Staff. Measure reconnect time separately from inference.
-4. **Memory and scheduling.** Evaluate [Hindsight](https://hindsight.ai/oss/developer/api/memory-banks) with approved examples. Measure whether it improves relevance and preserves isolation. Use one scheduler for recurring work. Check the pinned runtime before adding a timer. If needed, persist each intended run time and submit through the same request path as chat.
+4. **Memory and scheduling.** Evaluate [Hindsight](https://hindsight.ai/oss/developer/api/memory-banks) with approved examples. Measure whether it improves relevance and preserves isolation. Core schedules reminder messages in the existing ledger. Check the runtime and ownership of each deadline before expanding the scope.
 5. **Business proof.** Qualify a read-only lead batch. Preserve rejected records and reasons, reconcile all inputs and require evidence for recommendations. Measure accepted results per hour of owner review, tokens and actual buyer conversations. Keep external actions approval-bound.
 6. **Distribution.** Document a reproducible installation, recovery, upgrade and rollback. Publish synthetic benchmarks and known failures. Decide on hosted accounts only after independent installations work.
 

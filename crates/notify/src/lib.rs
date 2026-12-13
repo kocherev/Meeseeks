@@ -18,6 +18,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alert {
     Complete,
+    Reminder,
     Attention,
     Failed,
 }
@@ -26,6 +27,7 @@ impl Alert {
     fn details(self) -> (&'static str, &'static str) {
         match self {
             Self::Complete => ("complete", "Your result is ready."),
+            Self::Reminder => ("reminder", "You have a reminder."),
             Self::Attention => ("attention", "I need your input."),
             Self::Failed => ("failed", "I couldn't finish a task."),
         }
