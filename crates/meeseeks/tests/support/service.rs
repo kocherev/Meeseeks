@@ -1116,7 +1116,11 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         }
         if matches!(
             text,
-            "stream" | "computer-cancel" | "computer-revoke" | "computer-disconnect"
+            "stream"
+                | "computer-cancel"
+                | "computer-revoke"
+                | "computer-disconnect"
+                | "computer-role"
         ) {
             let cancel: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
             assert_eq!(cancel["method"], "turn/interrupt");
@@ -1127,6 +1131,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
                 json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":text,"status":"interrupted"}}})
             );
             continue;
+        }
+        if text == "computer-end" {
+            until(|| home.join("allow-end").exists());
         }
         if matches!(text, "interrupted" | "computer-crash") {
             assert!(lines.next().is_none());

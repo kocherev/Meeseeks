@@ -193,6 +193,32 @@ pub fn check(available: bool) {
     assert_eq!(held.as_array().unwrap().len(), 7);
     assert_eq!(held, query(home, &["computer", "audit", "chad"]));
     owner.saved_files();
+
+    for text in ["computer-end", "computer-role"] {
+        let (job, stream) = active(&restarted, &owner, text);
+        if text == "computer-end" {
+            fs::write(home.join("allow-end"), b"").unwrap();
+        } else {
+            roster_checks::apply(
+                home,
+                "promote",
+                1,
+                json!({"action":"set_main","id":"sales"}),
+            );
+        }
+        until(|| owner.audit(Chad)[0]["phase"] == "cancelled");
+        assert_eq!(owner.audit(Chad)[0]["job"], job);
+        let expected = if text == "computer-role" {
+            owner.send(json!({"op":"cancel","id":job}));
+            "failed"
+        } else {
+            "complete"
+        };
+        until(|| query(home, &["job", &job.to_string()])["status"] == expected);
+        until(|| !has_child(restarted.0.id()));
+        drop(stream);
+        owner.saved_files();
+    }
     stop(home, restarted);
     println!(
         "Computer grant, isolated files, long run, cancellation, revocation, lost IPC and crash recovery passed."
@@ -271,8 +297,12 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, sales: bool) {
             call(denied, false);
         }
         "computer-offline" => {
-            assert_eq!(call(info, true)["available"], false);
+            assert_eq!(call(info.clone(), true)["available"], false);
             assert!(call(denied, false).is_string());
+            for _ in 2..8 {
+                assert_eq!(call(info.clone(), true)["available"], false);
+            }
+            call(info, false);
         }
         "computer-long" | "computer-sales" => {
             let status = call(info, true);
@@ -323,7 +353,12 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, sales: bool) {
             assert_eq!(status["status"]["last"], Value::Null);
             assert_eq!(status["status"]["revision"], 1);
         }
-        "computer-cancel" | "computer-revoke" | "computer-disconnect" | "computer-crash" => {
+        "computer-cancel"
+        | "computer-revoke"
+        | "computer-disconnect"
+        | "computer-crash"
+        | "computer-end"
+        | "computer-role" => {
             assert_eq!(call(info, true)["status"]["revision"], 1);
             fs::write(home.join(turn), b"").unwrap();
         }
