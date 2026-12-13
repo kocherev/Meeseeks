@@ -122,6 +122,7 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
     assert_eq!(info["tools"].as_array().unwrap().len(), 1);
     assert_eq!(info["tools"][0]["name"], "reminders");
     let create = match turn {
+        "runtally" => json!({"action":"script","script":"tally","when":"in 10m"}),
         "brief" => json!({"action":"task","when":"in 10m","message":"Write the brief."}),
         "weeklycheck" => {
             json!({"action":"task","when":"cron 0 8 * * 5 America/New_York","message":"Write the weekly brief."})
@@ -142,8 +143,23 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
     let mut forged = create.clone();
     forged["agent"] = json!("sales");
     assert_eq!(invoke(thread, turn, &forged)["isError"], true);
+    if turn == "runtally" {
+        let listing = invoke(thread, turn, &json!({"action":"list"}));
+        assert!(
+            listing["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Approved scripts here · tally")
+        );
+        let bad = invoke(
+            thread,
+            turn,
+            &json!({"action":"script","script":"missing","when":"in 10m"}),
+        );
+        assert_eq!(bad["isError"], true);
+    }
     let first = invoke(thread, turn, &create);
-    if matches!(turn, "stretch" | "brief" | "weeklycheck") {
+    if matches!(turn, "stretch" | "brief" | "weeklycheck" | "runtally") {
         assert_ne!(first["isError"], true);
         assert!(
             first["content"][0]["text"]
@@ -255,6 +271,78 @@ pub(super) fn tasks() {
     }
     println!(
         "Each agent completed one due turn in its own thread. No recursive call, replay or use of a revoked device."
+    );
+}
+
+pub(super) fn scripts() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let owner = tempfile::tempdir().unwrap();
+    let root = owner.path().canonicalize().unwrap();
+    for path in [home, &root] {
+        fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+    }
+    for (agent, body) in [("chad", "echo two"), ("sales", "echo three")] {
+        let dir = root.join(agent);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        let script = dir.join("tally");
+        fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(script, Permissions::from_mode(0o700)).unwrap();
+    }
+    let service = || start(home, cli(home).env("MEESEEKS_SCRIPTS", &root).arg("serve"));
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
+    let server = service();
+    run(home, &["submit", "runtally"]);
+    run(home, &["wait", "1"]);
+    run(home, &["submit", "--agent", "sales", "runtally"]);
+    run(home, &["wait", "2"]);
+    assert_eq!(query(home, &["status"])["reminders"]["enabled"], 2);
+    drop(server);
+    due_now(home);
+    fs::remove_file(home.join("codex")).unwrap();
+    fs::write(root.join("sales/tally"), "#!/bin/sh\necho replaced\n").unwrap();
+    let server = service();
+    until(|| {
+        let jobs = query(home, &["jobs"]);
+        let rows = jobs.as_array().unwrap();
+        rows.len() == 4
+            && rows.iter().all(|job| {
+                matches!(
+                    job["status"].as_str(),
+                    Some("complete" | "failed" | "attention")
+                )
+            })
+    });
+    for id in ["3", "4"] {
+        let job = query(home, &["job", id]);
+        assert!(
+            job["request"]
+                .as_str()
+                .unwrap()
+                .starts_with("reminder:task:script:")
+        );
+        if job["agent"] == "chad" {
+            assert_eq!(job["status"], "complete");
+            assert_eq!(job["output"], "two\n");
+        } else {
+            assert_eq!(job["agent"], "sales");
+            assert_eq!(job["status"], "failed");
+            assert!(job["output"].as_str().unwrap().contains("changed"));
+        }
+    }
+    assert_eq!(
+        query(home, &["status"])["reminders"],
+        json!({"enabled":0,"paused":1})
+    );
+    drop(server);
+    let _restart = service();
+    assert_eq!(query(home, &["jobs"]).as_array().unwrap().len(), 4);
+    for log in ["sends", "sends-sales"] {
+        assert_eq!(fs::read_to_string(home.join(log)).unwrap(), "runtally\n");
+    }
+    println!(
+        "No Codex at the deadline. The approved program ran once. A changed program stayed on hold."
     );
 }
 

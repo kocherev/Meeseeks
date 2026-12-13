@@ -216,7 +216,7 @@ fn activate(profile: &Path, root: &Path, release: &str) -> Result<()> {
             "Untrusted release path.",
         )?;
     }
-    // Earlier workers can claim another agent's job or send a note search as chat.
+    // Earlier workers cannot interpret grants for approved programs.
     let artifacts = [
         "meeseeks",
         "codex",
@@ -237,7 +237,7 @@ fn activate(profile: &Path, root: &Path, release: &str) -> Result<()> {
         )?;
     }
     require(
-        fs::read(bundle.join("PROFILE_FORMAT"))? == b"6\n",
+        fs::read(bundle.join("PROFILE_FORMAT"))? == b"7\n",
         "Use a release with a compatible profile format.",
     )?;
     let actual = Command::new("sha256sum")

@@ -283,6 +283,7 @@ pub(super) async fn dispatch(service: &Service, apns: Option<Apns>) -> Result<()
 mod tests {
     use super::super::gateway::Devices;
     use super::*;
+    use meeseeks::ledger::ChatTools;
     use meeseeks::ledger::Ledger;
 
     const PHONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -350,7 +351,13 @@ mod tests {
         queue.register(PHONE, Some("02")).await?;
         queue.register(MAC, Some("03")).await?;
         let id = ledger
-            .accept_chat(Sales, "ask", "Remind me in 1m", Some(PHONE), false)
+            .accept_chat(
+                Sales,
+                "ask",
+                "Remind me in 1m",
+                Some(PHONE),
+                ChatTools::Reminders,
+            )
             .await?
             .id;
         ledger.claim_for(Sales).await?;
@@ -366,7 +373,13 @@ mod tests {
             .await?;
         ledger.recover().await?;
         let id = ledger
-            .accept_chat(Sales, "list", "What is scheduled?", None, false)
+            .accept_chat(
+                Sales,
+                "list",
+                "What is scheduled?",
+                None,
+                ChatTools::Reminders,
+            )
             .await?
             .id;
         ledger.claim_for(Sales).await?;
@@ -405,7 +418,7 @@ mod tests {
                 "report",
                 "Summarize in one minute",
                 Some(PHONE),
-                true,
+                ChatTools::Tasks,
             )
             .await?
             .id;
@@ -461,7 +474,7 @@ mod tests {
             let (db, mut ledger, _, queue) = setup().await?;
             queue.register(PHONE, Some("02")).await?;
             let id = ledger
-                .accept_chat(agent, "ask", "Watch for changes", None, true)
+                .accept_chat(agent, "ask", "Watch for changes", None, ChatTools::Tasks)
                 .await?
                 .id;
             ledger.claim().await?;
@@ -520,6 +533,7 @@ mod tests {
         let (db, ledger, devices, push) = setup().await?;
         push.register(PHONE, Some("01")).await?;
         let service = Arc::new(Service {
+            scripts: Default::default(),
             hindsight: None,
             indexing: Default::default(),
             endpoint: None,
@@ -656,7 +670,13 @@ mod tests {
             let id = start(&mut ledger, "one").await?;
             ledger.finish(id, "complete", "synthetic").await?;
             let schedule = ledger
-                .accept_chat(Agent::Chad, "task", "Write later", Some(PHONE), true)
+                .accept_chat(
+                    Agent::Chad,
+                    "task",
+                    "Write later",
+                    Some(PHONE),
+                    ChatTools::Tasks,
+                )
                 .await?;
             ledger.claim().await?;
             ledger

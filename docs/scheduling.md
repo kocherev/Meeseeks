@@ -10,17 +10,41 @@ Ask the agent that should do the work. Chad and Sales each use their own convers
 | “Every Friday at 4 pm in New York, write a short recap of this chat.” | The agent runs each Friday and posts its answer here. |
 | “Every two hours, list the open questions from this chat.” | One task per interval, starting two hours from acceptance. |
 | “Every Friday, check this week’s notes. Only tell me if a deadline moved.” | Each run checks the condition. A negative result stays in the job history. |
+| “Every hour, run the approved script tally.” | Core runs the approved program for this agent without a model at the deadline. |
 | “What’s scheduled here?” | Active and paused schedules for this agent. |
-| “Pause that one.” · “Move it to Friday at 11 am New York time.” | The saved reminder changes. A paused entry stays paused. |
-| “Resume it.” · “Cancel it.” | The agent uses the existing reminder. It should ask which one if several match. |
+| “Pause that one.” · “Move it to Friday at 11 am New York time.” | The schedule changes. A paused entry stays paused. |
+| “Resume it.” · “Cancel it.” | The agent uses the existing schedule. It should ask which one if several match. |
 
-Use one change per message. If the time or reminder is unclear, the agent should ask for the missing detail. Models can misunderstand. Check the saved list before repeating an uncertain request. A second message with the same words is a new request.
+Use one change per message. If the time or target is unclear, the agent should ask for the missing detail. Models can misunderstand. Check the saved list before repeating an uncertain request. A second message with the same words is a new request.
 
 A relative delay starts when Core saves the request. See [interval and five-field cron rules](triggers.md) for other options. For a time on the clock, specify the zone or set `MEESEEKS_TIME_ZONE` to an IANA name such as `America/New_York` in the **service** environment. Without a valid zone, the tool reports that the owner's zone is unknown. The clock on the server can differ from yours.
 
 ## What an agent can use
 
-Each scheduled task is one Codex turn in the same thread. It sees the latest discussion and relevant approved notes in that agent’s scope. Tool access stays limited. It cannot schedule work, send an email, open a website or read a calendar. Ask for a result that the agent can produce from the information it has. No external memory search runs automatically.
+Each scheduled agent task is one Codex turn in the same thread. It sees the latest discussion and relevant approved notes in that agent’s scope. Tool access stays limited. It cannot schedule work, send an email, open a website or read a calendar. Ask for a result that the agent can produce from the information it has. No external memory search runs automatically.
+
+## Approved scripts
+
+Scripts are off by default. To use one, ask the agent which scripts it can run. Then give a name and a time. The same list, pause, move, resume and cancel controls work here. To change the program, cancel the old schedule and make a new one.
+
+**Only install code you trust.** The program runs as the service account. It can read that account’s files and use its network access. Use a short read-only check. Put only information you want in chat on standard output. No chat text, arguments, paths or credentials from the model go to the program. The script does not inherit the service environment.
+
+For a local test, use a separate test profile. Run these commands as the account that starts Core. They create a private temporary directory and a test program for Chad.
+
+```sh
+approved=$(mktemp -d)
+export MEESEEKS_SCRIPTS="$(cd "$approved" && pwd -P)"
+mkdir -m 700 "$MEESEEKS_SCRIPTS/chad"
+printf '%s\n' '#!/bin/sh' 'date -u' > "$MEESEEKS_SCRIPTS/chad/clock"
+chmod 700 "$MEESEEKS_SCRIPTS/chad/clock"
+target/debug/meeseeks serve
+```
+
+Ask Chad “In one minute, run my approved script clock.” Verify that Chad receives the current UTC time. Ask Sales to list scripts. Sales has no access to Chad’s program.
+
+- Set `MEESEEKS_SCRIPTS` to a real absolute directory outside the profile. Put each file in a directory named for its agent ID. The root, agent directory and file must belong to the service account with mode `0700`. Use no links. Keep each agent directory dedicated to scripts. More than 32 valid names or 128 total entries (including dot entries) disables the directory. Start with a lowercase ASCII letter. Use up to 48 lowercase letters, digits, hyphens or underscores.
+- Use a standalone UTF-8 script of up to 64 KiB. Start with `#!/bin/sh` and a newline. Core checks the saved SHA-256 digest when you resume a schedule and again at launch. It sends those bytes to `/bin/sh -s` with working directory `/` and `PATH=/usr/bin:/bin`. Do not read standard input or start background work. The digest covers only this file.
+- Return at most 16 KiB of plain UTF-8 text in 60 seconds. Success with blank output is quiet. Core discards standard error. A missing file, changed code, timeout, invalid output or unsuccessful exit holds the schedule for review. Stopping a script cannot undo its effects.
 
 ## Quiet checks
 
@@ -62,7 +86,7 @@ Core saves a reminder delivery or queues a task together with the next deadline.
 
 If a task fails, gets stopped or loses access, Core pauses the schedule. It also pauses a series if it cannot find the next time. Review an interrupted run before trying again. Core never retries an uncertain outcome on its own. Change an expired one-time task to a future time before resuming it. A restored backup leaves all schedules paused.
 
-A due reminder posts saved text without using Codex. A task uses the agent when due, with a five-minute limit. The result and each failure are available in the job history. Each device that opted into [notifications](notifications.md) can get a generic alert when a result is ready. Delivery can be late or fail. Open the chat to check the saved result.
+A due reminder posts saved text without using Codex. An agent task uses Codex when due, with a five-minute limit. An approved script needs no model at execution. The result and each failure are available in the job history. Each device that opted into [notifications](notifications.md) can get a generic alert when a result is ready. Delivery can be late or fail. Open the chat to check the saved result.
 
 ## Verify with the terminal
 

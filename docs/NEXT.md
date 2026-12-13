@@ -1,8 +1,8 @@
-# Next assignment · Run scheduled work
+# Verify scheduling on the private pilot
 
-The [plan](../PLAN.md#scheduled-work) defines three distinct outcomes. A reminder posts text, an agent performs a task, and an approved program runs without a model. Keep the pilot upgrade separate from local development.
+The [three schedule types](scheduling.md) work locally in both service agents. Pilot deployment and real-device alerts need a separate release check. Keep optional scripts disabled unless the owner installs approved files.
 
-## Acceptance checks
+## Repeatable local checks
 
 1. Ask Chad to summarize a synthetic decision in one minute. Change the decision after scheduling. Close the clients. Check that the due result reflects the change. Repeat with Sales and a different decision. Check both histories for one result in the right chat.
 2. Set a recurring schedule. Block its agent, let a deadline pass, pause or cancel the queued task and release the agent. Verify no stale work runs. Change a paused task and resume it. Check the new time and content.
@@ -12,10 +12,12 @@ The [plan](../PLAN.md#scheduled-work) defines three distinct outcomes. A reminde
 
 ## Release checks
 
-1. Verify the target and approval for the pilot upgrade. Record the installed Codex version. Take and verify a stopped backup. Upgrade the service and both clients. Confirm the chats, drafts and queued messages still belong to the original agents.
+1. Verify the target and approval for the [format 7 upgrade](operations.md#upgrade-or-roll-back). Record the installed Codex version. Take and verify a stopped backup. Upgrade the service and both clients. Confirm the chats, drafts and queued messages still belong to the original agents.
 2. In Chad’s existing chat, say “Remind me in ten minutes to stretch.” Check the saved time, one confirmation and no alert yet. Quit both apps. Restart the service before the deadline. Verify one message, one alert per opted-in device and the correct chat after each tap.
 3. Ask Sales for its reminders. Verify Chad’s entry is absent. Create a Sales timer. Change the time while paused, resume it and cancel it. Confirm every step from the other device.
-4. Ask a question about reminders, quote a request and leave out the time. Check for zero new timers. Repeat after revoking a test device and after losing a receipt. Reconcile any unknown outcome before retrying.
+4. In each chat, schedule a one-time summary and change the decision before the deadline. Close both apps. Verify a single final message in the correct chat on both devices. Check the alert opens the result.
+5. Have one agent check a condition that is false. Check that both clients stay quiet, the server records the result and the next message still syncs. Interrupt a different test task. Verify a visible failure and a paused schedule.
+6. Ask a question about reminders, quote a request and leave out the time. Check for zero new timers. Repeat after revoking a test device and after losing a receipt. Reconcile any unknown outcome before retrying.
 
 ## Local regression checks
 
@@ -23,9 +25,11 @@ Run `make check`, the [app checks](app.md) and the [restore drill](operations.md
 
 - [Protocol and restart](../crates/meeseeks/tests/support/reminders.rs) · Resume a thread without a saved tool policy. Refresh capabilities once. Verify the private tool list. Reject a wrong turn, forged identity and revoked device. Kill the service after the write. Retry the same request and check for one receipt.
 - [Scheduling](../crates/meeseeks/tests/reminders.rs) · Test a failed receipt write, duplicate call, cancellation during an edit, clock rollback and daylight saving changes. Verify a stopped model cannot block delivery.
+- [Agent tasks](../crates/meeseeks/tests/automations.rs) · Check job ownership, missed ticks, changes before execution, review after interruption and quiet results.
+- [Approved scripts](../crates/meeseeks/src/local/service/scripts.rs) · Check the exact name, agent, file digest, output bounds and process cleanup.
 - [Notifications](../crates/meeseeks/src/local/service/push.rs) · Keep reminder confirmations quiet. Check one alert per registered device for the due message and no replay.
 
-## After scheduling
+## Next development step
 
 Make agent identities configurable. Add and rename a third agent without changing product code or moving another agent’s history, schedule, memory or access. Keep business workflows and public distribution on hold.
 

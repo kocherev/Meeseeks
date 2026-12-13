@@ -490,7 +490,7 @@ impl Device {
                 i64::from(recall::question(prompt).is_some()),
                 // The first enqueue fixes the grant, including for older unsent drafts.
                 if path.is_none() && reminder::chat(prompt) {
-                    reminder::SCHEDULES
+                    reminder::PROGRAMS
                 } else if reminder::body(prompt).is_some() {
                     reminder::MESSAGES
                 } else {
@@ -669,6 +669,7 @@ impl Device {
         // request ID and preserve reminder access on a reminder-only service.
         while result.as_ref().is_err_and(unsupported) {
             let Request::Submit {
+                ref mut script_tools,
                 ref mut task_tools,
                 ref mut reminder_tools,
                 ..
@@ -676,7 +677,10 @@ impl Device {
             else {
                 unreachable!()
             };
-            if !std::mem::take(task_tools) && !std::mem::take(reminder_tools) {
+            if !std::mem::take(script_tools)
+                && !std::mem::take(task_tools)
+                && !std::mem::take(reminder_tools)
+            {
                 break;
             }
             result = self.send(&item).await;
@@ -1186,7 +1190,7 @@ mod tests {
         device
             .queue("In five minutes\nremind me to stretch.")
             .await?;
-        device.db.execute("INSERT INTO outbox(request,prompt,agent,reminder) VALUES ('legacy-tools','Prepare a brief','chad',1)",()).await?;
+        device.db.execute("INSERT INTO outbox(request,prompt,agent,reminder) VALUES ('legacy-tools','Prepare a brief','chad',1),('legacy-task','Check a brief','chad',2)",()).await?;
         drop(device);
         let device = Device::open(&dir).await?;
         for (id, grant) in [
@@ -1197,10 +1201,12 @@ mod tests {
             (5, true),
             (6, true),
             (7, true),
+            (8, true),
         ] {
             let pending = serde_json::to_value(device.pending(Commands::ALL).await?.unwrap())?;
             assert_eq!(pending["reminder_tools"] == true, grant);
-            assert_eq!(pending["task_tools"] == true, matches!(id, 5 | 6));
+            assert_eq!(pending["task_tools"] == true, matches!(id, 5 | 6 | 8));
+            assert_eq!(pending["script_tools"] == true, matches!(id, 5 | 6));
             device
                 .acknowledge(
                     pending["request"].as_str().unwrap(),
@@ -1233,7 +1239,7 @@ mod tests {
         let pending = serde_json::to_value(device.pending(Commands::ALL).await?.unwrap())?;
         assert_eq!(
             pending,
-            json!({"op":"submit","request":request,"prompt":"Review","agent":"sales","reminder_tools":true,"task_tools":true})
+            json!({"op":"submit","request":request,"prompt":"Review","agent":"sales","reminder_tools":true,"task_tools":true,"script_tools":true})
         );
         assert!(device.retire(Default::default()).await?);
         let archive = fs::read_dir(home.path())?
