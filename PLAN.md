@@ -108,6 +108,8 @@ Borrow the distinction between [durable notes](https://github.com/NousResearch/h
 
 ### History, compaction and cost
 
+See the [continuity guide and same-thread measurements](docs/continuity.md) and [installed builds](docs/releases.md).
+
 Let Codex manage the active context. Observe [compaction events and usage](https://learn.chatgpt.com/docs/app-server). Preserve current Soul, access rules, active commitments and authoritative records independently. Search scoped original messages and job results on demand. Quote the source and date when available. Prefer interactive decisions over repetitive [routine results](https://github.com/NousResearch/hermes-agent/issues/19434). Report gaps instead of reconstructing missing facts.
 
 Measure matched runs with synthetic conversations. Include corrections, forgotten facts, interruptions and an exact historical quote. Compare successful retrievals, errors, model calls, input, cached input and output tokens, latency and available credit data. Record sample counts and variation. Avoid an extra summary call per message. Do not assume compaction is free or lossless.

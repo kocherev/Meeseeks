@@ -63,7 +63,30 @@ impl Gate {
         if !self.banks.contains(bank) {
             return Err(Code::FORBIDDEN);
         }
-        let bytes = timeout(IO_LIMIT, to_bytes(Body::new(body), 4096))
+        let mut headers = parts.headers.get_all(DOCUMENTS_HEADER).iter();
+        let mut tags = Vec::new();
+        let mut limit = 4096;
+        if let Some(value) = headers.next() {
+            if action != "memories/recall"
+                || headers.next().is_some()
+                || value.len() > 37 * MAX_DOCUMENT_TAGS - 1
+            {
+                return Err(Code::BAD_REQUEST);
+            }
+            tags = value
+                .to_str()
+                .map_err(|_| Code::BAD_REQUEST)?
+                .split(',')
+                .take(MAX_DOCUMENT_TAGS + 1)
+                .map(str::to_owned)
+                .collect();
+            if !valid_tags(&tags) {
+                return Err(Code::BAD_REQUEST);
+            }
+            // Keep the optional list inside the original 4 KiB budget.
+            limit -= DOCUMENTS_HEADER.len() + 4 + value.len();
+        }
+        let bytes = timeout(IO_LIMIT, to_bytes(Body::new(body), limit))
             .await
             .map_err(|_| Code::REQUEST_TIMEOUT)?
             .map_err(|_| Code::BAD_REQUEST)?;
@@ -82,7 +105,7 @@ impl Gate {
                     .await
                     .map_err(|_| Code::BAD_GATEWAY)?;
                 Ok(Json(
-                    json!({"success":true,"bank_id":bank,"items_count":1,"async":false}),
+                    json!({"success":true,"bank_id":bank,"items_count":1,"async":false,"tagged_document":document}),
                 ))
             }
             "memories/recall" => {
@@ -92,7 +115,7 @@ impl Gate {
                 }
                 let ids = self
                     .client
-                    .recall(bank, query)
+                    .recall(bank, query, &tags)
                     .await
                     .map_err(|_| Code::BAD_GATEWAY)?;
                 let results: Vec<_> = ids

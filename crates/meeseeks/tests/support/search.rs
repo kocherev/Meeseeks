@@ -166,6 +166,13 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     assert_eq!(again["notes"][0]["text"], "SHARED_CANARY");
     let calls = index.calls.lock().unwrap();
     assert_eq!(calls.len(), 8);
+    for (bank, request) in &calls[3..] {
+        let (_, publication) = calls[..3].iter().find(|(id, _)| id == bank).unwrap();
+        let doc = &publication["items"][0]["document_id"];
+        assert_eq!(publication["items"][0]["tags"], json!([doc]));
+        assert_eq!(request["tags"], json!([doc]));
+        assert_eq!(request["tags_match"], "any_strict");
+    }
     assert!(
         calls
             .iter()

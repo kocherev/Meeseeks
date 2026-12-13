@@ -8,6 +8,130 @@ async fn database() -> Result<Database> {
 }
 
 #[tokio::test]
+async fn ranking_targets_only_confirmed_current_documents_for_this_bank() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    notes.set("chad", "policy", 0, Some("Old")).await?;
+    let mut old = notes.approve_index("chad", "policy", 1, "here").await?;
+    old.tagged = true;
+    notes.confirm_index(&old).await?;
+    let mut pending = notes.approve_index("chad", "policy", 1, "there").await?;
+    assert_eq!(
+        notes.search_banks(Agent::Chad, "there").await?,
+        [None, None]
+    );
+    notes.confirm_index(&pending).await?;
+    assert!(
+        notes.search_banks(Agent::Chad, "there").await?[0]
+            .as_ref()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+    notes.set("company", "policy", 0, Some("Global")).await?;
+    let mut company = notes.approve_index("company", "policy", 1, "here").await?;
+    company.tagged = true;
+    notes.confirm_index(&company).await?;
+    drop(notes);
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let [own, global] = notes.search_banks(Agent::Chad, "here").await?;
+    let own = own.unwrap();
+    assert_eq!(own.id, old.bank);
+    assert_eq!(own.tags, [old.document.clone()]);
+    assert!(global.is_none());
+    let [own, global] = notes.search_banks(Agent::Sales, "here").await?;
+    assert!(own.is_none());
+    assert_eq!(global.unwrap().tags, [company.document]);
+    notes.set("chad", "policy", 1, Some("Current")).await?;
+    pending.tagged = true;
+    assert!(notes.confirm_index(&pending).await.is_err());
+    assert_eq!(notes.search_banks(Agent::Chad, "here").await?, [None, None]);
+    let mut current = notes.approve_index("chad", "policy", 2, "here").await?;
+    current.tagged = true;
+    notes.confirm_index(&current).await?;
+    let [own, _] = notes.search_banks(Agent::Chad, "here").await?;
+    assert_eq!(own.unwrap().tags, [current.document]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_approvals_survive_upgrade_and_tag_confirmation_is_atomic() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    notes.set("chad", "old", 0, Some("Legacy")).await?;
+    let old = notes.approve_index("chad", "old", 1, "first").await?;
+    notes.confirm_index(&old).await?;
+    notes.set("chad", "pending", 0, Some("Pending")).await?;
+    let pending = notes.approve_index("chad", "pending", 1, "first").await?;
+    drop(notes);
+    let fault = db.connect()?;
+    fault.execute("DROP TABLE tagged_documents", ()).await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let kept = notes.approve_index("chad", "old", 1, "first").await?;
+    assert!(kept.indexed && !kept.tagged);
+    assert_eq!(kept.document, old.document);
+    let mut retry = notes.approve_index("chad", "pending", 1, "first").await?;
+    assert!(!retry.indexed && !retry.tagged);
+    assert_eq!(retry.document, pending.document);
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_tags BEFORE INSERT ON tagged_documents
+                         BEGIN SELECT RAISE(ABORT,'test tag failure'); END;",
+        )
+        .await?;
+    retry.tagged = true;
+    assert!(notes.confirm_index(&retry).await.is_err());
+    let failed = notes.approve_index("chad", "pending", 1, "first").await?;
+    assert!(!failed.indexed && !failed.tagged);
+    fault.execute("DROP TRIGGER reject_tags", ()).await?;
+    notes.confirm_index(&retry).await?;
+    let confirmed = notes.approve_index("chad", "pending", 1, "first").await?;
+    assert!(confirmed.indexed && confirmed.tagged);
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_or_too_many_documents_keep_the_complete_legacy_search() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    for i in 0..64 {
+        let key = format!("topic-{i}");
+        notes.set("chad", &key, 0, Some("Indexed")).await?;
+        let mut item = notes.approve_index("chad", &key, 1, "here").await?;
+        item.tagged = true;
+        notes.confirm_index(&item).await?;
+    }
+    let [own, _] = notes.search_banks(Agent::Chad, "here").await?;
+    assert_eq!(own.unwrap().tags.len(), 64);
+    notes.set("chad", "last", 0, Some("Last")).await?;
+    let mut item = notes.approve_index("chad", "last", 1, "here").await?;
+    item.tagged = true;
+    notes.confirm_index(&item).await?;
+    assert!(
+        notes.search_banks(Agent::Chad, "here").await?[0]
+            .as_ref()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+    notes.set("chad", "last", 1, None).await?;
+    notes.set("chad", "topic-0", 1, Some("Legacy")).await?;
+    let legacy = notes.approve_index("chad", "topic-0", 2, "here").await?;
+    notes.confirm_index(&legacy).await?;
+    assert!(
+        notes.search_banks(Agent::Chad, "here").await?[0]
+            .as_ref()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+    notes.set("chad", "topic-0", 2, None).await?;
+    let [own, _] = notes.search_banks(Agent::Chad, "here").await?;
+    assert_eq!(own.unwrap().tags.len(), 63);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_late_retry_cannot_reverse_a_newer_decision_or_revive_a_retired_note() -> Result<()> {
     let db = database().await?;
     let mut notes = Notebook::open(db.connect()?).await?;
@@ -282,20 +406,26 @@ async fn old_revisions_cannot_crowd_out_a_later_current_match() -> Result<()> {
         destination: "first".into(),
         ..Hits::default()
     };
-    for (topic, version) in (1..=10).map(|v| ("region", v)).chain([("industry", 1)]) {
+    for (topic, version) in (1..=41).map(|v| ("region", v)).chain([("industry", 1)]) {
         let value = format!("{topic} {version}");
         notes.set("sales", topic, version - 1, Some(&value)).await?;
-        let publication = notes
+        let mut publication = notes
             .approve_index("sales", topic, version, "first")
             .await?;
+        publication.tagged = true;
         notes.confirm_index(&publication).await?;
         hits.agent.push(publication.document);
     }
+    // Forty retired versions filled Hindsight's entire unfiltered page.
+    let [own, _] = notes.search_banks(Agent::Sales, "first").await?;
+    let tags = own.unwrap().tags;
+    assert_eq!(tags.len(), 2);
+    assert!(hits.agent[40..].iter().all(|id| tags.contains(id)));
     let result = notes
         .search(Agent::Sales, "Where do we work?", &hits)
         .await?;
     assert_eq!(result.len(), 2);
-    assert_eq!((result[0].key.as_str(), result[0].revision), ("region", 10));
+    assert_eq!((result[0].key.as_str(), result[0].revision), ("region", 41));
     assert_eq!(result[1].key, "industry");
     Ok(())
 }
