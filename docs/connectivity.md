@@ -21,7 +21,9 @@ For [legacy lead reviews](qualification.md), only `archive_review: true` allows 
 
 Updates advertise `recall: true` when [note search](memory.md) is supported. This covers local search. It says nothing about the availability of Hindsight. Only a new explicit `/recall` can carry permission to query the configured index. A migrated queue keeps that permission off. At acceptance Core records the destination with the job. A subsequent retry, server restart or configuration change cannot widen the original permission.
 
-A new plain chat message can carry `reminder_tools: true`. The outbox saves that permission when the owner sends the message. Imported documents with their filename header, images, slash commands and old queued text have no chat grant. An older gateway can reject the new field with HTTP 422. Only then can the client resubmit the same message and ID as ordinary chat without tools. A replay cannot grant access to an accepted message. The device API rejects direct tool calls.
+A new plain chat message can carry `reminder_tools: true` and `task_tools: true`. The outbox fixes access when the owner sends the message. Text queued by an older app keeps its original permissions. Imported text with a filename header, images and slash commands have no chat grant. If a gateway rejects an unknown field with HTTP 422, retry the same ID without task access first. A second 422 permits a retry without either tool grant. An accepted message cannot gain access on replay. The device API rejects direct tool calls.
+
+At execution Core checks the device that last authorized the task. Revocation stops new runs and requests cancellation of active ones. Review the [schedule](scheduling.md) on a paired device. A stopped run can have effects that need review.
 
 ## What a user can trust
 

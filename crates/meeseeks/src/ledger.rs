@@ -8,7 +8,7 @@ use turso::{Connection, Row};
 mod archive;
 mod reactions;
 mod reminders;
-pub use reminders::{ReminderAction, ReminderPoll, Reply as ReminderReply};
+pub use reminders::{ReminderAction, ReminderPoll, Reply as ReminderReply, Task};
 
 fn from_row(row: Row) -> Result<Job> {
     Ok(Job {
@@ -45,6 +45,7 @@ impl Ledger {
             CREATE TABLE IF NOT EXISTS reminder_actions (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
                 device TEXT,
+                tasks INTEGER NOT NULL DEFAULT 0,
                 used INTEGER NOT NULL DEFAULT 0,
                 digest TEXT,
                 receipt TEXT,
@@ -58,6 +59,11 @@ impl Ledger {
                 paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1))
             );
             CREATE INDEX IF NOT EXISTS reminder_clock ON reminders(paused,due,job);
+            CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                job INTEGER PRIMARY KEY REFERENCES jobs(id),
+                authority INTEGER NOT NULL REFERENCES reminder_actions(job),
+                run INTEGER UNIQUE REFERENCES jobs(id)
+            );
             CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY,
                 job INTEGER NOT NULL REFERENCES jobs(id),
@@ -72,9 +78,31 @@ impl Ledger {
             CREATE TRIGGER IF NOT EXISTS job_changed AFTER UPDATE OF status ON jobs
             WHEN OLD.status <> NEW.status BEGIN
                 INSERT INTO events(job,status) VALUES (NEW.id,NEW.status);
+            END;
+            CREATE TRIGGER IF NOT EXISTS settle_task AFTER UPDATE OF status ON jobs
+            WHEN OLD.status IN ('queued','running') AND NEW.request GLOB 'reminder:task:*'
+                AND NEW.status IN ('complete','failed','attention')
+            BEGIN
+                DELETE FROM reminders WHERE NEW.status='complete' AND rule IS NULL
+                    AND job=(SELECT job FROM scheduled_tasks WHERE run=NEW.id);
+                UPDATE reminders SET paused=1 WHERE NEW.status!='complete'
+                    AND job=(SELECT job FROM scheduled_tasks WHERE run=NEW.id);
             END;",
         )
         .await?;
+        let mut permissions = db.query("PRAGMA table_info(reminder_actions)", ()).await?;
+        let mut tasks = false;
+        while let Some(row) = permissions.next().await? {
+            tasks |= row.get::<String>(1)? == "tasks";
+        }
+        drop(permissions);
+        if !tasks {
+            db.execute(
+                "ALTER TABLE reminder_actions ADD COLUMN tasks INTEGER NOT NULL DEFAULT 0",
+                (),
+            )
+            .await?;
+        }
         let mut table = db.query("PRAGMA table_info(jobs)", ()).await?;
         let mut attachment = false;
         let mut has_agent = false;
@@ -286,7 +314,8 @@ impl Ledger {
             .db
             .query(
                 "UPDATE jobs SET status='running'
-                 WHERE id=(SELECT j.id FROM jobs j WHERE j.agent=?1 AND j.status='queued' ORDER BY j.id LIMIT 1)
+                 WHERE id=(SELECT j.id FROM jobs j WHERE j.agent=?1 AND j.status='queued'
+                     ORDER BY (j.request GLOB 'reminder:task:*'), j.id LIMIT 1)
                  AND NOT EXISTS (SELECT 1 FROM jobs WHERE agent=?1 AND status='running')
                  RETURNING id,request,prompt,status,output,image IS NOT NULL,agent",
                 [agent.id()],
@@ -323,6 +352,7 @@ impl Ledger {
     pub async fn recover(&mut self) -> Result<()> {
         self.hold_reviews().await?;
         self.recover_receipts(None).await?;
+        // The same trigger holds the series on a crash, device loss or manual stop.
         self.db
             .execute(
                 "UPDATE jobs SET status='attention', output=?1 WHERE status='running'",

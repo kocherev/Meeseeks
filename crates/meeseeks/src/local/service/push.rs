@@ -349,7 +349,7 @@ mod tests {
         queue.register(PHONE, Some("02")).await?;
         queue.register(MAC, Some("03")).await?;
         let id = ledger
-            .accept_chat(Sales, "ask", "Remind me in 1m", Some(PHONE))
+            .accept_chat(Sales, "ask", "Remind me in 1m", Some(PHONE), false)
             .await?
             .id;
         ledger.claim_for(Sales).await?;
@@ -365,7 +365,7 @@ mod tests {
             .await?;
         ledger.recover().await?;
         let id = ledger
-            .accept_chat(Sales, "list", "What is scheduled?", None)
+            .accept_chat(Sales, "list", "What is scheduled?", None, false)
             .await?
             .id;
         ledger.claim_for(Sales).await?;
@@ -388,6 +388,54 @@ mod tests {
         }
         alerted.sort();
         assert_eq!(alerted, [PHONE, MAC]);
+        assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_turn_only_alerts_once_and_after_the_result_is_saved() -> Result<()> {
+        use meeseeks::ledger::{ReminderAction, ReminderPoll};
+        let (db, mut ledger, _, mut queue) = setup().await?;
+        queue.register(PHONE, Some("01")).await?;
+        let agent = meeseeks_device::Agent::Sales;
+        let id = ledger
+            .accept_chat(
+                agent,
+                "report",
+                "Summarize in one minute",
+                Some(PHONE),
+                true,
+            )
+            .await?
+            .id;
+        ledger.claim_for(agent).await?;
+        ledger
+            .apply_reminder(
+                id,
+                &ReminderAction::Task {
+                    when: "in 1m".into(),
+                    message: "Write a brief.".into(),
+                },
+                1000,
+            )
+            .await?;
+        ledger.finish(id, "complete", "Scheduled").await?;
+        assert_eq!(
+            ledger.poll_reminders(61_000).await?,
+            ReminderPoll::Queued(agent)
+        );
+        let run = ledger.claim_for(agent).await?.unwrap();
+        assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        ledger
+            .finish(run.id, "complete", "Here is the brief.")
+            .await?;
+        let mut queue = Outbox::open(db, true).await?;
+        let alert = next(&mut queue, now()?).await?;
+        assert_eq!(
+            (&*alert.device, alert.job, alert.kind),
+            (PHONE, run.id, Alert::Complete)
+        );
+        assert_eq!(ledger.get(alert.job).await?.unwrap().agent, agent);
         assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
         Ok(())
     }
@@ -537,7 +585,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let home = dir.path().canonicalize()?;
-        let (id, running, queued, reminder, cursor) = {
+        let (id, running, queued, reminder, task, cursor) = {
             let state = State::open(&home).await?;
             let mut ledger = Ledger::open(state.db.clone()).await?;
             let devices = Devices::open(state.db.clone()).await?;
@@ -546,6 +594,21 @@ mod tests {
             queue.register(PHONE, Some("abba")).await?;
             let id = start(&mut ledger, "one").await?;
             ledger.finish(id, "complete", "synthetic").await?;
+            let schedule = ledger
+                .accept_chat(Agent::Chad, "task", "Write later", Some(PHONE), true)
+                .await?;
+            ledger.claim().await?;
+            ledger
+                .apply_reminder(
+                    schedule.id,
+                    &meeseeks::ledger::ReminderAction::Task {
+                        when: "in 1m".into(),
+                        message: "Write the brief.".into(),
+                    },
+                    1000,
+                )
+                .await?;
+            ledger.finish(schedule.id, "complete", "Scheduled").await?;
             let running = start(&mut ledger, "two").await?;
             let queued = ledger
                 .accept_for(Agent::Sales, "three", "synthetic", None)
@@ -560,8 +623,11 @@ mod tests {
                 )
                 .await?;
             assert_eq!(scheduled.status, "complete");
-            let cursor = ledger.events(0, 10).await?.last().unwrap().seq;
-            (id, running, queued.id, scheduled.id, cursor)
+            ledger.poll_reminders(61_000).await?;
+            let run = ledger.recent(1).await?.remove(0);
+            assert_eq!(run.status, "queued");
+            let cursor = ledger.events(0, 20).await?.last().unwrap().seq;
+            (id, running, queued.id, scheduled.id, run.id, cursor)
         };
         {
             let state = State::open(&home).await?;
@@ -584,7 +650,9 @@ mod tests {
             assert!(ledger.claim_for(agent).await?.is_none());
         }
         let changes = ledger.changes(cursor).await?.changes;
-        assert_eq!(changes.len(), 2);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(ledger.get(task).await?.unwrap().status, "attention");
+        assert_eq!(ledger.reminder_counts().await?, (0, 2));
         assert!(changes.iter().all(|c| c.job.status == "attention"));
         use meeseeks::ledger::ReminderPoll::WaitUntil;
         let tomorrow = 86_400_000;

@@ -12,6 +12,7 @@ impl Ledger {
         request: &str,
         prompt: &str,
         device: Option<&str>,
+        tasks: bool,
     ) -> Result<Job> {
         Self::validate_request(request)?;
         ensure!(reminder::chat(prompt), "Expected a chat message.");
@@ -19,8 +20,8 @@ impl Ledger {
         let (job, inserted) = Self::insert(&tx, agent, request, prompt, None, None).await?;
         if inserted {
             tx.execute(
-                "INSERT INTO reminder_actions(job,device) VALUES(?1,?2)",
-                (job.id, device),
+                "INSERT INTO reminder_actions(job,device,tasks) VALUES(?1,?2,?3)",
+                (job.id, device, i64::from(tasks)),
             )
             .await?;
         }
@@ -51,7 +52,7 @@ impl Ledger {
         let tx = self.db.unchecked_transaction().await?;
         let row = tx
             .query(
-                "SELECT j.agent,a.digest,a.receipt FROM reminder_actions a
+                "SELECT j.agent,a.digest,a.receipt,a.tasks FROM reminder_actions a
                  JOIN jobs j ON a.job=j.id WHERE j.id=?1 AND j.status='running'",
                 [id],
             )
@@ -60,6 +61,7 @@ impl Ledger {
             .await?
             .context("No active reminder request.")?;
         let agent = row.get::<String>(0)?;
+        let tasks = row.get::<i64>(3)? == 1;
         let result = if matches!(action, ReminderAction::List {}) {
             // A lookup is quiet on paired devices and leaves any write receipt intact.
             tx.execute(
@@ -67,17 +69,17 @@ impl Ledger {
                 [id],
             )
             .await?;
-            Reply::Confirm(list(&tx, &agent).await?)
+            Reply::Confirm(list(&tx, &agent, tasks).await?)
         } else if let Some(saved) = row.get::<Option<String>>(1)? {
             if saved == fingerprint(&serde_json::to_string(action)?) {
                 Reply::Confirm(row.get(2)?)
             } else {
                 Reply::Reject(
-                    "One reminder already changed. Ask for another change in a new message.",
+                    "One schedule already changed. Ask for another change in a new message.",
                 )
             }
         } else {
-            let result = apply(&tx, id, &agent, action, now).await?;
+            let result = apply(&tx, id, &agent, action, now, tasks).await?;
             if let Reply::Confirm(receipt) = &result {
                 let digest = fingerprint(&serde_json::to_string(action)?);
                 let saved = tx

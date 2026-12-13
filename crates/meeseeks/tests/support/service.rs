@@ -702,6 +702,7 @@ fn agents() {
 
 pub fn check() {
     reminders::conversation();
+    reminders::tasks();
     reminders::check();
     search::check();
     memory::check();
@@ -953,6 +954,10 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         let selection = request["params"]["outputSchema"]["properties"]["matches"].is_object();
         let text = if prompt == reminders::ASK {
             "stretch"
+        } else if prompt.contains("Scheduled task ") && prompt.ends_with("Write the brief.") {
+            assert_eq!(prompt.contains("NEW_CHAD_NOTE"), !sales);
+            assert_eq!(prompt.contains("NEW_SALES_NOTE"), sales);
+            "result"
         } else if selection {
             assert!(structured);
             fs::write(
@@ -1000,7 +1005,10 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             "{}",
             json!({"id":request["id"],"result":{"turn":{"id":text}}})
         );
-        if text == "stretch" || text == "revoked" || text == "legacy-chat" {
+        if matches!(
+            text,
+            "stretch" | "revoked" | "legacy-chat" | "brief" | "weeklycheck" | "result"
+        ) {
             if text == "revoked" {
                 fs::write(home.join("ready"), b"").unwrap();
                 until(|| home.join("continue").exists());

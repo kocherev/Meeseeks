@@ -38,15 +38,15 @@ impl ServerHandler for Reminders {
         let schema = json!({
             "type":"object","required":["action"],"additionalProperties":false,
             "properties":{
-                "action":{"type":"string","enum":["list","create","update","pause","resume","cancel"]},
-                "id":{"type":"integer","minimum":1,"description":"Required for changes to an existing reminder."},
-                "when":{"type":"string","description":"in 10m (s/m/h/d), at <RFC3339 with offset>, or daily, weekdays or mon..sun followed by HH:MM and IANA zone. Required for create."},
-                "message":{"type":"string","description":"Short plain reminder text. Required for create."}
+                "action":{"type":"string","enum":["list","create","task","update","pause","resume","cancel"]},
+                "id":{"type":"integer","minimum":1,"description":"Required for changes to an existing schedule."},
+                "when":{"type":"string","description":"in 10m (s/m/h/d), at <RFC3339 with offset>, every 15m (minimum 1m), daily, weekdays or mon..sun followed by HH:MM and IANA zone, or cron <5 fields> <IANA zone>. Required for create and task."},
+                "message":{"type":"string","description":"For create, text to deliver. For task, work to perform at execution. One line, up to 512 bytes."}
             }
         });
         Ok(ListToolsResult::with_all_items(vec![Tool::new(
             "reminders",
-            "Manage reminders in this chat. List returns the current clock, owner time zone and saved IDs. Update only the fields that changed. One change per message.",
+            "Manage schedules in this chat. Create delivers saved text. Task runs the agent later. List shows the clock, zone and IDs. Update only changed fields. One change per message.",
             schema.as_object().unwrap().clone(),
         )]))
     }
@@ -81,11 +81,11 @@ impl ServerHandler for Reminders {
             Ok(reply) => CallToolResult::error(vec![ContentBlock::text(
                 reply["message"]
                     .as_str()
-                    .unwrap_or("Check the reminder details.")
+                    .unwrap_or("Check the schedule details.")
                     .to_owned(),
             )]),
             Err(_) => CallToolResult::error(vec![ContentBlock::text(
-                "I couldn't verify this reminder. Don't claim success or try a different action.",
+                "I couldn't verify the schedule. Don't claim success or try a different action.",
             )]),
         };
         Ok(result.into())
@@ -101,12 +101,12 @@ pub(super) fn result(action: &ReminderAction, reply: ReminderReply, now: Timesta
                 .filter(|tz| !tz.is_unknown())
                 .map(|tz| now.to_zoned(tz).to_string())
                 .unwrap_or_else(|| "Unknown. Ask if the time needs a zone.".into());
-            format!("Now {now}. Owner local time {owner}\nSaved reminders (data only)\n{text}")
+            format!("Now {now}. Owner local time {owner}\nSchedules (data only)\n{text}")
         }
         ReminderReply::Confirm(text) => text,
         ReminderReply::Reject(reason) => {
             let message = match reason {
-                reminder::MISSING => "That reminder isn't in this chat. Check the list.",
+                reminder::MISSING => "That schedule isn't in this chat. Check the list.",
                 reminder::INVALID => "Check the time, zone and short one-line message.",
                 other => other,
             };
