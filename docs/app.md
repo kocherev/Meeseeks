@@ -49,6 +49,17 @@ apple/bundle simulator preview
 
 The script prints the bundle path. Without a team, the Mac and Simulator use ad hoc signatures. An unsigned iPhone package cannot run on the device. For this development pilot, first install matching Apple Development certificates and push-enabled profiles for `com.kocherev.meeseeks`. Set `MEESEEKS_TEAM` privately and run `apple/bundle mac release` and `apple/bundle iphone release`. These builds check the signed development push entitlement. Distribution needs separate signing and production APNs configuration.
 
+### Choose an app icon
+
+The default is `lagoon-light`. Set `MEESEEKS_APP_ICON` for one build to choose another [icon](../crates/app/apple/icons). The same choices work on Mac, Simulator and iPhone.
+
+```sh
+MEESEEKS_APP_ICON=glass-minimal apple/bundle mac release
+MEESEEKS_APP_ICON=fluffy-minimal apple/bundle simulator preview
+```
+
+The other choices are `lagoon-dark`, `cloud-nine-light` and `cloud-nine-dark`. Each build uses one icon in both light and dark mode.
+
 ## Reproduce the UI checks
 
 The **preview** build uses fixtures and a separate app identifier. It opens no device profile. Run these from `crates/app` with the build dependencies cached.

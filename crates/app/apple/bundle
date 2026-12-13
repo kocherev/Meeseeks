@@ -17,6 +17,19 @@ case "$profile" in
     preview) config=Debug; directory=debug; features=(--features preview) ;;
     *) echo "Unknown profile" >&2; exit 2 ;;
 esac
+case "${MEESEEKS_APP_ICON:-lagoon-light}" in
+    lagoon-light) icon=apple/Icon.png ;;
+    lagoon-dark) icon=apple/icons/Lagoon.icon/Assets/Dark.png ;;
+    cloud-nine-light) icon=apple/icons/Cloud-Nine.icon/Assets/Light.png ;;
+    cloud-nine-dark) icon=apple/icons/Cloud-Nine.icon/Assets/Dark.png ;;
+    glass-minimal) icon=apple/icons/Glass-Minimal.icon/Assets/Icon.png ;;
+    fluffy-minimal) icon=apple/icons/Fluffy-Minimal.icon/Assets/Icon.png ;;
+    *) echo "Unknown MEESEEKS_APP_ICON: $MEESEEKS_APP_ICON" >&2; exit 2 ;;
+esac
+if [[ ! -s "$icon" ]]; then
+    echo "Missing $icon" >&2
+    exit 2
+fi
 # Keep the Rust executable's minimum OS in sync with the Xcode app.
 if [[ "$platform" == mac ]]; then
     export MACOSX_DEPLOYMENT_TARGET=14.0
@@ -40,29 +53,24 @@ if [[ "$platform" == simulator && "$profile" == preview ]]; then
 fi
 cp avatars/LICENSE "$stage/OpenBotAvatar-LICENSE"
 cp "$base/${rust_target[1]:-}/$directory/meeseeks-app" "$stage/meeseeks-app"
-if [[ ! -s apple/Icon.png ]]; then
-    echo "Missing apple/Icon.png" >&2
-    exit 2
-else
-    icons="$stage/Assets.xcassets/AppIcon.appiconset"
-    mkdir -p "$icons"
-    echo '{"info":{"author":"xcode","version":1}}' >"$stage/Assets.xcassets/Contents.json"
-    if [[ "$platform" == mac ]]; then
-        echo '{"images":[' >"$icons/Contents.json"
-        for size in 16 32 128 256 512; do
-            for scale in 1 2; do
-                pixels=$((size*scale))
-                file="Icon-$size-@$scale.png"
-                sips --resampleWidth "$pixels" apple/Icon.png --out "$icons/$file" >/dev/null
-                [[ "$size" == 16 && "$scale" == 1 ]] || echo ',' >>"$icons/Contents.json"
-                printf '{"filename":"%s","idiom":"mac","size":"%sx%s","scale":"%sx"}' "$file" "$size" "$size" "$scale" >>"$icons/Contents.json"
-            done
+icons="$stage/Assets.xcassets/AppIcon.appiconset"
+mkdir -p "$icons"
+echo '{"info":{"author":"xcode","version":1}}' >"$stage/Assets.xcassets/Contents.json"
+if [[ "$platform" == mac ]]; then
+    echo '{"images":[' >"$icons/Contents.json"
+    for size in 16 32 128 256 512; do
+        for scale in 1 2; do
+            pixels=$((size*scale))
+            file="Icon-$size-@$scale.png"
+            sips --resampleWidth "$pixels" "$icon" --out "$icons/$file" >/dev/null
+            [[ "$size" == 16 && "$scale" == 1 ]] || echo ',' >>"$icons/Contents.json"
+            printf '{"filename":"%s","idiom":"mac","size":"%sx%s","scale":"%sx"}' "$file" "$size" "$size" "$scale" >>"$icons/Contents.json"
         done
-        echo '],"info":{"author":"xcode","version":1}}' >>"$icons/Contents.json"
-    else
-        cp apple/Icon.png "$icons/"
-        echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' >"$icons/Contents.json"
-    fi
+    done
+    echo '],"info":{"author":"xcode","version":1}}' >>"$icons/Contents.json"
+else
+    cp "$icon" "$icons/Icon.png"
+    echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' >"$icons/Contents.json"
 fi
 cd "$stage"
 xcodegen generate --no-env --spec "$spec"
