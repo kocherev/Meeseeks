@@ -33,4 +33,14 @@ On 13 December 2026, a disposable signed-in profile ran Codex CLI 0.177.3 with g
 
 Each of the three answers used one real history lookup and gave the exact quote, message number and date. The current Soul held across both boundaries. A separate 24-pair protocol test retrieved four of four details after two compactions, including one previously unasked detail. These small samples establish feasibility. They cannot establish equal speed or perfect recall. The two compactions above used 18,277 input tokens, including 18,176 cached, and 379 output tokens. The live usage stream alone did not show all that work. No per-thread credit charge was available.
 
+In a separate signed-in test with Meeseeks 0.0.16, set the [automatic threshold](https://learn.chatgpt.com/docs/config-file/config-reference) to 4,096 tokens on the second test process only. There was no call to `thread/compact/start`. The normal first and third processes both used provider defaults.
+
+| One observed turn per step | Time in ms | Model requests | Input | Cached portion | Output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original case | 3,520 | 1 | 9,157 | 6,784 | 5 |
+| Automatic compaction and short response | 5,220 | 2 | 18,412 | 18,176 | 56 |
+| Read the source after restart | 8,340 | 3 | 28,478 | 25,472 | 113 |
+
+Use “The HARBOR-K9 decision was to use cobalt tags for gate 73.” in the first message. After the second turn reported one compaction, restart and ask for the exact original sentence, date and message number. The same provider thread used the history tool once and returned the original sentence with #1 and 2026-12-13 UTC. The diagnostic for turn two reported only the last request. The totals above came from the isolated trace. They include the short response. The test did not measure how often compaction occurs with production settings.
+
 For offline checks, run `cargo test --locked -p meeseeks --test history` and `cargo test --locked -p meeseeks --test restart`. The [service test](../crates/meeseeks/tests/support/continuity.rs) restarts an isolated profile, compares the original text and denies wrong-agent, old-grant, unpaired, excessive and revoked reads. Live tests require separate disposable threads. Archive those thread IDs only and verify their absence from active threads.
