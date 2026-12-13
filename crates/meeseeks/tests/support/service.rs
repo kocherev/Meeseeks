@@ -1012,6 +1012,8 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         let memory_turn = format!("memory-{}", log.metadata().unwrap().len());
         let text = if home.join("test-memory").exists() {
             &memory_turn
+        } else if matches!(prompt, library::ADD | library::REMOVE | library::DISABLE) {
+            "library-owner-change"
         } else if prompt == "Approve Soul 2" {
             "team-approve"
         } else if prompt == reminders::ASK {
@@ -1069,6 +1071,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         );
         if home.join("test-memory").exists() {
             conversation_memory::invoke(&home, thread, text, prompt);
+        }
+        if text.starts_with("library-") {
+            library::invoke(&home, thread, text, prompt, sales);
         }
         if text.starts_with("history-") {
             continuity::invoke(&home, thread, text);

@@ -355,9 +355,10 @@ fn server() {
         );
         assert_eq!(tools["env"]["MEESEEKS_HOME"], home.to_str().unwrap());
         assert_eq!(tools["required"], true);
-        let mut allowed = json!({"reminders":{"name":"reminders"},"memory":{"name":"memory"},"history":{"name":"history"}});
+        let mut allowed = json!({"reminders":{"name":"reminders"},"memory":{"name":"memory"},"history":{"name":"history"},"library":{"name":"library"}});
         assert!(instructions.contains("mcp__meeseeks__memory"));
         assert!(instructions.contains("mcp__meeseeks__history"));
+        assert!(instructions.contains("mcp__meeseeks__library"));
         assert_eq!(
             instructions.contains("mcp__meeseeks__agents"),
             expected_main
@@ -365,12 +366,19 @@ fn server() {
         if expected_main {
             assert_eq!(
                 tools["tools"],
-                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"delegate":{"approval_mode":"approve"}})
+                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"library":{"approval_mode":"approve"},"delegate":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["owner-mcp"]));
             assert_eq!(
                 tools["enabled_tools"],
-                json!(["reminders", "agents", "memory", "history", "delegate"])
+                json!([
+                    "reminders",
+                    "agents",
+                    "memory",
+                    "history",
+                    "delegate",
+                    "library"
+                ])
             );
             allowed["agents"] = json!({"name":"agents"});
             allowed["delegate"] = json!({"name":"delegate"});
@@ -378,13 +386,13 @@ fn server() {
         } else {
             assert_eq!(
                 tools["tools"],
-                json!({"reminders":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"}})
+                json!({"reminders":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"library":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["reminder-mcp"]));
             assert!(!instructions.contains("mcp__meeseeks__delegate"));
             assert_eq!(
                 tools["enabled_tools"],
-                json!(["reminders", "memory", "history"])
+                json!(["reminders", "memory", "history", "library"])
             );
         }
         servers.push(json!({"name":"meeseeks","runtimeStatus":"connected","tools":allowed}));

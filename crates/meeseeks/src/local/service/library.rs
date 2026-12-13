@@ -1,4 +1,5 @@
 //! A reviewed catalog and per-agent approvals share the profile lock with the roster.
+mod chat;
 use super::*;
 use meeseeks::{connections, skills};
 use meeseeks_device::library::{Confirmation, Operation, Response};
@@ -48,12 +49,15 @@ impl Library {
         Ok(std::mem::replace(&mut self.revision, revision) != revision)
     }
 
-    async fn owner(&mut self, request: &str, operation: &Operation) -> Result<Confirmation> {
-        operation.validate(request)?;
-        let key = format!("owner.{request}");
-        let actor = skills::Actor::Owner;
-        let operator = connections::Actor::Owner;
-        let response = match operation {
+    async fn execute(
+        &mut self,
+        manager: Option<Agent>,
+        key: &str,
+        operation: &Operation,
+    ) -> Result<Response> {
+        let actor = manager.map_or(skills::Actor::Owner, skills::Actor::Main);
+        let operator = manager.map_or(connections::Actor::Owner, connections::Actor::Main);
+        Ok(match operation {
             Operation::Skills => Response::Skills {
                 catalog: skills::catalog(),
                 snapshot: self.skills.snapshot(actor).await?,
@@ -67,7 +71,7 @@ impl Library {
             } => {
                 let result = self
                     .skills
-                    .apply(actor, &key, *expected_revision, change)
+                    .apply(actor, key, *expected_revision, change)
                     .await;
                 if result.is_err() && self.skills.revision().await? != *expected_revision {
                     return Err(anyhow::Error::msg(gateway::ClientError::Changed));
@@ -84,17 +88,13 @@ impl Library {
             } => {
                 let result = self
                     .feeds
-                    .apply(operator, &key, *expected_revision, change)
+                    .apply(operator, key, *expected_revision, change)
                     .await;
                 if result.is_err() && self.feeds.revision().await? != *expected_revision {
                     return Err(anyhow::Error::msg(gateway::ClientError::Changed));
                 }
                 Response::Connection(result?)
             }
-        };
-        Ok(Confirmation {
-            request: request.to_string(),
-            response,
         })
     }
 }
@@ -113,9 +113,16 @@ impl Service {
         request: &str,
         operation: &Operation,
     ) -> Result<Value> {
-        let result = store.library.owner(request, operation).await;
+        operation.validate(request)?;
+        let result = store
+            .library
+            .execute(None, &format!("owner.{request}"), operation)
+            .await;
         // Even an unsuccessful read can detect revocation or an outage.
         self.refresh_library(store).await?;
-        Ok(serde_json::to_value(result?)?)
+        Ok(serde_json::to_value(Confirmation {
+            request: request.to_owned(),
+            response: result?,
+        })?)
     }
 }

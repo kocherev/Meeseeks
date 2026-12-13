@@ -208,6 +208,11 @@ pub enum Request {
         request: Option<String>,
         arguments: serde_json::Value,
     },
+    LibraryTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
+    },
     LibraryOwner {
         request: String,
         operation: library::Operation,

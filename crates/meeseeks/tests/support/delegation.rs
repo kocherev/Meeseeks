@@ -368,7 +368,14 @@ fn invoke(home: &Path, thread: &str, turn: &str, recipient: &str) -> String {
     let mut client = mcp::Client::start(
         home,
         "owner-mcp",
-        &["reminders", "agents", "memory", "history", "delegate"],
+        &[
+            "reminders",
+            "agents",
+            "memory",
+            "history",
+            "delegate",
+            "library",
+        ],
     );
     let call = json!({"agent":recipient});
     for (turn, args) in [
@@ -449,7 +456,14 @@ pub(super) fn turns(
                 let mut client = mcp::Client::start(
                     home,
                     "owner-mcp",
-                    &["reminders", "agents", "memory", "history", "delegate"],
+                    &[
+                        "reminders",
+                        "agents",
+                        "memory",
+                        "history",
+                        "delegate",
+                        "library",
+                    ],
                 );
                 for (name, args) in [
                     ("memory", json!({"action":"list"})),
@@ -478,7 +492,14 @@ pub(super) fn turns(
             let mut client = mcp::Client::start(
                 home,
                 "owner-mcp",
-                &["reminders", "agents", "memory", "history", "delegate"],
+                &[
+                    "reminders",
+                    "agents",
+                    "memory",
+                    "history",
+                    "delegate",
+                    "library",
+                ],
             );
             for query in [
                 json!({"action":"search","query":"reviewed"}),
