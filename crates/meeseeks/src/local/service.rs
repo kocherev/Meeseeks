@@ -372,6 +372,9 @@ impl Service {
                 Request::LibraryOwner { request, operation } => {
                     return self.library_owner(&mut store, request, operation).await;
                 }
+                Request::ComputerOwner { .. } => {
+                    anyhow::bail!("Update Core to inspect agent computers.")
+                }
                 Request::AgentSoul { agent, revision } => {
                     return Ok(serde_json::to_value(
                         store.profile.registry.soul(*agent, *revision).await?,

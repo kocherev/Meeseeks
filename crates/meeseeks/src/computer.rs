@@ -9,45 +9,13 @@ mod transport;
 use anyhow::{Context, Result, bail, ensure};
 use meeseeks_computer::{Files, Request, Response, VERSION, valid_name};
 use meeseeks_device::{AgentId, fingerprint};
-use serde::{Deserialize, Serialize};
 use turso::{Connection, transaction::TransactionBehavior};
 
 pub struct Workspace {
     db: Connection,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub struct FileInfo {
-    pub name: String,
-    pub bytes: usize,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub struct Status {
-    pub revision: i64,
-    pub files: Vec<FileInfo>,
-    pub last: Option<Receipt>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Running,
-    Committed,
-    Failed,
-    Cancelled,
-    Uncertain,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub struct Receipt {
-    pub agent: AgentId,
-    pub job: i64,
-    pub revision: i64,
-    pub phase: Phase,
-    pub status: Option<u8>,
-    pub at_ms: i64,
-}
+pub use meeseeks_device::computer::{FileInfo, Phase, Receipt, Status};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Abort {

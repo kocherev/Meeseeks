@@ -13,7 +13,7 @@ pub struct Query {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
-    #[serde(deserialize_with = "no_arguments")]
+    #[serde(deserialize_with = "crate::no_arguments")]
     Skills,
     SkillAudit {
         limit: usize,
@@ -22,7 +22,7 @@ pub enum Operation {
         expected_revision: i64,
         change: skills::Action,
     },
-    #[serde(deserialize_with = "no_arguments")]
+    #[serde(deserialize_with = "crate::no_arguments")]
     Connections,
     ConnectionAudit {
         limit: usize,
@@ -31,14 +31,6 @@ pub enum Operation {
         expected_revision: i64,
         change: connections::Action,
     },
-}
-
-// Serde otherwise ignores extra fields on internally tagged unit variants.
-fn no_arguments<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Empty {}
-    Empty::deserialize(input).map(|_| ())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -77,10 +69,7 @@ impl Operation {
     /// Core also checks the envelope before applying its own access and domain rules.
     pub fn validate(&self, request: &str) -> Result<()> {
         ensure!(
-            (1..=110).contains(&request.len())
-                && request
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+            crate::valid_request_id(request),
             "Invalid library request ID."
         );
         match self {
