@@ -1,22 +1,29 @@
-# Reminders
+# Schedule work
 
-Ask Chad or Sales in the chat where you want the message. You can close both apps after the confirmation.
+Ask the agent that should do the work. Chad and Sales each use their own conversation. Wait for confirmation, then close the apps. Core keeps time on the server.
 
 | Say | What to expect |
 | --- | --- |
 | “Remind me in ten minutes to stretch.” | A single confirmation in this chat and a message when the timer expires. |
 | “Every weekday at 9 am in London, remind me to check the inbox.” | A repeating reminder that follows the local clock. |
-| “What reminders do I have here?” | Only reminders in the current chat. |
+| “In ten minutes, summarize our latest decision.” | A new turn uses the conversation at the deadline. The reply appears here. |
+| “Every Friday at 4 pm in New York, write a short recap of this chat.” | The agent runs each Friday and posts its answer here. |
+| “Every two hours, list the open questions from this chat.” | One task per interval, starting two hours from acceptance. |
+| “What’s scheduled here?” | Active and paused schedules for this agent. |
 | “Pause that one.” · “Move it to Friday at 11 am New York time.” | The saved reminder changes. A paused entry stays paused. |
 | “Resume it.” · “Cancel it.” | The agent uses the existing reminder. It should ask which one if several match. |
 
 Use one change per message. If the time or reminder is unclear, the agent should ask for the missing detail. Models can misunderstand. Check the saved list before repeating an uncertain request. A second message with the same words is a new request.
 
-A relative delay starts when Core saves the reminder. For a time on the clock, specify the zone or set `MEESEEKS_TIME_ZONE` to an IANA name such as `America/New_York` in the **service** environment. Without a valid zone, the tool reports that the owner's zone is unknown. The clock on the server can differ from yours.
+A relative delay starts when Core saves the request. See [interval and five-field cron rules](triggers.md) for other options. For a time on the clock, specify the zone or set `MEESEEKS_TIME_ZONE` to an IANA name such as `America/New_York` in the **service** environment. Without a valid zone, the tool reports that the owner's zone is unknown. The clock on the server can differ from yours.
+
+## What an agent can use
+
+Each scheduled task is one Codex turn in the same thread. It sees the latest discussion and relevant approved notes in that agent’s scope. Tool access stays limited. It cannot schedule work, send an email, open a website or read a calendar. Ask for a result that the agent can produce from the information it has. No external memory search runs automatically.
 
 ## How it works
 
-A plain message from an updated client can use one [private tool](../crates/meeseeks/src/local/tools.rs) in the existing Codex turn. This requires a running service. Core checks the active thread, turn, original grant and device access. It picks the chat from the saved job. A list request gives the model the clock and this chat’s saved reminders. Only requested changes use the [shared scheduler](../crates/meeseeks/src/ledger/reminders.rs).
+A plain message from an updated client can use one [private tool](../crates/meeseeks/src/local/tools.rs) in the existing Codex turn. This requires a running service. Core checks the active thread, turn, original grant and device access. It picks the chat from the saved job. A list request gives the model the clock and this chat’s saved schedules. Only requested changes use the [shared scheduler](../crates/meeseeks/src/ledger/reminders.rs).
 
 The [ledger](../crates/meeseeks/src/ledger/reminders/chat.rs) saves a change and its receipt together. A retried call returns the saved result even if its tool call ID changes. If the model loses the reply after the write, Core can finish the original job from the receipt. It puts interrupted work with no confirmed result on hold. Stopping the reply cannot undo a saved change. Ask to cancel the reminder if needed.
 
@@ -24,7 +31,7 @@ Use plain text without files. Update both clients and Core. Messages already in 
 
 ## Command compatibility
 
-Older clients can still use these commands with a compatible service. Commands go straight to Core and require no model.
+These commands manage message reminders only. They go straight to Core and require no model. Ask the agent in plain language to manage tasks.
 
 | Send | Result |
 | --- | --- |
@@ -38,15 +45,17 @@ Older clients can still use these commands with a compatible service. Commands g
 
 Use a whole number with `s`, `m`, `h` or `d` for a delay of up to 366 days. A day is 24 hours. For a repeating reminder, use a 24-hour clock and an IANA time zone. Weekday names run from `mon` through `sun`. The first occurrence of a repeated hour wins. A missing hour moves forward by the clock change. One-time confirmations use UTC.
 
-Keep the message to a single line of at most 512 UTF-8 bytes without attachments. Each chat can have 32 reminders, including paused ones. Cancel a reminder to free a slot. If a paused one-time reminder has expired, cancel it and set a new one.
+Keep the message to a single line of at most 512 UTF-8 bytes without attachments. Each chat can have 32 schedules, including paused ones. Cancel a reminder to free a slot. If a paused one-time reminder has expired, cancel it and set a new one.
 
 ## Delivery and recovery
 
 Core must be running. You may close both apps. Wait for a confirmation before relying on the time. A device can queue a message offline. An absolute time that has already passed when Core receives the command needs a new time.
 
-Core saves the message and advances the next due time in one transaction. A service restart catches up once per overdue series. Resuming a paused series skips missed dates. Restoring a backup pauses all reminders for review. Check each chat with `/remind list` before resuming.
+Core saves a reminder delivery or queues a task together with the next deadline. One schedule can have only one pending or running task. The agent handles owner messages before waiting tasks. A long turn can delay the next task. Missed occurrences coalesce into one run. Pausing or cancelling a waiting task prevents it from starting. An edit to its text keeps its place in line.
 
-The due message appears once in its chat. Each device that opted into [notifications](notifications.md) can receive a generic alert. Alerts can arrive late or fail. Open the chat to check the saved message. A conversational request uses Codex. A command or a due delivery uses no model turn and sends no text to the memory index. A delivery displays saved text. It cannot start work.
+If a task fails, gets stopped or loses access, Core pauses the schedule. It also pauses a series if it cannot find the next time. Review an interrupted run before trying again. Core never retries an uncertain outcome on its own. Change an expired one-time task to a future time before resuming it. A restored backup leaves all schedules paused.
+
+A due reminder posts saved text without using Codex. A task uses the agent when due, with a five-minute limit. The result and each failure are available in the job history. Each device that opted into [notifications](notifications.md) can get a generic alert when a result is ready. Delivery can be late or fail. Open the chat to check the saved result.
 
 ## Verify with the terminal
 
@@ -64,4 +73,4 @@ m=target/debug/meeseeks
 
 Both commands return the same receipt. After the due time, run `"$m" jobs` again. Check for one delivery in Sales. `"$m" status` shows enabled and paused counts without the messages.
 
-Run `cargo test --locked -p meeseeks --test reminders --test restart` for offline submission, two clients, duplicate receipts, clock rollback and interrupted storage. The [restore drill](operations.md) checks that a backup cannot reactivate a reminder.
+Run `cargo test --locked -p meeseeks --test automations --test reminders --test restart` for offline submission, two clients, duplicate receipts, clock rollback and interrupted storage. The [restore drill](operations.md) checks recovery from a stopped backup.

@@ -7,6 +7,7 @@ use tokio::sync::watch;
 #[derive(Clone)]
 pub(super) struct Active {
     pub id: i64,
+    pub task_device: Option<String>,
     pub cancel: watch::Sender<bool>,
     binding: Arc<OnceLock<(String, String)>>,
     text: watch::Sender<String>,
@@ -19,6 +20,7 @@ impl Active {
         (
             Self {
                 id,
+                task_device: None,
                 cancel,
                 binding: Arc::default(),
                 text: watch::channel(String::new()).0,

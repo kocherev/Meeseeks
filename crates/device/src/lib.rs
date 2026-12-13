@@ -132,6 +132,8 @@ pub enum Request {
         reminder: Option<bool>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reminder_tools: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        task_tools: bool,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
@@ -216,7 +218,7 @@ impl Request {
         prompt: String,
         image: Option<String>,
     ) -> Self {
-        Self::queued(agent, request, prompt, image, true, true)
+        Self::queued(agent, request, prompt, image, true, reminder::SCHEDULES)
     }
 
     fn queued(
@@ -225,14 +227,17 @@ impl Request {
         prompt: String,
         image: Option<String>,
         allow_lookup: bool,
-        allow_reminder: bool,
+        grant: i64,
     ) -> Self {
+        let allow_reminder = matches!(grant, reminder::MESSAGES | reminder::SCHEDULES);
+        let chat = image.is_none() && reminder::chat(&prompt);
         // Unknown fields also protect a client if the server rolls back after sync.
         Self::Submit {
             recall: recall::question(&prompt).map(|_| allow_lookup),
             archive_review: batch::retired(&prompt),
             reminder: reminder::body(&prompt).map(|_| allow_reminder),
-            reminder_tools: allow_reminder && image.is_none() && reminder::chat(&prompt),
+            reminder_tools: allow_reminder && chat,
+            task_tools: grant == reminder::SCHEDULES && chat,
             agent,
             request,
             prompt,

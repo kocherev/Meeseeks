@@ -121,7 +121,13 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
     let info = rpc("tools/list", json!({}));
     assert_eq!(info["tools"].as_array().unwrap().len(), 1);
     assert_eq!(info["tools"][0]["name"], "reminders");
-    let create = json!({"action":"create","when":"in 10m","message":"Stretch"});
+    let create = match turn {
+        "brief" => json!({"action":"task","when":"in 10m","message":"Write the brief."}),
+        "weeklycheck" => {
+            json!({"action":"task","when":"cron 0 8 * * 5 America/New_York","message":"Write the weekly brief."})
+        }
+        _ => json!({"action":"create","when":"in 10m","message":"Stretch"}),
+    };
     let mut invoke = |thread: &str, turn: &str, args: &Value| {
         rpc(
             "tools/call",
@@ -137,7 +143,7 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
     forged["agent"] = json!("sales");
     assert_eq!(invoke(thread, turn, &forged)["isError"], true);
     let first = invoke(thread, turn, &create);
-    if turn == "stretch" {
+    if matches!(turn, "stretch" | "brief" | "weeklycheck") {
         assert_ne!(first["isError"], true);
         assert!(
             first["content"][0]["text"]
@@ -151,6 +157,113 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
     }
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+// Generate real tool calls with the same process boundary as a Codex turn.
+// A stopped server lets us move the deadlines without depending on test speed.
+pub(super) fn tasks() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
+    let server = serve(home);
+    let phone = home.join("phone");
+    let dir = phone.to_str().unwrap();
+    let owner = query(home, &["pair", dir]);
+    run(home, &["device", dir, "sync"]);
+    run(
+        home,
+        &["device", dir, "queue", "--agent", "sales", "weeklycheck"],
+    );
+    run(home, &["device", dir, "sync"]);
+    run(home, &["wait", "1"]);
+    run(home, &["submit", "brief"]);
+    run(home, &["wait", "2"]);
+    run(home, &["submit", "--agent", "sales", "brief"]);
+    run(home, &["wait", "3"]);
+    assert_eq!(query(home, &["status"])["reminders"]["enabled"], 3);
+    memory::put(home, "chad", "brief", "NEW_CHAD_NOTE");
+    memory::put(home, "sales", "brief", "NEW_SALES_NOTE");
+    run(home, &["revoke", owner["id"].as_str().unwrap()]);
+    drop(server);
+    due_now(home);
+    let server = serve(home);
+    until(|| {
+        let jobs = query(home, &["jobs"]);
+        let rows = jobs.as_array().unwrap();
+        rows.len() == 6
+            && rows
+                .iter()
+                .all(|job| matches!(job["status"].as_str(), Some("complete" | "failed")))
+    });
+    let jobs = query(home, &["jobs"]);
+    let mut completed = vec![];
+    let mut revoked = 0;
+    for item in jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|j| j["request"].as_str().unwrap().starts_with("reminder:task:"))
+    {
+        let job = query(home, &["job", &item["id"].to_string()]);
+        let output = job["output"].as_str().unwrap().trim();
+        if job["status"] == "failed" {
+            assert_eq!(job["agent"], "sales");
+            assert!(output.contains("no longer paired"));
+            revoked += 1;
+        } else {
+            assert_eq!(
+                output,
+                if job["agent"] == "sales" {
+                    "sales answered result"
+                } else {
+                    "answered result"
+                }
+            );
+            completed.push(job["agent"].as_str().unwrap().to_owned());
+        }
+    }
+    completed.sort();
+    assert_eq!(completed, ["chad", "sales"]);
+    assert_eq!(revoked, 1);
+    assert_eq!(
+        query(home, &["status"])["reminders"],
+        json!({"enabled":0,"paused":1})
+    );
+    drop(server);
+    let _server = serve(home);
+    assert_eq!(query(home, &["jobs"]), jobs);
+    for log in ["sends", "sends-sales"] {
+        assert_eq!(
+            fs::read_to_string(home.join(log))
+                .unwrap()
+                .lines()
+                .filter(|s| *s == "result")
+                .count(),
+            1
+        );
+    }
+    println!(
+        "Each agent completed one due turn in its own thread. No recursive call, replay or use of a revoked device."
+    );
+}
+
+fn due_now(home: &Path) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = turso::Builder::new_local(home.join("core.db").to_str().unwrap())
+                .build()
+                .await
+                .unwrap();
+            db.connect()
+                .unwrap()
+                .execute("UPDATE reminders SET due=1000", ())
+                .await
+                .unwrap();
+        });
 }
 
 pub(super) fn check() {

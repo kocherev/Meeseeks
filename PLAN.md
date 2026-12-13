@@ -2,7 +2,7 @@
 
 **Direction · 13 December 2026** · Talk to an agent in ordinary language. It can answer, ask for a missing detail or use an authorized tool. Chad is the default. A person can use Meeseeks for personal matters, for work or for both. No company setup, specialist or command syntax is required.
 
-Core can set and manage [reminders in chat](docs/scheduling.md). [Legacy reviews](docs/qualification.md) remain available for reference. The private pilot needs a separate [device check](docs/NEXT.md).
+Core can [deliver reminders and run scheduled tasks](docs/scheduling.md) in any agent’s chat. [Legacy reviews](docs/qualification.md) remain available for reference. The private pilot needs a separate [device check](docs/NEXT.md).
 
 ## What belongs where
 
@@ -17,7 +17,7 @@ Core can set and manage [reminders in chat](docs/scheduling.md). [Legacy reviews
 
 1. **Complete · Retire the lead demo.** Core no longer runs `/qualify`. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
 2. **Implemented locally · Let Codex act in an existing chat.** Use one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
-3. **Run scheduled work in every agent’s chat.** Let a person ask for a one-time task or a recurring automation. At the deadline, the selected agent does the work and returns the result. A reminder still delivers saved text. An approved script can run without a model. Use the same clock, permissions, job history and delivery path for all agents. See [the execution plan](#scheduled-work).
+3. **In progress · Run scheduled work in every agent’s chat.** Let a person ask for a one-time task or a recurring automation. At the deadline, the selected agent does the work and returns the result. A reminder still delivers saved text. An approved script can run without a model. Use the same clock, permissions, job history and delivery path for all agents. See [the execution plan](#scheduled-work).
 4. **Make agents configurable.** Replace the [fixed pair](crates/device/src/agent.rs) with stable IDs and editable names, instructions and permissions. Preserve existing IDs, chats, drafts, jobs and alert destinations. Scope the thread, workspace and memory to the owner, agent and personal or shared space. Never reuse a personal thread for shared work. Prove a third agent can be added and renamed without changing product code.
 5. **Use memory through conversation.** Let the owner ask an agent to remember, find, correct, share or forget a fact. Default to private. Sharing requires an explicit audience. Preserve existing shared notes within their original scope. Test conflicting facts for the same agent in two spaces and for two agents in one space.
 6. **Let agents ask each other for help.** Either authorized agent can ask or reply. Link the request and reply in the existing job ledger. Send only the question and permitted context. A peer gains no access to the sender's history or permissions. Test cancellation, duplicate delivery, restart and limits on repeated exchanges. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) can handle temporary work within a turn. Named peers need their own persistent identity.

@@ -35,6 +35,21 @@ struct Store {
     stopping: Option<UnixStream>,
 }
 
+impl Store {
+    async fn revoke(&self, id: &str) -> Result<Value> {
+        let result = self.devices.revoke(id).await?;
+        // The worker may be opening its conversation between claim and turn/start.
+        for active in self
+            .active
+            .values()
+            .filter(|a| a.task_device.as_deref() == Some(id))
+        {
+            active.cancel.send_replace(true);
+        }
+        Ok(result)
+    }
+}
+
 struct Service {
     hindsight: Option<hindsight::Client>,
     indexing: Mutex<()>,
@@ -289,7 +304,6 @@ impl Service {
                 }
                 Request::Logout => {
                     let result = store
-                        .devices
                         .revoke(device.context("Logout requires a paired device.")?)
                         .await?;
                     self.changed.send_replace(());
@@ -298,7 +312,7 @@ impl Service {
                 Request::Pair { id } => return store.devices.pair(id).await,
                 Request::Devices => return store.devices.list().await,
                 Request::Revoke { id } => {
-                    let result = store.devices.revoke(id).await?;
+                    let result = store.revoke(id).await?;
                     self.changed.send_replace(());
                     return Ok(result);
                 }
@@ -315,6 +329,7 @@ impl Service {
                     if let Some(active) = store.active.values().find(|a| a.id == *id) {
                         active.cancel.send_replace(true);
                     } else if store.ledger.cancel_queued(*id).await? {
+                        self.reminders.notify_one();
                         self.changed.send_replace(());
                     } else {
                         let job = store.ledger.get(*id).await?.context("Unknown job.")?;
@@ -375,6 +390,7 @@ impl Service {
                     recall,
                     reminder,
                     reminder_tools,
+                    task_tools,
                 } => {
                     use meeseeks_device::recall::{question, valid_question};
                     ensure!(
@@ -397,11 +413,15 @@ impl Service {
                         "Use a request ID with up to 128 letters, digits, dots, underscores or hyphens."
                     );
                     ensure!(prompt.len() < REQUEST_LIMIT, "Message too large.");
+                    ensure!(
+                        !task_tools || *reminder_tools,
+                        "Tasks require an updated chat."
+                    );
                     let job = if *reminder_tools {
                         ensure!(image.is_none(), "Reminder tools require plain text.");
                         store
                             .ledger
-                            .accept_chat(*agent, request, prompt, device)
+                            .accept_chat(*agent, request, prompt, device, *task_tools)
                             .await?
                     } else if *reminder == Some(true) {
                         let job = store
@@ -569,6 +589,11 @@ impl Service {
             }
             let time = jiff::Timestamp::now().as_millisecond();
             let due = match store.ledger.poll_reminders(time).await? {
+                ReminderPoll::Queued(agent) => {
+                    self.work[&agent].notify_one();
+                    self.changed.send_replace(());
+                    continue;
+                }
                 ReminderPoll::Delivered => {
                     store.push.wake();
                     self.changed.send_replace(());
@@ -599,8 +624,26 @@ impl Service {
                 self.work[&agent].notified().await;
                 continue;
             };
+            let task = if job.request.starts_with(meeseeks_device::reminder::TASK) {
+                let task = store.ledger.task(job.id).await?;
+                if let Some(device) = &task.device
+                    && !store.devices.active(device).await?
+                {
+                    store.ledger.finish(
+                        job.id, "failed",
+                        "The device that scheduled this task is no longer paired. Review the paused task on a paired device."
+                    ).await?;
+                    store.push.wake();
+                    self.changed.send_replace(());
+                    continue;
+                }
+                Some(task)
+            } else {
+                None
+            };
             let (mut active, cancel) = Active::start(job.id);
-            if meeseeks_device::recall::question(&job.prompt).is_some() {
+            active.task_device = task.as_ref().and_then(|task| task.device.clone());
+            if task.is_some() || meeseeks_device::recall::question(&job.prompt).is_some() {
                 active.withhold();
             }
             let image = if job.has_image {
@@ -637,8 +680,17 @@ impl Service {
                         image: image.as_deref(),
                         schema: None,
                     };
-                    self.execute(&mut state, runtime, input, active, cancel)
-                        .await
+                    let turn = self.execute(&mut state, runtime, input, active, cancel);
+                    if task.is_none() {
+                        turn.await
+                    } else if let Ok(result) = timeout(Duration::from_secs(300), turn).await {
+                        result
+                    } else {
+                        if let Some(stalled) = runtime.take() {
+                            let _ = stalled.shutdown().await;
+                        }
+                        ("attention","The task took over five minutes. Check the result before trying again.".into())
+                    }
                 }
             };
             let mut store = self.store.lock().await;
@@ -651,6 +703,15 @@ impl Service {
                     status = "failed";
                     output = meeseeks_device::recall::EMPTY.to_owned();
                 }
+            }
+            if let Some(task) = task {
+                if status == "complete" && task.held {
+                    output.push_str(&format!(
+                        "\nI paused task {}. I couldn’t find its next time.",
+                        task.schedule
+                    ));
+                }
+                self.reminders.notify_one();
             }
             store.ledger.finish(job.id, status, &output).await?;
             if status == "failed" && store.active.get(&agent).is_some_and(|a| *a.cancel.borrow()) {
