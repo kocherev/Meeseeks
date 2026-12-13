@@ -87,7 +87,7 @@ impl Gate {
             }
             "memories/recall" => {
                 let query = body["query"].as_str().ok_or(Code::BAD_REQUEST)?;
-                if !valid_question(query) || body != recall_payload(query) {
+                if !valid_question(query) || body != recall_payload(query, GATE_BUDGET) {
                     return Err(Code::BAD_REQUEST);
                 }
                 let ids = self
@@ -138,7 +138,7 @@ mod tests {
 
     async fn recall(gate: &Gate, bank: &str) -> Result<String> {
         let (mut caller, relay) = io::duplex(2048);
-        let body = recall_payload("Which currency?").to_string();
+        let body = recall_payload("Which currency?", GATE_BUDGET).to_string();
         let wire = format!(
             "POST /v1/default/banks/{bank}/memories/recall HTTP/1.1\r\nHost: test\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()

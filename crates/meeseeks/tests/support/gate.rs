@@ -87,12 +87,13 @@ pub(super) async fn check() {
         send(&file, &search, 200).await,
         json!({"results":[{"document_id":DOC}]})
     );
+    // Older Core installations send the same private request. The gate can look
+    // past older versions while still returning only IDs.
+    let mut upstream = query.clone();
+    upstream["max_tokens"] = json!(1024);
     assert_eq!(
         *index.calls.lock().unwrap(),
-        [
-            (BANK.to_owned(), note.clone()),
-            (BANK.to_owned(), query.clone())
-        ]
+        [(BANK.to_owned(), note.clone()), (BANK.to_owned(), upstream)]
     );
 
     send(&file, &write.replace("-sales", "-chad"), 403).await;

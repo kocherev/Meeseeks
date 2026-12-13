@@ -111,6 +111,8 @@ On a dedicated [Hindsight 1.3.0 server](https://hindsight.ai/oss/developer/confi
 
 Core skips banks with no eligible notes for this agent. It keeps exact topic matches first. For each bank it checks the returned IDs against current, confirmed local text. It alternates the eligible results, starting with the agent, so shared decisions have room too. Remote prose, other roles, old versions and overridden company notes cannot fill the three slots. If either search fails or reaches its one-second deadline, Core returns local matches without waiting for the other bank. Changing the URL or token requires fresh indexing for that destination.
 
+The direct Hindsight client and an updated gate request up to 1,024 tokens of ranked candidates per bank. The private socket request keeps its older shape so a previous gate still works at its smaller candidate limit. A large number of retired versions can still crowd out a current match. Try the exact local topic when needed. Core checks document IDs before supplying up to three current notes to the model. Raising the candidate limit leaves the model’s note allowance unchanged.
+
 The owner's `memory search` command previews the candidates without this model check. Use it to inspect the ranking separately from the final reply.
 
 Editing or retiring a note blocks retrieval of the old revision. It does not delete copies in Hindsight, connected providers, earlier chats or backups. Manage those separately. Keep indexing disabled on restored test copies.

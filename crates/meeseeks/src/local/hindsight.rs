@@ -9,6 +9,11 @@ use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path, time::Dur
 pub(super) mod gate;
 
 const RESPONSE_LIMIT: usize = 64 * 1024;
+// A private gate checks the exact Core payload, including on older installations.
+const GATE_BUDGET: usize = 256;
+// Hindsight can rank many superseded IDs before the current revision. This only
+// widens candidate retrieval. Model input and the response byte cap stay fixed.
+const RANKING_BUDGET: usize = 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +29,7 @@ pub struct Client {
     http: reqwest::Client,
     origin: String,
     pub destination: String,
+    recall_budget: usize,
     pub chat_queries: bool,
 }
 
@@ -62,8 +68,8 @@ fn index_payload(document: &str, text: &str) -> Value {
     json!({"items":[{"content":text,"document_id":document,"update_mode":"replace"}],"async":false})
 }
 
-fn recall_payload(query: &str) -> Value {
-    json!({"query":query,"budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}})
+fn recall_payload(query: &str, budget: usize) -> Value {
+    json!({"query":query,"budget":"low","max_tokens":budget,"trace":false,"include":{"entities":null}})
 }
 
 impl Client {
@@ -135,6 +141,11 @@ impl Client {
         Ok(Self {
             http,
             destination,
+            recall_budget: if config.url.starts_with("unix://") {
+                GATE_BUDGET
+            } else {
+                RANKING_BUDGET
+            },
             origin: origin.to_owned(),
             chat_queries: config.chat_queries,
         })
@@ -195,7 +206,7 @@ impl Client {
 
     pub async fn recall(&self, bank: &str, query: &str) -> Result<Vec<String>> {
         ensure!(bounded(query), "Invalid memory query.");
-        let payload = recall_payload(query);
+        let payload = recall_payload(query, self.recall_budget);
         let page = self
             .post(bank, "/recall", payload, Duration::from_secs(1))
             .await?;
@@ -306,7 +317,8 @@ mod tests {
         meeseeks_device::save_private(&file, &json!({"url":url,"token":"fixture-only"}))?;
         let client = Client::open(&file, &profile)?;
         let listener = tokio::net::UnixListener::bind(&socket)?;
-        let app = Router::new().fallback(post(|uri: Uri, headers: HeaderMap| async move {
+        let app = Router::new().fallback(post(|uri: Uri, headers: HeaderMap, Json(body):Json<Value>| async move {
+            assert_eq!(body,json!({"query":"Explicit","budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}}));
             assert_eq!(headers[AUTHORIZATION], "Bearer fixture-only");
             assert_eq!(
                 uri.path(),
@@ -363,7 +375,7 @@ mod tests {
                 assert_eq!(uri.path(), format!("{base}/recall"));
                 assert_eq!(
                     body,
-                    json!({"query":"Explicit","budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}})
+                    json!({"query":"Explicit","budget":"low","max_tokens":1024,"trace":false,"include":{"entities":null}})
                 );
                 Json(
                     json!({"results":[{"document_id":DOC,"text":"Remote prose"},{"document_id":null},{"document_id":DOC}]}),
