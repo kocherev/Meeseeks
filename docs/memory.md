@@ -1,6 +1,32 @@
-# Approved notes
+# Conversational memory
 
-The owner can give Chad and Sales a few facts to use across conversations. Use `company` for a shared decision. Use an agent ID such as `chad` or `sales` for a fact specific to that role. Chat, reactions and model output never approve a note.
+Core keeps one private notebook for the owner. Each agent has its own facts. A named share makes one fact visible to another agent. A company entry applies across the profile. Each paired owner device can inspect all agents. Hindsight can rank individually approved revisions. There is no separate writable `MEMORY.md`.
+
+## Try it in chat
+
+Use these examples with a paired 0.0.11 client and Core. Older messages keep their original permissions.
+
+1. Tell Chad “Please turn on automatic memory for this chat.” This choice applies to Chad on all paired devices. Capture starts off for all agents, including on upgrade.
+2. Say “We now quote in euros for Acme.” The current turn can propose the rule without a request to remember it. Check the confirmation. “What if we quoted in euros?” and “Use euros for this quote only” should leave the notebook unchanged.
+3. Ask “What do you remember about Acme quotes? Tell me the original source and who can see this memory.” Verify the wording, date when known and audience.
+4. With an existing specialist called Alex, ask “Share the Acme quoting currency memory with Alex.” Ask Alex about the currency. Then tell Chad “Stop sharing the Acme currency memory with Alex.” Ask Alex again in the same chat and after restarting. The revoked memory should be unavailable.
+5. Say “Actually, we now quote in pounds for Acme.” Inspect the new private version. “Undo that memory change” restores a prior eligible version.
+6. Say “Turn off automatic memory.” This leaves saved facts intact. You can still say “Remember that I prefer morning meetings” or “Forget my saved memory about the currency we use to quote Acme.”
+
+Core checks the source of each proposed save. A short, complete statement can appear before a separate task such as “Can you summarize the new policy?” One owner message can make one memory change. Core can decline ambiguous wording, incomplete quotes, multiple decisions, sensitive content, attachments and temporary exceptions. Detection is conservative and works best in English. Ask what was saved if you need a record. A chat acknowledgement by itself does not prove a write.
+
+Forgetting removes saved text and source excerpts from the notebook. It leaves the audit trail, visible conversation, earlier backups and any provider copies. When a fact is forgotten or sharing ends, Core rotates the model context for each agent that lost access, including any running turn. Older messages in **that agent’s chat** stay visible to the owner but are excluded from the model’s history search. This can also remove unrelated context. Other agents retain their own conversations and eligible memories. An existing user-authored instruction, routine, independent copy or later message can still provide the same information.
+
+## Inspect settings and receipts
+
+Use `meeseeks memory settings chad`, `meeseeks memory visible chad` and `meeseeks memory history chad acme-currency` with the actual topic key. A new setting has revision zero. To enable it from the terminal run `meeseeks memory capture chad 0 on`. Supply the latest revision to turn it off. To change a fact, pipe a single action to the owner command. This example assumes an existing Sales agent and topic revision 1.
+
+```sh
+printf '%s\n' '{"action":"share","key":"acme-currency","expected_revision":1,"recipient":"sales"}' |
+    meeseeks memory apply chad share-currency-1
+```
+
+Reuse a request ID only to retry the same action. A changed revision requires a fresh decision. For a page of ten results, pass `{"action":"list","offset":0}` or `{"action":"history","key":"acme-currency","offset":0}` to the same command. Use the returned `next` offset while present. For the native session contract see [connectivity](connectivity.md#memory-controls).
 
 ## Save a decision
 
@@ -31,9 +57,9 @@ An exact retry returns the same revision. A delayed edit cannot replace a newer 
 
 ## Private memory in Core
 
-The [Notebook API](../crates/meeseeks/src/memory/changes.rs) keeps a revision history in the profile database. The commands above still work. Automatic proposals and named sharing require a service or client that uses the new API. Opening an older installation imports each current revision once, leaves unknown dates and sources blank and keeps automatic capture off.
+The [Notebook API](../crates/meeseeks/src/memory/changes.rs) keeps a revision history in the profile database. The commands above also work with imported profiles. Opening an older installation imports each current revision once, leaves unknown dates and sources blank and keeps automatic capture off.
 
-Each agent has its own capture setting. Enabling it allows proposals for durable preferences, decisions, business rules and commitments. It grants no access to Hindsight. The service must verify the source message, its agent, and any named recipient against the active profile. It supplies the job, date and permission version from that request. Core rejects an automatic write if permission changed before the write, including after an off/on cycle.
+Each agent has its own capture setting. Enabling it allows proposals for durable preferences, decisions, business rules and commitments. It grants no access to Hindsight. The service verifies the source message, agent and named recipient against the active profile. It supplies the job, date and permission version from that request. Core rejects an automatic write if permission changed before the write, including after an off/on cycle.
 
 | Operation | Effect |
 | --- | --- |
@@ -54,9 +80,9 @@ Each change creates a new document ID. A pending result must still match the cur
 - For the same topic, the agent’s own note takes priority, followed by a named share and then a company note. Only one agent can share a given topic with the same recipient at a time. Retiring an override restores the next eligible fact. Longer matches come first. Ties follow the order of the question.
 - Core selects up to three notes. The context it adds, including the JSON and instructions, fits in 1,536 bytes. A note that cannot fit is skipped. Without a match, the model gets the original message.
 - [Archived reviews](qualification.md) never trigger memory searches.
-- The service keeps approved notes in the profile database. Notes have no device API. A reply can quote a fact, and every paired device can read both chat histories. Use separate installations for different owners. Never store passwords or credentials here.
+- The service keeps approved notes in the profile database. A paired owner can use the memory API to inspect or edit entries. A reply can quote a fact. Use separate installations for different owners. Never store passwords or credentials here.
 
-Run `cargo test --locked -p meeseeks --test memory --test memory_changes` for selection, permission changes, failed writes, replay and restart. The restart test checks both agents and device access. The [restore drill](operations.md) compares each set of notes after an encrypted restore.
+Run `cargo test --locked -p meeseeks --test memory --test memory_changes --test memory_admission` for selection, permission changes, failed writes, replay and restart. The restart test checks both agents and device access. The [restore drill](operations.md) compares each set of notes after an encrypted restore.
 
 ## Ask for a note in chat
 

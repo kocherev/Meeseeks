@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-pub const PROFILE_FORMAT: u32 = 8;
+pub const PROFILE_FORMAT: u32 = 9;
 
 pub struct Profile {
     pub home: PathBuf,

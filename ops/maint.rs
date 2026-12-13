@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FORMAT: &[u8] = b"8\n";
+const FORMAT: &[u8] = b"9\n";
 
 fn require(valid: bool, message: &str) -> Result<()> {
     if !valid {
@@ -51,7 +51,7 @@ fn compatible_profile(profile: &Path) -> Result<()> {
         meta.is_file()
             && meta.nlink() == 1
             && meta.len() <= 12
-            && matches!(fs::read(marker)?.as_slice(), b"7\n" | FORMAT),
+            && matches!(fs::read(marker)?.as_slice(), b"7\n" | b"8\n" | FORMAT),
         "Unsupported profile format. Use the matching release.",
     )
 }
