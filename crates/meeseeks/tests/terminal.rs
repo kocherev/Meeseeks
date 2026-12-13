@@ -145,8 +145,8 @@ fn opening_a_format_nine_profile_marks_it_for_linked_jobs() {
     assert!(advertised.status.success());
     let version = std::str::from_utf8(&advertised.stdout).unwrap().trim();
     assert!(
-        version.parse::<u32>().unwrap() >= 10,
-        "Format 9 workers cannot resume linked work."
+        version.parse::<u32>().unwrap() >= 12,
+        "Earlier workers cannot check a queued computer grant or recover its files."
     );
     assert_eq!(std::fs::read(&marker).unwrap(), b"9\n");
     for _ in 0..2 {

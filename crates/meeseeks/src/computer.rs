@@ -1,6 +1,7 @@
 //! A single-use computer run belongs to one running ledger job. Core supplies
 //! the authenticated agent and rechecks the device and grant before committing.
 mod store;
+pub(crate) use store::install_runs;
 #[cfg(test)]
 mod tests;
 #[cfg(unix)]
@@ -9,44 +10,19 @@ mod transport;
 use anyhow::{Context, Result, bail, ensure};
 use meeseeks_computer::{Files, Request, Response, VERSION, valid_name};
 use meeseeks_device::{AgentId, fingerprint};
-use serde::{Deserialize, Serialize};
 use turso::{Connection, transaction::TransactionBehavior};
 
 pub struct Workspace {
     db: Connection,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub struct FileInfo {
-    pub name: String,
-    pub bytes: usize,
-}
+pub use meeseeks_device::computer::{FileInfo, Phase, Receipt, Status};
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub struct Status {
+/// Availability describes the socket's configuration. The worker can still fail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Installation {
+    pub available: bool,
     pub revision: i64,
-    pub files: Vec<FileInfo>,
-    pub last: Option<Receipt>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Running,
-    Committed,
-    Failed,
-    Cancelled,
-    Uncertain,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub struct Receipt {
-    pub agent: AgentId,
-    pub job: i64,
-    pub revision: i64,
-    pub phase: Phase,
-    pub status: Option<u8>,
-    pub at_ms: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +47,8 @@ pub struct Ticket {
 pub struct Dispatch {
     nonce: String,
     request: Request,
+    #[cfg(unix)]
+    endpoint: Option<String>,
 }
 
 /// The reservation key stays inside Core. The worker cannot choose the
@@ -109,6 +87,15 @@ impl Dispatch {
 }
 
 impl Workspace {
+    /// Core compares this revision before granting, reserving and committing a run.
+    pub async fn installation(&self) -> Result<Installation> {
+        #[cfg(target_os = "linux")]
+        let probe = async { transport::endpoint().await.ok() };
+        #[cfg(not(target_os = "linux"))]
+        let probe = std::future::ready(None);
+        self.observe(probe).await
+    }
+
     /// The local owner can inspect an active agent without starting a turn.
     pub async fn status(&self, agent: AgentId) -> Result<Status> {
         self.describe(agent, None).await
@@ -167,7 +154,8 @@ impl Workspace {
         store::recent(&self.db, agent, None, limit).await
     }
 
-    /// Persist the reservation before handing out a copy of the agent's files.
+    /// Persist the reservation and pin the last observed endpoint. Call
+    /// installation under the same profile lock before requesting a dispatch.
     pub async fn prepare(
         &mut self,
         agent: AgentId,
@@ -213,6 +201,8 @@ impl Workspace {
             let work = Dispatch {
                 nonce: ticket.nonce.clone(),
                 request,
+                #[cfg(unix)]
+                endpoint: store::installation(&tx).await?.1,
             };
             Ok(Prepared::Dispatch { ticket, work })
         }

@@ -126,6 +126,12 @@ Keep one versioned library of [skills](https://learn.chatgpt.com/docs/build-skil
 
 Verify source, version, licence and requested access before installation. Require approval for new trust or access. A skill cannot grant a connection or permission. Keep credentials outside prompts. Recheck access on every call, including routines and delegated jobs. Test retries, conflicting versions, failed installs and removal while in use.
 
+## Independent computers
+
+See [using an agent computer](docs/computers.md#use-in-chat) and the [paired client contract](docs/connectivity.md#skills-connections-and-computer-access). One ordinary chat message can authorize one short offline job on that agent’s files. Each invocation starts a fresh restricted Linux process. Only a successful commit replaces the saved files. The paired owner can inspect status, receipts and individual files. Stop, access changes, loss of the local caller and worker failure prevent a late result from replacing the last good state.
+
+The pilot can run without the optional worker. Keep the worker off until its installation and isolation checks pass on the approved host. The guest has no host shell or network. Web access, arbitrary software installation, a persistent desktop and unattended computer jobs are outside this release.
+
 ## Limits
 
 Keep [connectivity and recovery](docs/connectivity.md) as release checks for every step. Preserve queued work and reconcile uncertain effects before any retry. Keep one owner per installation. Defer business workflows, shared hosting, billing and public distribution. Before release, check licensing, private dependencies, data isolation, restore, rollback and access revocation.

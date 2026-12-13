@@ -1,5 +1,5 @@
 use crate::{
-    computer::{Abort, Phase, Prepared, Ticket, Workspace},
+    computer::{Abort, Installation, Phase, Prepared, Ticket, Workspace},
     ledger::Ledger,
     roster::{ProfileSeed, Registry},
 };
@@ -21,6 +21,115 @@ async fn setup(db: &Database) -> Result<(Ledger, Registry, Workspace)> {
     let ledger = Ledger::open(db.connect()?).await?;
     let registry = Registry::open(db.connect()?, ProfileSeed::Legacy, "Test").await?;
     Ok((ledger, registry, Workspace::open(db.connect()?).await?))
+}
+
+async fn inspect(store: &Workspace, endpoint: Option<&str>) -> Result<Installation> {
+    store
+        .observe(async { endpoint.map(meeseeks_device::fingerprint) })
+        .await
+}
+
+#[tokio::test]
+async fn installation_tracks_replacements_outages_and_returns_across_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("profile.db");
+    let path = path.to_str().unwrap();
+    {
+        let db = Builder::new_local(path).build().await?;
+        let (mut ledger, _, mut store) = setup(&db).await?;
+        let absent = inspect(&store, None).await?;
+        assert_eq!(
+            absent,
+            Installation {
+                available: false,
+                revision: 0
+            }
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(store.installation().await?, absent);
+        let job = start(&mut ledger, Chad, "offline").await?;
+        let Prepared::Dispatch { ticket, work } = store.prepare(Chad, job, 0, "fixture").await?
+        else {
+            panic!("Missing reservation")
+        };
+        assert!(work.run().await.is_err());
+        store.abort(&ticket, Abort::Uncertain).await?;
+        assert_eq!(
+            inspect(&store, Some("first")).await?,
+            Installation {
+                available: true,
+                revision: 1
+            }
+        );
+        assert!(matches!(
+            store.prepare(Chad, job, 0, "fixture").await?,
+            Prepared::Replay(_)
+        ));
+    }
+    let db = Builder::new_local(path).build().await?;
+    let (_, _, store) = setup(&db).await?;
+    for (endpoint, revision) in [
+        (Some("first"), 1),
+        (Some("second"), 2),
+        (None, 3),
+        (None, 3),
+        (Some("second"), 4),
+    ] {
+        assert_eq!(
+            inspect(&store, endpoint).await?,
+            Installation {
+                available: endpoint.is_some(),
+                revision
+            }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_probes_cannot_restore_access_or_report_old_grants() -> Result<()> {
+    let db = database().await?;
+    let (_, _, store) = setup(&db).await?;
+    let another = Workspace::open(db.connect()?).await?;
+    for observed in ["first", "different"] {
+        let first = inspect(&store, Some("first")).await?;
+        let stale = store.observe(async {
+            inspect(&another, None).await.unwrap();
+            Some(meeseeks_device::fingerprint(observed))
+        });
+        assert!(stale.await.is_err());
+        assert_eq!(inspect(&store, None).await?.revision, first.revision + 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stable_installations_need_no_writes_and_changes_must_persist() -> Result<()> {
+    let db = database().await?;
+    let (_, _, store) = setup(&db).await?;
+    let first = inspect(&store, Some("first")).await?;
+    db.connect()?
+        .execute_batch(
+            "CREATE TRIGGER deny_write BEFORE UPDATE ON computer_installation
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        )
+        .await?;
+    assert_eq!(inspect(&store, Some("first")).await?, first);
+    assert!(inspect(&store, None).await.is_err());
+    assert_eq!(inspect(&store, Some("first")).await?, first);
+    Ok(())
+}
+
+#[tokio::test]
+async fn installation_revision_cannot_wrap() -> Result<()> {
+    let db = database().await?;
+    let (_, _, store) = setup(&db).await?;
+    db.connect()?
+        .execute("UPDATE computer_installation SET revision=?1", [i64::MAX])
+        .await?;
+    assert!(inspect(&store, Some("first")).await.is_err());
+    assert_eq!(inspect(&store, None).await?.revision, i64::MAX);
+    Ok(())
 }
 
 async fn start(ledger: &mut Ledger, agent: AgentId, request: &str) -> Result<i64> {

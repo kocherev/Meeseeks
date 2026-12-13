@@ -94,8 +94,13 @@ impl Ledger {
         Ok(self
             .db
             .execute(
-                "UPDATE jobs SET status='complete',
-                 output=(SELECT receipt FROM reminder_actions WHERE job=jobs.id)
+                "UPDATE jobs SET
+                 status=CASE WHEN EXISTS(SELECT 1 FROM computer_runs WHERE job=jobs.id)
+                             THEN 'attention' ELSE 'complete' END,
+                 output=(SELECT receipt FROM reminder_actions WHERE job=jobs.id) ||
+                    coalesce((SELECT ' Computer run ' ||
+                        CASE WHEN phase='running' THEN 'uncertain' ELSE phase END ||
+                        '. Check the files before retrying.' FROM computer_runs WHERE job=jobs.id),'')
                  WHERE status='running' AND (?1 IS NULL OR id=?1)
                  AND EXISTS(SELECT 1 FROM reminder_actions WHERE job=jobs.id AND receipt IS NOT NULL)",
                 [id],

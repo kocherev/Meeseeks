@@ -26,6 +26,10 @@ async fn reserve(
         .accept_for(agent, key, "Synthetic test", None)
         .await?;
     ensure!(ledger.claim_for(agent).await?.map(|j| j.id) == Some(job.id));
+    ensure!(
+        store.installation().await?.available,
+        "Computer unavailable."
+    );
     let Prepared::Dispatch { ticket, work } =
         store.prepare(agent, job.id, revision, script).await?
     else {
@@ -35,9 +39,11 @@ async fn reserve(
 }
 
 async fn seed(ledger: &mut Ledger, store: &mut Workspace) -> Result<()> {
+    let installation = store.installation().await?;
     let (a, first, alpha) = reserve(ledger, store, Chad, "alpha", 0, "printf alpha > note").await?;
     let (b, second, beta) = reserve(ledger, store, Sales, "beta", 0, "printf beta > note").await?;
     let (left, right) = tokio::try_join!(alpha.run(), beta.run())?;
+    ensure!(installation == store.installation().await?);
     ensure!(store.commit(&first, &right).await.is_err());
     let receipt = store.commit(&first, &left).await?;
     ensure!(receipt.phase == Phase::Committed && receipt.revision == 1);
@@ -53,10 +59,12 @@ async fn seed(ledger: &mut Ledger, store: &mut Workspace) -> Result<()> {
 }
 
 async fn failures(ledger: &mut Ledger, store: &mut Workspace) -> Result<()> {
+    let installation = store.installation().await?;
     let script = "printf changed > note; printf diagnostic >&2; exit 7";
     let (id, ticket, work) = reserve(ledger, store, Chad, "failed", 1, script).await?;
     let reply = work.run().await?;
     ensure!(reply.status() == 7 && reply.stderr() == "diagnostic");
+    ensure!(installation == store.installation().await?);
     let failed = store.commit(&ticket, &reply).await?;
     ensure!(failed.phase == Phase::Failed && failed.revision == 1);
     ledger.finish(id, "failed", "Nonzero exit").await?;
@@ -109,9 +117,11 @@ async fn main() -> Result<()> {
         ensure!(held.phase == Phase::Uncertain);
         ensure!(store.commit(&ticket, &lost).await.is_err());
         ledger.recover().await?;
+        let installation = store.installation().await?;
         let script = "busybox cat note > copy && busybox rm note";
         let (id, ticket, work) = reserve(&mut ledger, &mut store, Chad, "copy", 1, script).await?;
         let reply = work.run().await?;
+        ensure!(installation == store.installation().await?);
         let receipt = store.commit(&ticket, &reply).await?;
         ensure!(receipt.phase == Phase::Committed && receipt.revision == 2);
         ledger.finish(id, "complete", "Replaced").await?;

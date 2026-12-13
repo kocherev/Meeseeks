@@ -46,6 +46,7 @@ impl Store {
             .roster
             .revision
             .checked_add(self.library.revision())
+            .and_then(|r| r.checked_add(self.computer.revision()))
             .context("Context version limit reached.")?;
         let mut agents = Vec::with_capacity(self.roster.agents.len());
         let capture = &self.policies;

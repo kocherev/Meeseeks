@@ -2,8 +2,8 @@
 use crate::reactions::Edit;
 pub use crate::reactions::{Reaction, Reactions, Side};
 use crate::{
-    AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, library, memory, pairing,
-    roster,
+    AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, computer, library, memory,
+    pairing, roster,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -57,6 +57,7 @@ pub struct Snapshot {
     pub context: Option<crate::context::Settings>,
     pub memory: Option<memory::Reply>,
     pub library: Option<library::Reply>,
+    pub computer: Option<computer::Reply>,
     pub roster_receipt: Option<roster::Receipt>,
     pub soul: Option<roster::Soul>,
     pub roster_error: Option<RosterError>,
@@ -81,10 +82,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn supports_library(&self) -> bool {
+    fn supports_context(&self, version: u8) -> bool {
         self.connected
             && self.roster.is_some()
-            && self.context.as_ref().is_some_and(|c| c.version >= 4)
+            && self.context.as_ref().is_some_and(|c| c.version >= version)
+    }
+
+    pub fn supports_library(&self) -> bool {
+        self.supports_context(crate::context::CAPABILITIES)
+    }
+
+    pub fn supports_computer(&self) -> bool {
+        self.supports_context(crate::context::COMPUTER)
     }
 
     /// A cold-start tap can arrive before the current APNs registration is ready.
@@ -126,6 +135,7 @@ impl Message {
 pub enum Command {
     Memory(memory::Query),
     Library(library::Query),
+    Computer(computer::Query),
     Select(Agent),
     EditRoster {
         request: String,
@@ -296,6 +306,7 @@ enum Action {
     Read(roster::Soul),
     Memory(memory::Response),
     Library(library::Response),
+    Computer(computer::Response),
     OwnerFailed(OwnerError),
     Push,
 }
@@ -305,6 +316,7 @@ enum Action {
 enum PendingOwner {
     Memory(memory::Query),
     Library(library::Query),
+    Computer(computer::Query),
     Edit(String, i64, roster::Action),
     Read(Agent, Option<i64>),
 }
@@ -315,6 +327,7 @@ impl PendingOwner {
         let response = match self {
             Self::Memory(query) => device.memory(query).await.map(Action::Memory),
             Self::Library(query) => device.library(query).await.map(Action::Library),
+            Self::Computer(query) => device.computer(query).await.map(Action::Computer),
             Self::Edit(request, expected, action) => device
                 .edit_roster(request, *expected, action)
                 .await
@@ -446,6 +459,13 @@ impl Conversation {
                     result: Err(reason),
                 })
             }
+            PendingOwner::Computer(query) => {
+                self.view.computer = Some(computer::Reply {
+                    request: query.request,
+                    agent: query.agent,
+                    result: Err(reason),
+                })
+            }
             _ => self.view.roster_error = Some(reason),
         }
     }
@@ -454,6 +474,8 @@ impl Conversation {
         if self.view.roster.is_none()
             || matches!(&request, PendingOwner::Memory(_) if self.view.context.is_none())
             || matches!(&request, PendingOwner::Library(_) if !self.view.supports_library())
+            || matches!(&request, PendingOwner::Computer(q)
+                if !self.view.supports_computer() || !self.view.agents.contains(&q.agent))
         {
             self.owner_failure(request, OwnerError::Unavailable);
         } else if self.pending_owner.is_some() {
@@ -702,6 +724,7 @@ impl Conversation {
                     }
                     Command::Memory(query) => self.request_owner(PendingOwner::Memory(query)),
                     Command::Library(query) => self.request_owner(PendingOwner::Library(query)),
+                    Command::Computer(query) => self.request_owner(PendingOwner::Computer(query)),
                     Command::EditRoster {
                         request,
                         expected_revision,
@@ -804,6 +827,17 @@ impl Conversation {
                             };
                             self.view.library = Some(library::Reply {
                                 request: query.request,
+                                result: Ok(response),
+                            });
+                        }
+                        Action::Computer(response) => {
+                            let Some(PendingOwner::Computer(query)) = self.pending_owner.take()
+                            else {
+                                anyhow::bail!("Missing computer request.");
+                            };
+                            self.view.computer = Some(computer::Reply {
+                                request: query.request,
+                                agent: query.agent,
                                 result: Ok(response),
                             });
                         }
@@ -917,6 +951,7 @@ impl Conversation {
             self.view.soul = None;
             self.view.memory = None;
             self.view.library = None;
+            self.view.computer = None;
             self.view.roster_receipt = None;
             self.view.roster_error = None;
             self.view.send_failed = false;

@@ -71,6 +71,9 @@ const HELP: &str = "Meeseeks Core
   meeseeks memory index SCOPE TOPIC VERSION    Index one revision in Hindsight
   meeseeks memory search AGENT QUESTION        Search with Hindsight and local notes
   meeseeks memory banks                       Reserve bank IDs with the service stopped
+  meeseeks computer status AGENT               Show saved files and worker installation status
+  meeseeks computer read AGENT NAME            Read a saved file as JSON
+  meeseeks computer audit AGENT [N]            Show the latest 1–100 runs (default 20)
   meeseeks jobs                  List the latest 20 receipts
   meeseeks job N | wait N        Read job details or wait for the answer
   meeseeks cancel N              Stop a job or an active handoff linked to it
@@ -227,6 +230,7 @@ pub async fn run(args: &[String]) -> Result<()> {
             )
         }
         ["memory", rest @ ..] => exchange(home, memory_request(rest)?).await?,
+        ["computer", rest @ ..] => inspect_computer(home, rest).await?,
         ["job", id] => {
             exchange(
                 home,
@@ -272,6 +276,38 @@ pub async fn run(args: &[String]) -> Result<()> {
     };
     println!("{response}");
     Ok(())
+}
+
+async fn inspect_computer(home: &Path, args: &[&str]) -> Result<Value> {
+    use meeseeks_device::computer::{Confirmation, Operation, Query, Response};
+
+    let (agent, operation) = match args {
+        ["status", id] => (id, Operation::Status),
+        ["read", id, name] => (
+            id,
+            Operation::Read {
+                name: name.to_string(),
+            },
+        ),
+        ["audit", id, rest @ ..] if rest.len() <= 1 => {
+            let limit = rest.first().map(|n| n.parse()).transpose()?.unwrap_or(20);
+            (id, Operation::Audit { limit })
+        }
+        _ => bail!("Use computer status AGENT, read AGENT NAME or audit AGENT [N]."),
+    };
+    let query = Query {
+        request: Uuid::new_v4().to_string(),
+        agent: agent.parse()?,
+        operation,
+    };
+    let value = exchange(home, query.to_request()?).await?;
+    let reply: Confirmation =
+        serde_json::from_value(value).map_err(|_| anyhow::anyhow!("Invalid computer reply."))?;
+    Ok(match reply.verify(&query)? {
+        Response::Status { available, status } => json!({"available":available,"status":status}),
+        Response::File { name, text } => json!({"name":name,"text":text}),
+        Response::Audit(rows) => serde_json::to_value(rows)?,
+    })
 }
 
 fn memory_request(args: &[&str]) -> Result<Request> {
@@ -385,6 +421,8 @@ pub(super) async fn exchange(home: &Path, command: Request) -> Result<Value> {
             LONG_POLL + IO_LIMIT
         }
         Request::Stop => IO_LIMIT * 2,
+        // The isolated service gets 15 seconds to finish and close its socket.
+        Request::ComputerTool { .. } => Duration::from_secs(20),
         Request::MemoryIndex { .. } => Duration::from_secs(25),
         _ => IO_LIMIT,
     };

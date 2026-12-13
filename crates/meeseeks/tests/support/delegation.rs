@@ -375,6 +375,7 @@ fn invoke(home: &Path, thread: &str, turn: &str, recipient: &str) -> String {
             "history",
             "delegate",
             "library",
+            "computer",
         ],
     );
     let call = json!({"agent":recipient});
@@ -463,6 +464,7 @@ pub(super) fn turns(
                         "history",
                         "delegate",
                         "library",
+                        "computer",
                     ],
                 );
                 for (name, args) in [
@@ -499,6 +501,7 @@ pub(super) fn turns(
                     "history",
                     "delegate",
                     "library",
+                    "computer",
                 ],
             );
             for query in [

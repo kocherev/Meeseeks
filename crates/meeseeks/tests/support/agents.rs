@@ -232,6 +232,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
             "history",
             "delegate",
             "library",
+            "computer",
         ],
     );
     let args = match turn {

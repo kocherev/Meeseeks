@@ -194,7 +194,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, prompt: &str, sales:
         mcp::Client::start(
             home,
             "reminder-mcp",
-            &["reminders", "memory", "history", "library"],
+            &["reminders", "memory", "history", "library", "computer"],
         )
     } else {
         mcp::Client::start(
@@ -207,6 +207,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, prompt: &str, sales:
                 "history",
                 "delegate",
                 "library",
+                "computer",
             ],
         )
     };

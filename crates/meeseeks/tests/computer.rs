@@ -126,3 +126,68 @@ async fn a_finished_job_releases_only_its_own_reservation() -> Result<()> {
     store.abort(&pending, Abort::Cancelled).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_saved_routine_cannot_hide_an_interrupted_computer_run() -> Result<()> {
+    use meeseeks::ledger::{
+        ChatTools, ReminderAction::Create, ReminderPoll, ReminderReply::Confirm,
+    };
+    let dir = tempfile::tempdir()?;
+    for (case, phase) in [("crash", Phase::Uncertain), ("stop", Phase::Cancelled)] {
+        let path = dir.path().join(case);
+        let path = path.to_str().unwrap();
+        let (id, receipt) = {
+            let db = Builder::new_local(path).build().await?;
+            let (mut ledger, _, mut computer) = setup(&db).await?;
+            let job = ledger
+                .accept_chat(
+                    Chad,
+                    case,
+                    "Remind me and save a file",
+                    None,
+                    ChatTools::Reminders,
+                )
+                .await?;
+            let id = ledger.claim().await?.unwrap().id;
+            assert_eq!(id, job.id);
+            let action = Create {
+                when: "in 10m".into(),
+                message: "Review the file".into(),
+            };
+            let Confirm(saved) = ledger.apply_reminder(id, &action, 1_000).await? else {
+                panic!("Missing routine receipt")
+            };
+            let pending = ticket(computer.prepare(Chad, id, 0, "sample").await?);
+            if case == "stop" {
+                computer.abort(&pending, Abort::Cancelled).await?;
+                ledger.finish(id, "failed", "Stopped").await?;
+            }
+            (id, saved)
+        };
+        let db = Builder::new_local(path).build().await?;
+        let (mut ledger, _, mut computer) = setup(&db).await?;
+        computer.recover().await?;
+        ledger.recover().await?;
+        ledger.recover().await?;
+        let held = ledger.get(id).await?.unwrap();
+        assert_eq!(held.status, "attention");
+        assert!(held.output.contains(&receipt), "{}", held.output);
+        assert!(
+            held.output.contains(if case == "crash" {
+                "uncertain"
+            } else {
+                "cancelled"
+            }),
+            "{}",
+            held.output
+        );
+        assert_eq!(computer.audit(Chad, 2).await?[0].phase, phase);
+        assert!(computer.prepare(Chad, id, 0, "sample").await.is_err());
+        assert_eq!(
+            ledger.poll_reminders(601_000).await?,
+            ReminderPoll::Delivered
+        );
+        assert!(ledger.claim().await?.is_none());
+    }
+    Ok(())
+}

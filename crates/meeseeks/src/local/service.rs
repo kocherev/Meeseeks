@@ -23,6 +23,7 @@ mod active;
 mod context;
 use active::Active;
 mod agents;
+mod computer;
 mod delegation;
 mod gateway;
 mod invitations;
@@ -31,6 +32,8 @@ pub(crate) use library::check_terminal;
 mod notes;
 mod push;
 mod scripts;
+#[cfg(test)]
+mod tests;
 use gateway::Devices;
 
 struct Store {
@@ -40,6 +43,7 @@ struct Store {
     ledger: Ledger,
     notes: Notebook,
     library: library::Library,
+    computer: computer::Computer,
     policies: HashMap<Agent, meeseeks::memory::Capture>,
     devices: Devices,
     push: push::Outbox,
@@ -154,6 +158,7 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
     let devices = Devices::open(state.db.clone()).await?;
     let apns = meeseeks_notify::Apns::from_env()?;
     let push = push::Outbox::open(state.db.clone(), apns.is_some()).await?;
+    let computer = computer::Computer::open(state.db.clone()).await?;
     ledger.recover().await?;
     let hindsight = std::env::var_os("MEESEEKS_HINDSIGHT_CONFIG").and_then(|path| {
         hindsight::Client::open(Path::new(&path), home)
@@ -182,6 +187,7 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
         }),
         store: Mutex::new(Store {
             ledger,
+            computer,
             policies: notes.policies().await?,
             library: library::Library::open(
                 &state,
@@ -271,6 +277,16 @@ impl Service {
                         }
                         return;
                     }
+                } else if let Request::ComputerTool {
+                    thread,
+                    turn,
+                    arguments,
+                } = request
+                {
+                    server
+                        .computer_tool(&thread, &turn, &arguments, &mut socket)
+                        .await
+                        .map_err(|e| e.to_string())
                 } else {
                     server
                         .handle(request, None)
@@ -306,6 +322,7 @@ impl Service {
                             | Request::AgentSoul { .. }
                             | Request::MemoryOwner { .. }
                             | Request::LibraryOwner { .. }
+                            | Request::ComputerOwner { .. }
                             | Request::React(_)
                             | Request::Cancel { .. }
                             | Request::Push { .. }
@@ -320,6 +337,7 @@ impl Service {
                     request,
                     Request::MemoryOwner { .. }
                         | Request::LibraryOwner { .. }
+                        | Request::ComputerOwner { .. }
                         | Request::Submit {
                             context: Some(_),
                             ..
@@ -382,6 +400,16 @@ impl Service {
                         .import_skill(&mut store, request, *expected_revision, package)
                         .await;
                 }
+                Request::ComputerOwner {
+                    request,
+                    agent,
+                    operation,
+                } => {
+                    return self
+                        .computer_owner(&mut store, request, *agent, operation)
+                        .await;
+                }
+                Request::ComputerTool { .. } => anyhow::bail!(gateway::Denied),
                 Request::AgentSoul { agent, revision } => {
                     return Ok(serde_json::to_value(
                         store.profile.registry.soul(*agent, *revision).await?,
@@ -502,6 +530,7 @@ impl Service {
                         self.changed.send_replace(());
                     } else if let Some(active) = store.active.values().find(|a| a.id == *id) {
                         active.cancel.send_replace(true);
+                        self.changed.send_replace(());
                     } else if store.ledger.cancel_queued(*id).await? {
                         self.reminders.notify_one();
                         self.changed.send_replace(());
@@ -539,6 +568,7 @@ impl Service {
                     }
                     let mut context_changed = false;
                     if caller.is_none_or(|c| c.roster && c.context) {
+                        self.refresh_computer(&mut store).await?;
                         let settings = store.context_settings()?;
                         context_changed =
                             context_revision.map_or(caller.is_some(), |r| r != settings.revision);
@@ -646,6 +676,9 @@ impl Service {
                         } else {
                             ChatTools::Reminders
                         };
+                        if context.is_some_and(|grant| grant.capability_revision.is_some()) {
+                            self.refresh_computer(&mut store).await?;
+                        }
                         let access = store.chat_access(*agent, tools, *agent_tools, *context)?;
                         store
                             .ledger
@@ -1038,6 +1071,16 @@ impl Service {
                 }
             };
             let mut store = self.store.lock().await;
+            // A closed turn must settle its one reservation before the ledger closes the job.
+            if let Some(mut pending) = store
+                .active
+                .get_mut(&agent)
+                .and_then(|a| a.computer_pending.take())
+            {
+                drop(store);
+                let _ = pending.changed().await;
+                store = self.store.lock().await;
+            }
             self.check_external_policy(&mut store).await?;
             if store.ledger.context_revision(agent).await? != state.context_revision {
                 // A completed provider turn can race a withdrawal. Never publish its stale text.

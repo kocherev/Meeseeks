@@ -1,4 +1,4 @@
-use super::{Abort, Phase, Receipt, Ticket, Workspace};
+use super::{Abort, Installation, Phase, Receipt, Ticket, Workspace};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use meeseeks_computer::{Files, validate_files};
 use meeseeks_device::AgentId;
@@ -21,34 +21,95 @@ pub(super) struct Saved {
     nonce: String,
 }
 
+pub(super) async fn installation(db: &Connection) -> Result<(i64, Option<String>)> {
+    let row = db
+        .query(
+            "SELECT revision,identity FROM computer_installation WHERE id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .context("Computer installation missing.")?;
+    Ok((row.get(0)?, row.get(1)?))
+}
+
+// The ledger needs run receipts even when no workspace has been opened yet.
+pub(crate) async fn install_runs(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS computer_runs (
+            seq INTEGER PRIMARY KEY, agent TEXT NOT NULL REFERENCES agent_profiles(agent),
+            job INTEGER NOT NULL UNIQUE REFERENCES jobs(id), nonce TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK(revision>=0), profile INTEGER NOT NULL,
+            input_digest TEXT NOT NULL, output_digest TEXT, at_ms INTEGER NOT NULL,
+            phase TEXT NOT NULL CHECK(phase IN
+                ('running','committed','failed','cancelled','uncertain')),
+            status INTEGER CHECK(status BETWEEN 0 AND 255)
+        );
+        CREATE INDEX IF NOT EXISTS computer_history ON computer_runs(agent,seq);
+        CREATE UNIQUE INDEX IF NOT EXISTS computer_busy ON computer_runs(agent)
+            WHERE phase='running';
+        CREATE TRIGGER IF NOT EXISTS computer_job_ended AFTER UPDATE OF status ON jobs
+        WHEN OLD.status='running' AND NEW.status<>'running' BEGIN
+            UPDATE computer_runs SET phase='uncertain',at_ms=MAX(at_ms,unixepoch()*1000)
+            WHERE job=NEW.id AND phase='running';
+        END;",
+    )
+    .await?;
+    Ok(())
+}
+
 impl Workspace {
     /// Open after Ledger and Registry in the same profile database.
     pub async fn open(db: Connection) -> Result<Self> {
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS computer_workspaces (
+            "CREATE TABLE IF NOT EXISTS computer_installation (
+                id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL CHECK(revision>=0),
+                identity TEXT CHECK(identity IS NULL OR length(identity)=64)
+            );
+            INSERT OR IGNORE INTO computer_installation(id,revision) VALUES(1,0);
+            CREATE TABLE IF NOT EXISTS computer_workspaces (
                 agent TEXT PRIMARY KEY NOT NULL REFERENCES agent_profiles(agent),
                 revision INTEGER NOT NULL CHECK(revision>0), files TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS computer_runs (
-                seq INTEGER PRIMARY KEY, agent TEXT NOT NULL REFERENCES agent_profiles(agent),
-                job INTEGER NOT NULL UNIQUE REFERENCES jobs(id), nonce TEXT NOT NULL,
-                revision INTEGER NOT NULL CHECK(revision>=0), profile INTEGER NOT NULL,
-                input_digest TEXT NOT NULL, output_digest TEXT, at_ms INTEGER NOT NULL,
-                phase TEXT NOT NULL CHECK(phase IN
-                    ('running','committed','failed','cancelled','uncertain')),
-                status INTEGER CHECK(status BETWEEN 0 AND 255)
-            );
-            CREATE INDEX IF NOT EXISTS computer_history ON computer_runs(agent,seq);
-            CREATE UNIQUE INDEX IF NOT EXISTS computer_busy ON computer_runs(agent)
-                WHERE phase='running';
-            CREATE TRIGGER IF NOT EXISTS computer_job_ended AFTER UPDATE OF status ON jobs
-            WHEN OLD.status='running' AND NEW.status<>'running' BEGIN
-                UPDATE computer_runs SET phase='uncertain',at_ms=MAX(at_ms,unixepoch()*1000)
-                WHERE job=NEW.id AND phase='running';
-            END;",
+            );",
         )
         .await?;
         Ok(Self { db })
+    }
+
+    pub(super) async fn observe(
+        &self,
+        probe: impl Future<Output = Option<String>>,
+    ) -> Result<Installation> {
+        let (revision, prior) = installation(&self.db).await?;
+        let identity = probe.await;
+        let available = identity.is_some();
+        // A slow probe must not overwrite a transition observed while it was running.
+        let revision = if prior == identity {
+            ensure!(
+                installation(&self.db).await?.0 == revision,
+                "Computer installation changed."
+            );
+            revision
+        } else {
+            let next = revision
+                .checked_add(1)
+                .context("Computer revision exhausted.")?;
+            let changed = self
+                .db
+                .execute(
+                    "UPDATE computer_installation SET revision=?1, identity=?2
+                     WHERE id=1 AND revision=?3",
+                    (next, identity, revision),
+                )
+                .await?;
+            ensure!(changed == 1, "Computer installation changed.");
+            next
+        };
+        Ok(Installation {
+            available,
+            revision,
+        })
     }
 
     /// Run once under the startup profile lock. No stored record can dispatch work.

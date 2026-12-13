@@ -24,7 +24,9 @@ target/debug/meeseeks
 
 Try “In ten minutes, summarize our latest decision.” Use `/jobs` for recent work, `/show N` for a result and `/exit` to disconnect. Ask Chad to create a specialist to compare quotes. Run `target/debug/meeseeks agents` for the specialist’s ID and `target/debug/meeseeks chat --agent ID` to open the new conversation.
 
-[Manage agents and Soul](docs/agents.md) · [Use conversational memory](docs/memory.md) · [Schedule work](docs/scheduling.md)
+[Manage agents and Soul](docs/agents.md) · [Use conversational memory](docs/memory.md) · [Find earlier decisions](docs/continuity.md) · [Schedule work](docs/scheduling.md)
+
+[Delegate a task](docs/delegation.md) · [Assign skills](docs/skills.md) · [Connect a data source](docs/connections.md) · [Use an agent computer](docs/computers.md)
 
 The [Apple app](docs/app.md) requires access to a private UI dependency. The terminal and server build independently.
 
