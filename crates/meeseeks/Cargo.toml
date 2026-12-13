@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+meeseeks-computer = { path = "../computer" }
 meeseeks-device = { path = "../device" }
 anyhow = "1"
 cronp = "0.3"

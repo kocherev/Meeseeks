@@ -1552,6 +1552,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff 0.2.43",
+ "meeseeks-computer",
  "meeseeks-device",
  "meeseeks-notify",
  "rcgen",
