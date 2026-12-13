@@ -32,6 +32,8 @@ pub(crate) use library::check_terminal;
 mod notes;
 mod push;
 mod scripts;
+#[cfg(test)]
+mod tests;
 use gateway::Devices;
 
 struct Store {
@@ -566,6 +568,7 @@ impl Service {
                     }
                     let mut context_changed = false;
                     if caller.is_none_or(|c| c.roster && c.context) {
+                        self.refresh_computer(&mut store).await?;
                         let settings = store.context_settings()?;
                         context_changed =
                             context_revision.map_or(caller.is_some(), |r| r != settings.revision);
@@ -673,6 +676,9 @@ impl Service {
                         } else {
                             ChatTools::Reminders
                         };
+                        if context.is_some_and(|grant| grant.capability_revision.is_some()) {
+                            self.refresh_computer(&mut store).await?;
+                        }
                         let access = store.chat_access(*agent, tools, *agent_tools, *context)?;
                         store
                             .ledger

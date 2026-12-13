@@ -608,39 +608,16 @@ mod tests {
 
     #[tokio::test]
     async fn owner_stop_waits_only_for_an_in_flight_alert() -> Result<()> {
-        use super::super::{Request, Response, Store, invitations::Invitations, receive, send};
-        use meeseeks::memory::Notebook;
+        use super::super::{Request, Response, receive, send, tests::test_service};
         use tokio::net::{UnixListener, UnixStream};
 
-        let (db, ledger, devices, push) = setup().await?;
-        push.register(PHONE, Some("01")).await?;
         let dir = tempfile::tempdir_in("/tmp")?;
-        let profile = crate::state::Profile::open(&dir.path().canonicalize()?).await?;
-        let service = Arc::new(Service {
-            scripts: Default::default(),
-            hindsight: None,
-            indexing: Default::default(),
-            endpoint: None,
-            store: tokio::sync::Mutex::new(Store {
-                roster: profile.registry.snapshot().await?,
-                library: super::super::library::Library::open(&profile, None).await?,
-                computer: super::super::computer::Computer::open(db.clone()).await?,
-                profile,
-                workers: Default::default(),
-                ledger,
-                policies: Default::default(),
-                notes: Notebook::open(db.clone()).await?,
-                invitations: Invitations::open(db).await?,
-                devices,
-                push,
-                active: Default::default(),
-                stopping: None,
-            }),
-            roster_changed: Default::default(),
-            reminders: Notify::new(),
-            changed: tokio::sync::watch::channel(()).0,
-            device_waiters: tokio::sync::Semaphore::new(super::super::gateway::MAX_WAITERS),
-        });
+        let service = test_service(dir.path()).await?;
+        {
+            let store = service.store.lock().await;
+            store.devices.pair(PHONE).await?;
+            store.push.register(PHONE, Some("01")).await?;
+        }
         let path = dir.path().join("core.sock");
         let listener = UnixListener::bind(&path)?;
         let check = async {

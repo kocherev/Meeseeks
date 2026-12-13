@@ -51,7 +51,7 @@ fn rejected(text: &str) -> Value {
 }
 
 impl Service {
-    async fn refresh_computer(&self, store: &mut Store) -> Result<()> {
+    pub(super) async fn refresh_computer(&self, store: &mut Store) -> Result<()> {
         let computer = &mut store.computer;
         let current = computer.workspace.installation().await?;
         if current != computer.installation {

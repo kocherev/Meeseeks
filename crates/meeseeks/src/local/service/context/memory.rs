@@ -139,6 +139,9 @@ impl Service {
     ) -> Result<Value> {
         store.active_profile(agent)?;
         if let Ok(read) = Read::deserialize(args) {
+            if matches!(read, Read::Settings {}) {
+                self.refresh_computer(store).await?;
+            }
             return store.read_memory(agent, read, &caller).await;
         }
         if args["action"] == "capture" {
