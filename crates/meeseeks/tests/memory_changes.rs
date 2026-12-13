@@ -754,3 +754,61 @@ async fn withdrawal_cuts_only_the_affected_agents_off_from_prior_model_history()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn corrections_read_only_the_current_source_or_its_own_retry() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    notes
+        .apply(&origin(Chad, 1), "save", "price", 0, &save("First"))
+        .await?;
+    let initial = notes.correction_source(Chad, "price", 1, 2).await?.unwrap();
+    assert_eq!(initial.job, Some(1));
+    assert!(
+        notes
+            .correction_source(Sales, "price", 1, 2)
+            .await?
+            .is_none()
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 0, 2)
+            .await?
+            .is_none()
+    );
+    notes
+        .apply(&origin(Chad, 2), "correct", "price", 1, &correct("Second"))
+        .await?;
+    assert_eq!(
+        notes.correction_source(Chad, "price", 1, 2).await?,
+        Some(initial)
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 1, 3)
+            .await?
+            .is_none()
+    );
+    notes
+        .apply(&origin(Chad, 3), "retire", "price", 2, &Action::Forget {})
+        .await?;
+    assert!(
+        notes
+            .correction_source(Chad, "price", 1, 2)
+            .await?
+            .is_none()
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 2, 3)
+            .await?
+            .is_none()
+    );
+    assert!(
+        notes
+            .correction_source(Chad, "price", 3, 4)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}

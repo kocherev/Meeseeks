@@ -58,6 +58,26 @@ pub(super) async fn initialize(db: &Connection) -> Result<()> {
 }
 
 impl Notebook {
+    /// Resolve the current fact or the same job's retry without loading older history.
+    pub async fn correction_source(
+        &self,
+        agent: Agent,
+        key: &str,
+        expected: i64,
+        job: i64,
+    ) -> Result<Option<Revision>> {
+        let mut latest = revisions(&self.db, agent.id(), key, 2).await?.into_iter();
+        let Some(current) = latest.next() else {
+            return Ok(None);
+        };
+        let source = if current.job == Some(job) && current.action == "correct" {
+            latest.next()
+        } else {
+            Some(current)
+        };
+        Ok(source.filter(|s| s.note.revision == expected && s.note.text.is_some()))
+    }
+
     /// Only the originating agent may inspect sources or earlier versions.
     pub async fn history(&self, agent: Agent, key: &str) -> Result<Vec<Revision>> {
         revisions(&self.db, agent.id(), key, -1).await
