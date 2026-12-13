@@ -57,6 +57,9 @@ impl Outbox {
              WHEN OLD.status='running' AND NEW.status IN ('complete','attention','failed')
              AND EXISTS (SELECT 1 FROM push_targets WHERE enabled=1)
              AND NEW.request NOT GLOB 'sales:*'
+             AND (NEW.status!='complete' OR
+                 (NEW.request NOT GLOB 'delegation:peer:*' AND
+                    NOT EXISTS (SELECT 1 FROM delegations WHERE source=NEW.id)))
              AND NOT EXISTS (SELECT 1 FROM quiet_runs WHERE run=NEW.id)
              AND (NEW.status!='complete' OR NOT EXISTS
                  (SELECT 1 FROM reminder_actions WHERE job=NEW.id AND used=1)) BEGIN
@@ -403,6 +406,84 @@ mod tests {
         alerted.sort();
         assert_eq!(alerted, [PHONE, MAC]);
         assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_final_review_or_a_handoff_failure_alerts() -> Result<()> {
+        use meeseeks::ledger::ChatAccess;
+        use meeseeks_device::{Agent, context};
+        let (db, mut ledger, _, mut queue) = setup().await?;
+        queue.register(PHONE, Some("04")).await?;
+        let access = ChatAccess {
+            tools: ChatTools::Scripts,
+            management: 2,
+            context: Some(context::Grant {
+                version: 3,
+                roster_revision: Some(1),
+                capture_revision: None,
+            }),
+        };
+        for (key, status) in [("first", "complete"), ("second", "failed")] {
+            let job = ledger
+                .accept_with_access(
+                    Agent::Chad,
+                    key,
+                    "Ask Sales to compare",
+                    Some(PHONE),
+                    &access,
+                )
+                .await?;
+            ledger.claim().await?;
+            let receipt = ledger
+                .delegate(
+                    job.id,
+                    Agent::Sales,
+                    "compare",
+                    jiff::Timestamp::now().as_millisecond(),
+                )
+                .await?;
+            ledger.finish(job.id, "complete", "Started").await?;
+            assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+            ledger.claim_for(Agent::Sales).await?;
+            let link = ledger
+                .finish_delegation(
+                    receipt.peer,
+                    status,
+                    "Specialist reply",
+                    jiff::Timestamp::now().as_millisecond(),
+                )
+                .await?;
+            if let Some(review) = link.review {
+                assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+                ledger.claim().await?;
+                ledger
+                    .finish_delegation(
+                        review,
+                        "complete",
+                        "Reviewed",
+                        jiff::Timestamp::now().as_millisecond(),
+                    )
+                    .await?;
+            }
+            let alert = next(&mut queue, now()?).await?;
+            assert_eq!(
+                (alert.job, alert.kind),
+                (
+                    link.current(),
+                    if status == "complete" {
+                        Alert::Complete
+                    } else {
+                        Alert::Failed
+                    }
+                )
+            );
+            assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        }
+        assert!(matches!(
+            Outbox::open(db, true).await?.claim(now()?).await?,
+            Next::Wait(_)
+        ));
         Ok(())
     }
 
