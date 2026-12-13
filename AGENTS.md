@@ -16,6 +16,8 @@ Use stable Rust with Cargo, rustfmt, Clippy and Make. Run commands from the work
 - Workspace members live under `crates/`. Keep domain logic independent of UI, storage and network adapters.
 - Check callers before changing public types or behavior. Follow the owning crate's conventions.
 - Prefer the smallest correct design. Reuse existing code and the standard library before adding dependencies or abstractions.
+- Before a substantial new capability, compare two or three mature implementations. Read the relevant code, tests and failure reports. Reuse maintained libraries where they fit. Check licenses before adapting code. Record the choice and trade-offs in the plan or PR.
+- Turn relevant failures into regression tests. Compare correctness, latency, resource use and model costs where applicable. Remove unnecessary complexity before merging.
 - Improve responsiveness and remove unnecessary work in the path you touch. Measure before and after for performance claims. Flag larger opportunities separately.
 
 ## Testing

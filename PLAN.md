@@ -22,6 +22,14 @@ This is the target design. The current pilot still has two fixed agents, command
 5. **Let agents ask each other for help.** Either authorized agent can ask or reply. Link the request and reply in the existing job ledger. Send only the question and permitted context. A peer gains no access to the sender's history or permissions. Test cancellation, duplicate delivery, restart and limits on repeated exchanges. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) can handle temporary work within a turn. Named peers need their own persistent identity.
 6. **Schedule work when needed.** A reminder delivers saved text. A scheduled assignment starts a future turn for the chosen agent. Reuse the existing clock, recheck grants at run time and record each occurrence once. Keep this separate from reminder delivery.
 
+## Reuse for the first tool
+
+Keep the existing Rust scheduler, Jiff time zones, Turso transactions and delivery loop. Codex can choose a tool in the current turn. Use the [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk/blob/0bc8613e84cdab13a6b3f76621a5dcfed876a271/examples/servers/src/counter_stdio.rs) for the local connection. Keep tool permissions, validation and receipts inside Core. Add no scheduler service, intent classifier or model call at delivery.
+
+- [T3 Code](https://github.com/pingdotgg/t3code/blob/6d955515f37eb81fcc514c4ea6734581c41d80ff/apps/server/src/mcp/OrchestratorMcpService.ts#L2688) scopes calls to a session. Adapt its [restart cases](https://github.com/pingdotgg/t3code/blob/6d955515f37eb81fcc514c4ea6734581c41d80ff/apps/server/src/scheduledTasks/ScheduledTaskService.test.ts#L338) to the existing job ledger.
+- [Goose](https://github.com/aaif-goose/goose/blob/b87aff279222ebf269f228651120043023c749bf/crates/goose/src/agents/schedule_tool.rs) separates tool arguments from scheduling. Share the same reminder operations with older clients.
+- [Pi](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/examples/extensions/todo.ts#L136) groups related actions under a small tool. Keep the model input small and store the authoritative state in Core.
+
 ## Memory and cost
 
 Keep the [approved notes](docs/memory.md) and their access rules, revisions and deletion records in Core. Hindsight ranks candidates. Core checks each returned ID against current access and approved text before use. This preserves exact local lookup during an outage. Storing the only copy remotely would require a different recovery and deletion design.

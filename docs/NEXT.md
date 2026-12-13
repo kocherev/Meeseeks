@@ -18,6 +18,7 @@ Repeat with isolated profiles and check the tool list and returned result on the
 
 ## Acceptance checks
 
+- Replay a synthetic tool exchange offline. Test a restart before the action and after the write. Race an edit with cancellation and verify the cancelled reminder stays cancelled. See the [implementation references](../PLAN.md#reuse-for-the-first-tool).
 - Compare a direct request, a quoted example, a question about reminders and an ambiguous time. Only the direct request should schedule anything. Test clock changes and a revoked grant.
 - Lose a tool response after the write, disconnect a device and restart. Read the ledger and both clients. Verify one effect per intended action and no automatic retry of an unknown outcome. Two intentional requests may have identical text.
 - Repeat with the other agent. Verify the thread, saved reminder and notification destination. No other agent may change it. Stop the model before delivery and verify the timer still fires.
