@@ -25,7 +25,8 @@ impl Drop for Server {
 
 fn cli(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_meeseeks"));
-    cmd.env_remove("MEESEEKS_HINDSIGHT_CONFIG")
+    cmd.env_remove("MEESEEKS_APNS_CONFIG")
+        .env_remove("MEESEEKS_HINDSIGHT_CONFIG")
         .env("MEESEEKS_HOME", home)
         .env("SCENARIO", "service")
         .env("PATH", home)
@@ -694,6 +695,7 @@ fn agents() {
 pub fn check() {
     search::check();
     memory::check();
+    memory::offline_questions();
     handoff::check();
     agents();
     secure_clients();
