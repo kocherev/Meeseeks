@@ -1,6 +1,6 @@
 # Meeseeks project plan
 
-**Direction · 12 December 2026** · Talk to an agent in ordinary language. It can answer, ask for a missing detail or use an authorized tool. Chad is the default. A person can use Meeseeks for personal matters, for work or for both. No company setup, specialist or command syntax is required.
+**Direction · 13 December 2026** · Talk to an agent in ordinary language. It can answer, ask for a missing detail or use an authorized tool. Chad is the default. A person can use Meeseeks for personal matters, for work or for both. No company setup, specialist or command syntax is required.
 
 Core can set and manage [reminders in chat](docs/scheduling.md). [Legacy reviews](docs/qualification.md) remain available for reference. The private pilot needs a separate [device check](docs/NEXT.md).
 
@@ -17,10 +17,32 @@ Core can set and manage [reminders in chat](docs/scheduling.md). [Legacy reviews
 
 1. **Complete · Retire the lead demo.** Core no longer runs `/qualify`. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
 2. **Implemented locally · Let Codex act in an existing chat.** Use one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
-3. **Make agents configurable.** Replace the [fixed pair](crates/device/src/agent.rs) with stable IDs and editable names, instructions and permissions. Preserve existing IDs, chats, drafts, jobs and alert destinations. Scope the thread, workspace and memory to the owner, agent and personal or shared space. Never reuse a personal thread for shared work. Prove a third agent can be added and renamed without changing product code.
-4. **Use memory through conversation.** Let the owner ask an agent to remember, find, correct, share or forget a fact. Default to private. Sharing requires an explicit audience. Preserve existing shared notes within their original scope. Test conflicting facts for the same agent in two spaces and for two agents in one space.
-5. **Let agents ask each other for help.** Either authorized agent can ask or reply. Link the request and reply in the existing job ledger. Send only the question and permitted context. A peer gains no access to the sender's history or permissions. Test cancellation, duplicate delivery, restart and limits on repeated exchanges. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) can handle temporary work within a turn. Named peers need their own persistent identity.
-6. **Schedule work when needed.** A reminder delivers saved text. A scheduled assignment starts a future turn for the chosen agent. Reuse the existing clock, recheck grants at run time and record each occurrence once. Keep this separate from reminder delivery.
+3. **Run scheduled work in every agent’s chat.** Let a person ask for a one-time task or a recurring automation. At the deadline, the selected agent does the work and returns the result. A reminder still delivers saved text. An approved script can run without a model. Use the same clock, permissions, job history and delivery path for all agents. See [the execution plan](#scheduled-work).
+4. **Make agents configurable.** Replace the [fixed pair](crates/device/src/agent.rs) with stable IDs and editable names, instructions and permissions. Preserve existing IDs, chats, drafts, jobs and alert destinations. Scope the thread, workspace and memory to the owner, agent and personal or shared space. Never reuse a personal thread for shared work. Prove a third agent can be added and renamed without changing product code.
+5. **Use memory through conversation.** Let the owner ask an agent to remember, find, correct, share or forget a fact. Default to private. Sharing requires an explicit audience. Preserve existing shared notes within their original scope. Test conflicting facts for the same agent in two spaces and for two agents in one space.
+6. **Let agents ask each other for help.** Either authorized agent can ask or reply. Link the request and reply in the existing job ledger. Send only the question and permitted context. A peer gains no access to the sender's history or permissions. Test cancellation, duplicate delivery, restart and limits on repeated exchanges. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) can handle temporary work within a turn. Named peers need their own persistent identity.
+
+## Scheduled work
+
+| Request | What runs when due | Evidence |
+| --- | --- | --- |
+| “Remind me to write a brief.” | Core delivers the saved message. | One message and no model call. |
+| “Every Friday, write a brief from our latest discussion.” | The agent reads its current context and does the work. | One saved result in that chat, even with both apps closed. |
+| “Run the approved inventory check every hour.” | Core runs a program the owner made available to that agent. | A result or a clear failure with no model call at execution. |
+
+- Accept ordinary language in every chat. Preserve explicit times, time zones, intervals and five-field cron. Ask about missing details. Keep edit, list, pause, resume and cancel in the same conversation.
+- Commit a due occurrence to the existing job queue with its next deadline. Keep one unfinished run per schedule. Coalesce missed ticks. Recheck access before execution. Stop queued work on pause or cancellation. Hold uncertain outcomes for inspection after interruption.
+- Run agent tasks through Codex App Server. A scheduled turn cannot create another schedule. Run only owner-approved scripts. The model cannot supply shell code, arguments or a filesystem path. Keep script approval outside the chat and check it again before launch.
+- Give the owner a way to avoid routine alerts when a check has no update. Surface failures. Preserve the run record. External data requires an actual authorized integration.
+- Verify both agents with synthetic work. Test offline clients, clock changes, concurrent jobs, cancellation, access loss, crash recovery and backup restore. See [the verification plan](docs/NEXT.md).
+
+### Decisions from existing implementations
+
+- [T3 Code](https://github.com/pingdotgg/t3code/blob/6d955515f37eb81fcc514c4ea6734581c41d80ff/apps/server/src/scheduledTasks/ScheduledTaskService.test.ts#L1108) tests pause during dispatch. Cover jobs already waiting for the agent. Check that other work still runs after an [interrupted turn](https://github.com/pingdotgg/t3code/issues/51017).
+- [Goose](https://github.com/aaif-goose/goose/blob/b87aff279222ebf269f228651120043023c749bf/crates/goose/src/agents/schedule_tool.rs#L89) exposes schedule controls together. Keep ours on one private tool. A [duplicate cron report](https://github.com/aaif-goose/goose/issues/11695) shows why each occurrence needs a durable ID and one service must own the clock.
+- [Hermes](https://github.com/NousResearch/hermes-agent/blob/main/cron/scheduler.py) skips agent startup for script jobs. Keep that property. Test [delivery after a restart](https://github.com/NousResearch/hermes-agent/issues/168110) from the saved result.
+
+These are design references. Keep our Rust runtime, Jiff, Turso and existing worker per agent. No extra scheduler service or business-specific workflow.
 
 ## Reuse for the first tool
 

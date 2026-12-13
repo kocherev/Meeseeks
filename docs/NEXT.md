@@ -1,6 +1,14 @@
-# Next assignment · Verify reminders on the private pilot
+# Next assignment · Run scheduled work
 
-Core can act in an existing chat. See the [reminder contract](scheduling.md) and the [build order](../PLAN.md#build-order). The local checks below cover Core, two client databases and a simulated push queue. Physical device delivery and alert taps are separate release checks.
+The [plan](../PLAN.md#scheduled-work) defines three distinct outcomes. A reminder posts text, an agent performs a task, and an approved program runs without a model. Keep the pilot upgrade separate from local development.
+
+## Acceptance checks
+
+1. Ask Chad to summarize a synthetic decision in one minute. Change the decision after scheduling. Close the clients. Check that the due result reflects the change. Repeat with Sales and a different decision. Check both histories for one result in the right chat.
+2. Set a recurring schedule. Block its agent, let a deadline pass, pause or cancel the queued task and release the agent. Verify no stale work runs. Change a paused task and resume it. Check the new time and content.
+3. Stop the service before a deadline. Recover an overdue task once. Interrupt another after execution starts. Show the uncertain outcome without running it again. Check access loss, older clients, attachments and requests that only quote an example.
+4. Exercise an owner-approved script with Codex absent. Reject an unapproved name, changed file or wrong agent. Check timeout, bounded output, cancellation and quiet checks. Confirm no command, secret or program path came from the model.
+5. Restore a stopped backup. Keep all schedules paused until reviewed. Test the supported calendar, interval and cron rules around clock changes. Verify the result and notification counts separately.
 
 ## Release checks
 
@@ -17,7 +25,7 @@ Run `make check`, the [app checks](app.md) and the [restore drill](operations.md
 - [Scheduling](../crates/meeseeks/tests/reminders.rs) · Test a failed receipt write, duplicate call, cancellation during an edit, clock rollback and daylight saving changes. Verify a stopped model cannot block delivery.
 - [Notifications](../crates/meeseeks/src/local/service/push.rs) · Keep reminder confirmations quiet. Check one alert per registered device for the due message and no replay.
 
-## Next development step
+## After scheduling
 
 Make agent identities configurable. Add and rename a third agent without changing product code or moving another agent’s history, schedule, memory or access. Keep business workflows and public distribution on hold.
 
