@@ -4,6 +4,8 @@ use crate::schedule;
 use anyhow::{Context, Result, ensure};
 use meeseeks_device::reminder;
 
+mod chat;
+
 const HELP: &str = "Try /remind in 10m Check the kettle\n\
     Or /remind weekdays 09:00 America/New_York Review notes\n\
     Use /remind list to see what’s scheduled.";
@@ -15,8 +17,55 @@ pub enum ReminderPoll {
     WaitUntil(Option<i64>),
 }
 
+/// One schedule change per message. A lookup leaves the schedule unchanged.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ReminderAction {
+    List {},
+    Create {
+        when: String,
+        message: String,
+    },
+    Update {
+        id: i64,
+        when: Option<String>,
+        message: Option<String>,
+    },
+    Pause {
+        id: i64,
+    },
+    Resume {
+        id: i64,
+    },
+    Cancel {
+        id: i64,
+    },
+}
+
+impl ReminderAction {
+    fn legacy(body: &str) -> Result<Self, &'static str> {
+        if body == "list" {
+            return Ok(Self::List {});
+        }
+        if let Some((action @ ("pause" | "resume" | "cancel"), rest)) = body.split_once(' ') {
+            let id = rest.trim().parse().map_err(|_| reminder::MISSING)?;
+            return Ok(match action {
+                "pause" => Self::Pause { id },
+                "resume" => Self::Resume { id },
+                _ => Self::Cancel { id },
+            });
+        }
+        let (when, message) = schedule::split(body).ok_or(reminder::INVALID)?;
+        Ok(Self::Create {
+            when: when.into(),
+            message: message.into(),
+        })
+    }
+}
+
 // Invalid input gets a saved reply. Storage errors abort the whole receipt.
-enum Reply {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
     Confirm(String),
     Reject(&'static str),
 }
@@ -43,7 +92,13 @@ impl Ledger {
             let result = if image.is_some() || body.chars().any(char::is_control) {
                 Reply::Reject(reminder::INVALID)
             } else {
-                apply(&tx, &job, body, now).await?
+                match body {
+                    "" | "help" => Reply::Confirm(HELP.to_owned()),
+                    _ => match ReminderAction::legacy(body) {
+                        Ok(action) => apply(&tx, job.id, job.agent.id(), &action, now).await?,
+                        Err(reason) => Reply::Reject(reason),
+                    },
+                }
             };
             (job.status, job.output) = match result {
                 Reply::Confirm(message) => ("complete".into(), message),
@@ -120,17 +175,32 @@ impl Ledger {
     }
 }
 
-async fn apply(db: &Connection, job: &Job, body: &str, now: i64) -> Result<Reply> {
-    let agent = job.agent.id();
-    match body {
-        "" | "help" => return Ok(Reply::Confirm(HELP.to_owned())),
-        "list" => return list(db, agent).await.map(Reply::Confirm),
-        _ => {}
+async fn apply(
+    db: &Connection,
+    id: i64,
+    agent: &str,
+    action: &ReminderAction,
+    now: i64,
+) -> Result<Reply> {
+    use ReminderAction::*;
+    match action {
+        List {} => list(db, agent).await.map(Reply::Confirm),
+        Create { when, message } => create(db, id, agent, when, message, now).await,
+        Update { id, .. } | Pause { id } | Resume { id } | Cancel { id } => {
+            edit(db, agent, action, *id, now).await
+        }
     }
-    if let Some((action @ ("pause" | "resume" | "cancel"), number)) = body.split_once(' ') {
-        return edit(db, agent, action, number, now).await;
-    }
-    let spec = match schedule::parse(body, now) {
+}
+
+async fn create(
+    db: &Connection,
+    id: i64,
+    agent: &str,
+    when: &str,
+    message: &str,
+    now: i64,
+) -> Result<Reply> {
+    let spec = match schedule::resolve(when, message, now) {
         Ok(spec) => spec,
         Err(reason) => return Ok(Reply::Reject(reason)),
     };
@@ -149,12 +219,12 @@ async fn apply(db: &Connection, job: &Job, body: &str, now: i64) -> Result<Reply
     }
     db.execute(
         "INSERT INTO reminders(job,due,rule,message) VALUES(?1,?2,?3,?4)",
-        (job.id, spec.due, spec.repeat, spec.text),
+        (id, spec.due, spec.repeat, spec.text),
     )
     .await?;
     Ok(Reply::Confirm(format!(
         "Reminder {} set · {}",
-        job.id,
+        id,
         schedule::display(spec.due, spec.repeat)
     )))
 }
@@ -186,13 +256,17 @@ async fn list(db: &Connection, agent: &str) -> Result<String> {
     })
 }
 
-async fn edit(db: &Connection, agent: &str, action: &str, number: &str, now: i64) -> Result<Reply> {
-    let Ok(id) = number.trim().parse::<i64>() else {
-        return Ok(Reply::Reject(reminder::MISSING));
-    };
+async fn edit(
+    db: &Connection,
+    agent: &str,
+    action: &ReminderAction,
+    id: i64,
+    now: i64,
+) -> Result<Reply> {
+    use ReminderAction::*;
     let row = db
         .query(
-            "SELECT due,rule,paused FROM reminders r JOIN jobs j ON j.id=r.job
+            "SELECT due,rule,paused,message FROM reminders r JOIN jobs j ON j.id=r.job
          WHERE r.job=?1 AND j.agent=?2",
             (id, agent),
         )
@@ -202,21 +276,50 @@ async fn edit(db: &Connection, agent: &str, action: &str, number: &str, now: i64
     let Some(row) = row else {
         return Ok(Reply::Reject(reminder::MISSING));
     };
+    let paused = row.get::<i64>(2)? == 1;
     Ok(Reply::Confirm(match action {
-        "cancel" => {
+        Update { when, message, .. } => {
+            let text = match message {
+                Some(text) => text.as_str(),
+                None => &row.get::<String>(3)?,
+            };
+            let (due, rule) = if let Some(when) = when {
+                let spec = match schedule::resolve(when, text, now) {
+                    Ok(spec) => spec,
+                    Err(reason) => return Ok(Reply::Reject(reason)),
+                };
+                (spec.due, spec.repeat.map(String::from))
+            } else if message.is_some() && schedule::valid_text(text) {
+                (row.get(0)?, row.get(1)?)
+            } else {
+                return Ok(Reply::Reject(reminder::INVALID));
+            };
+            db.execute(
+                "UPDATE reminders SET due=?1,rule=?2,message=?3 WHERE job=?4",
+                (due, rule.as_deref(), text, id),
+            )
+            .await?;
+            let state = if paused { " (still paused)" } else { "" };
+            format!(
+                "Updated reminder {id}{state} · {}",
+                schedule::display(due, rule.as_deref())
+            )
+        }
+        Cancel { .. } => {
             db.execute("DELETE FROM reminders WHERE job=?1", [id])
                 .await?;
             format!("Cancelled reminder {id}.")
         }
-        "pause" => {
+        Pause { .. } => {
             db.execute("UPDATE reminders SET paused=1 WHERE job=?1", [id])
                 .await?;
             format!("Paused reminder {id}.")
         }
-        _ => {
+        List {} | Create { .. } => unreachable!(),
+        Resume { .. } => {
             let rule: Option<String> = row.get(1)?;
             let mut due: i64 = row.get(0)?;
-            if row.get::<i64>(2)? == 1 {
+            if paused {
                 if let Some(rule) = &rule {
                     // A clock rollback must not put a delivered occurrence back on the calendar.
                     let Some(next) = schedule::next(rule, now.max(due.saturating_sub(1))) else {

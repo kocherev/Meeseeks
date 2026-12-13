@@ -13,6 +13,7 @@ pub struct State {
     pub runtime_home: Option<PathBuf>,
     pub instructions: String,
     pub thread_id: Option<String>,
+    policy: Option<String>,
     pub(crate) db: turso::Connection,
     pub(crate) profile_lock: Arc<File>,
 }
@@ -111,24 +112,23 @@ impl State {
                 agent TEXT PRIMARY KEY NOT NULL,
                 thread_id TEXT NOT NULL UNIQUE CHECK (length(thread_id) > 0)
              );
+             CREATE TABLE IF NOT EXISTS thread_policy (
+                thread_id TEXT PRIMARY KEY NOT NULL,
+                digest TEXT NOT NULL
+             );
              INSERT INTO agent_threads(agent,thread_id)
                 SELECT 'chad',thread_id FROM bot WHERE id='chief-of-staff'
                 ON CONFLICT(agent) DO NOTHING;",
         )
         .await?;
-        let mut rows = db
-            .query(
-                "SELECT thread_id FROM agent_threads WHERE agent=?1",
-                [Agent::Chad.id()],
-            )
-            .await?;
-        let thread_id = rows.next().await?.map(|row| row.get(0)).transpose()?;
+        let (thread_id, policy) = Self::binding(&db, Agent::Chad).await?;
         Ok(Self {
             agent: Agent::Chad,
             workspace,
             runtime_home,
             instructions,
             thread_id,
+            policy,
             db,
             profile_lock: Arc::new(lock),
         })
@@ -148,36 +148,56 @@ impl State {
             #[cfg(unix)]
             crate::local::private_home(&workspace)?;
         }
-        let thread_id = self
-            .db
-            .query(
-                "SELECT thread_id FROM agent_threads WHERE agent=?1",
-                [agent.id()],
-            )
-            .await?
-            .next()
-            .await?
-            .map(|row| row.get(0))
-            .transpose()?;
+        let (thread_id, policy) = Self::binding(&self.db, agent).await?;
         Ok(Self {
             agent,
             workspace,
             runtime_home: self.runtime_home.clone(),
             instructions: instructions.to_owned(),
             thread_id,
+            policy,
             db: self.db.clone(),
             profile_lock: self.profile_lock.clone(),
         })
     }
 
-    pub async fn remember(&mut self, id: &str) -> Result<()> {
-        self.db
-            .execute(
+    async fn binding(
+        db: &turso::Connection,
+        agent: Agent,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let row=db.query(
+            "SELECT a.thread_id,p.digest FROM agent_threads a LEFT JOIN thread_policy p ON a.thread_id=p.thread_id WHERE a.agent=?1",
+            [agent.id()]
+        ).await?.next().await?;
+        match row {
+            Some(row) => Ok((Some(row.get(0)?), row.get(1)?)),
+            None => Ok((None, None)),
+        }
+    }
+
+    pub fn needs_policy(&self, policy: &str) -> bool {
+        self.policy.as_deref() != Some(&meeseeks_device::fingerprint(policy))
+    }
+
+    pub async fn remember(&mut self, id: &str, policy: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction().await?;
+        if self.thread_id.is_none() {
+            tx.execute(
                 "INSERT INTO agent_threads(agent,thread_id) VALUES (?1,?2)",
                 [self.agent.id(), id],
             )
             .await?;
+        }
+        let digest = meeseeks_device::fingerprint(policy);
+        tx.execute(
+            "INSERT INTO thread_policy(thread_id,digest) VALUES (?1,?2)
+             ON CONFLICT(thread_id) DO UPDATE SET digest=excluded.digest",
+            [id, digest.as_str()],
+        )
+        .await?;
+        tx.commit().await?;
         self.thread_id = Some(id.to_owned());
+        self.policy = Some(digest);
         Ok(())
     }
 }

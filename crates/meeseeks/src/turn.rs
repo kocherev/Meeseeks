@@ -50,6 +50,7 @@ pub async fn reply(
     input: Input<'_>,
     mut out: impl Write,
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    bind: impl FnOnce(&str),
 ) -> Result<Outcome> {
     if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
         return Ok(Outcome::Interrupted);
@@ -58,6 +59,7 @@ pub async fn reply(
         result = codex.start_turn(thread, input) => result?,
         _ = tokio::signal::ctrl_c() => bail!("Stopped while waiting for Codex to accept the message."),
     };
+    bind(&turn);
     let accepted = Instant::now();
     let mut wait = Wait::new(accepted);
     let mut probe = None;
@@ -95,6 +97,8 @@ pub async fn reply(
             result = codex.event() => Some(result?),
         };
         let Some(msg) = msg else {
+            // Close access before waiting for the interrupt acknowledgement.
+            drop(cancel.take());
             wait.stop = Instant::now() + STOP_WAIT;
             stopping = Some(
                 tokio::time::timeout_at(wait.stop, codex.interrupt(thread, &turn))

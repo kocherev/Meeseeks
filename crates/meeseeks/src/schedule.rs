@@ -67,35 +67,48 @@ pub(crate) fn next(rule: &str, now: i64) -> Option<i64> {
     None
 }
 
-pub(crate) fn parse(s: &str, now: i64) -> Result<Schedule<'_>, &'static str> {
-    if s.len() > 640 || s.chars().any(char::is_control) {
+pub(crate) fn split(body: &str) -> Option<(&str, &str)> {
+    if body.len() > 640 || body.chars().any(char::is_control) {
+        return None;
+    }
+    let (kind, rest) = word(body)?;
+    let (_, tail) = word(rest)?;
+    let text = if matches!(kind, "in" | "at") {
+        tail
+    } else {
+        word(tail)?.1
+    };
+    Some((body[..body.len() - text.len()].trim_end(), text))
+}
+
+pub(crate) fn valid_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= 512 && !text.chars().any(char::is_control)
+}
+
+pub(crate) fn resolve<'a>(
+    when: &'a str,
+    text: &'a str,
+    now: i64,
+) -> Result<Schedule<'a>, &'static str> {
+    if when.len() + text.len() >= 640 || when.chars().any(char::is_control) || !valid_text(text) {
         return Err(INVALID);
     }
-    let (kind, rest) = word(s).ok_or(INVALID)?;
-    let (when, tail) = word(rest).ok_or(INVALID)?;
-    let (due, repeat, text) = match kind {
+    let (kind, value) = word(when).ok_or(INVALID)?;
+    let (due, repeat) = match kind {
         "in" => (
-            now.checked_add(interval(when).ok_or(INVALID)?)
+            now.checked_add(interval(value).ok_or(INVALID)?)
                 .ok_or(INVALID)?,
             None,
-            tail,
         ),
         "at" => {
-            if when.contains('[') {
+            if value.contains('[') || value.contains(char::is_whitespace) {
                 return Err(INVALID);
             }
-            let time = when.parse::<Timestamp>().map_err(|_| INVALID)?;
-            (time.as_millisecond(), None, tail)
+            let time = value.parse::<Timestamp>().map_err(|_| INVALID)?;
+            (time.as_millisecond(), None)
         }
-        _ => {
-            let (_, text) = word(tail).ok_or(INVALID)?;
-            let rule = s[..s.len() - text.len()].trim_end();
-            (next(rule, now).ok_or(INVALID)?, Some(rule), text)
-        }
+        _ => (next(when, now).ok_or(INVALID)?, Some(when)),
     };
-    if text.trim().is_empty() || text.len() > 512 {
-        return Err(INVALID);
-    }
     if due <= now {
         return Err(PAST);
     }
@@ -118,6 +131,11 @@ pub(crate) fn display(due: i64, rule: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(body: &str, now: i64) -> Result<Schedule<'_>, &'static str> {
+        let (when, text) = split(body).ok_or(INVALID)?;
+        resolve(when, text, now)
+    }
 
     fn at(s: &str) -> i64 {
         s.parse::<Timestamp>().unwrap().as_millisecond()

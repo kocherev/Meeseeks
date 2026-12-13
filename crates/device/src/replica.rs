@@ -488,7 +488,10 @@ impl Device {
                 prompt,
                 agent.id(),
                 i64::from(recall::question(prompt).is_some()),
-                i64::from(reminder::body(prompt).is_some()),
+                // Existing plain messages have a zero here. Never grant access at send time.
+                i64::from(
+                    reminder::body(prompt).is_some() || (path.is_none() && reminder::chat(prompt)),
+                ),
             ),
         )
         .await?;
@@ -497,6 +500,10 @@ impl Device {
     }
 
     pub(crate) async fn request<T: DeserializeOwned>(&self, request: Request) -> Result<T> {
+        self.send(&request).await
+    }
+
+    async fn send<T: DeserializeOwned>(&self, request: &Request) -> Result<T> {
         let wait = matches!(request, Request::Updates { follow: true, .. });
         let mut response = self
             .http
@@ -632,7 +639,10 @@ impl Device {
 
     // Old servers reject new fields before accepting the request.
     // Refresh its roster without losing this request or blocking the other queue.
-    pub(crate) async fn submit_pending(&self, item: Request) -> Result<Option<(String, Value)>> {
+    pub(crate) async fn submit_pending(
+        &self,
+        mut item: Request,
+    ) -> Result<Option<(String, Value)>> {
         let Request::Submit {
             agent,
             archive_review,
@@ -645,16 +655,31 @@ impl Device {
             unreachable!()
         };
         let id = request.clone();
-        match self.request(item).await {
+        let unsupported = |e: &anyhow::Error| {
+            e.downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status)
+                == Some(StatusCode::UNPROCESSABLE_ENTITY)
+        };
+        let mut result = self.send(&item).await;
+        // An old gateway explicitly rejected the field. Keep ordinary chat working
+        // with the original request ID and no access to reminders.
+        if result.as_ref().is_err_and(unsupported)
+            && let Request::Submit {
+                ref mut reminder_tools,
+                ..
+            } = item
+            && std::mem::take(reminder_tools)
+        {
+            result = self.send(&item).await;
+        }
+        match result {
             Ok(receipt) => Ok(Some((id, receipt))),
             Err(e)
                 if (archive_review
                     || recall.is_some()
                     || reminder.is_some()
                     || agent != Agent::Chad)
-                    && e.downcast_ref::<reqwest::Error>()
-                        .and_then(reqwest::Error::status)
-                        == Some(StatusCode::UNPROCESSABLE_ENTITY) =>
+                    && unsupported(&e) =>
             {
                 Ok(None)
             }
@@ -1000,7 +1025,7 @@ mod tests {
                             StatusCode::OK,
                             Json(json!({"changes":[],"more":false,"agents":["chad","sales"]})),
                         ),
-                        "submit" if item["agent"] == "sales" => {
+                        "submit" if item["reminder_tools"] == true || item["agent"] == "sales" => {
                             (StatusCode::UNPROCESSABLE_ENTITY, Json(Value::Null))
                         }
                         "submit" => (
@@ -1082,6 +1107,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_upgrade_does_not_give_queued_text_or_attachments_new_permissions() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        let device = Device::open(&dir).await?;
+        device
+            .db
+            .execute(
+                "INSERT INTO outbox(request,prompt,agent) VALUES ('old','Remind me soon','chad')",
+                (),
+            )
+            .await?;
+        device
+            .enqueue("What is this?", Some(&pixel(home.path())?))
+            .await?;
+        device
+            .queue("Summarize this.\n\nnotes.MD\nRemind me soon")
+            .await?;
+        device.queue("todos.csv\nRemind me soon").await?;
+        device.queue("Remind me soon").await?;
+        device
+            .queue("In five minutes\nremind me to stretch.")
+            .await?;
+        drop(device);
+        let device = Device::open(&dir).await?;
+        for (id, grant) in [
+            (1, false),
+            (2, false),
+            (3, false),
+            (4, false),
+            (5, true),
+            (6, true),
+        ] {
+            let pending = serde_json::to_value(device.pending(Commands::ALL).await?.unwrap())?;
+            assert_eq!(pending["reminder_tools"] == true, grant);
+            device
+                .acknowledge(
+                    pending["request"].as_str().unwrap(),
+                    json!({"request":pending["request"],"id":id}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_wrong_receipt_cannot_move_or_discard_offline_work() -> Result<()> {
         let home = tempfile::tempdir()?;
         let dir = home.path().join("device");
@@ -1103,7 +1174,7 @@ mod tests {
         let pending = serde_json::to_value(device.pending(Commands::ALL).await?.unwrap())?;
         assert_eq!(
             pending,
-            json!({"op":"submit","request":request,"prompt":"Review","agent":"sales"})
+            json!({"op":"submit","request":request,"prompt":"Review","agent":"sales","reminder_tools":true})
         );
         assert!(device.retire(Default::default()).await?);
         let archive = fs::read_dir(home.path())?

@@ -693,6 +693,7 @@ fn agents() {
 }
 
 pub fn check() {
+    reminders::conversation();
     reminders::check();
     search::check();
     memory::check();
@@ -942,7 +943,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         );
         let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
         let selection = request["params"]["outputSchema"]["properties"]["matches"].is_object();
-        let text = if selection {
+        let text = if prompt == reminders::ASK {
+            "stretch"
+        } else if selection {
             assert!(structured);
             fs::write(
                 home.join(if sales {
@@ -989,6 +992,18 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             "{}",
             json!({"id":request["id"],"result":{"turn":{"id":text}}})
         );
+        if text == "stretch" || text == "revoked" || text == "legacy-chat" {
+            if text == "revoked" {
+                fs::write(home.join("ready"), b"").unwrap();
+                until(|| home.join("continue").exists());
+            }
+            reminders::call(&home, thread, text);
+            if home.join("lose-reply").exists() {
+                fs::write(home.join("committed"), b"").unwrap();
+                assert!(lines.next().is_none());
+                return;
+            }
+        }
         if text == "stream" {
             println!(
                 "{}",

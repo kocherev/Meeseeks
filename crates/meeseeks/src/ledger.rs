@@ -8,7 +8,7 @@ use turso::{Connection, Row};
 mod archive;
 mod reactions;
 mod reminders;
-pub use reminders::ReminderPoll;
+pub use reminders::{ReminderAction, ReminderPoll, Reply as ReminderReply};
 
 fn from_row(row: Row) -> Result<Job> {
     Ok(Job {
@@ -41,6 +41,14 @@ impl Ledger {
             CREATE TABLE IF NOT EXISTS lookup_jobs (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
                 destination TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reminder_actions (
+                job INTEGER PRIMARY KEY REFERENCES jobs(id),
+                device TEXT,
+                used INTEGER NOT NULL DEFAULT 0,
+                digest TEXT,
+                receipt TEXT,
+                CHECK ((digest IS NULL) = (receipt IS NULL))
             );
             CREATE TABLE IF NOT EXISTS reminders (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
@@ -297,6 +305,9 @@ impl Ledger {
             matches!(status, "complete" | "failed" | "attention"),
             "Invalid final status."
         );
+        if status != "complete" && self.recover_receipts(Some(id)).await? {
+            return Ok(());
+        }
         let updated = self
             .db
             .execute(
@@ -311,6 +322,7 @@ impl Ledger {
     /// Run once at startup under the profile lock, before starting any new work.
     pub async fn recover(&mut self) -> Result<()> {
         self.hold_reviews().await?;
+        self.recover_receipts(None).await?;
         self.db
             .execute(
                 "UPDATE jobs SET status='attention', output=?1 WHERE status='running'",

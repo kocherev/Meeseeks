@@ -3,6 +3,7 @@ mod client;
 mod hindsight;
 mod service;
 mod tls;
+mod tools;
 
 pub use client::{chat, run};
 

@@ -15,7 +15,7 @@ An unfinished [legacy review](qualification.md) stays in chat for reference. You
 
 Send `/recall target market` to either agent to ask about an [approved note](memory.md). Use one short line with no files. Check the source in the reply. The owner can enable Hindsight for these questions. If no note matches, **Edit** returns your question to the input field.
 
-Send `/remind in 10m Check the kettle` to schedule a [reminder](scheduling.md) in this chat. Wait for the confirmation. Use `/remind list` to manage it from either device.
+Ask “Remind me in ten minutes to check the kettle.” Wait for the confirmation. Ask “What reminders do I have here?” or “Cancel the kettle reminder” from either device. [Reminders](scheduling.md) stay in the chat that created them.
 
 If a message fails, **Edit** puts the text back in an empty draft. Review it before you send. An interrupted reply may have finished on the server. Check the result first. **Retry** reconnects the device. It does not repeat a model turn. If the app cannot save your draft, copy the text before closing it. Free some space, then choose **Save**. If storage stops working during a chat, copy out each draft before closing the app. The copy controls show the agent’s name and keep the text off the error screen.
 

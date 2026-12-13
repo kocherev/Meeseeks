@@ -127,6 +127,7 @@ fn check_home() {
 
 fn server() {
     check_home();
+    assert!(env::args().any(|arg| arg == "features.sleep_tool=false"));
     let case = env::var("SCENARIO").unwrap();
     let mut input = io::stdin().lock().lines();
     let mut next = || serde_json::from_str::<Value>(&input.next().unwrap().unwrap()).unwrap();
@@ -260,12 +261,54 @@ fn server() {
         );
         return;
     }
-    println!(
-        "{}",
-        json!({"id":check["id"],"result":{"data":[{"runtimeStatus":"disabled"}]}})
-    );
+    let mut servers = vec![json!({"runtimeStatus":"disabled"})];
+    let tools = &params["config"]["mcp_servers"]["meeseeks"];
+    if case == "service" && !ephemeral {
+        // The recovery drill runs both binaries from a newly installed bundle.
+        let me = env::current_exe().unwrap().canonicalize().unwrap();
+        let binary = if me.file_name().unwrap() == "codex" {
+            me.with_file_name("meeseeks")
+        } else {
+            Path::new(env!("CARGO_BIN_EXE_meeseeks"))
+                .canonicalize()
+                .unwrap()
+        };
+        assert_eq!(
+            Path::new(tools["command"].as_str().unwrap())
+                .canonicalize()
+                .unwrap(),
+            binary
+        );
+        assert_eq!(
+            tools["tools"],
+            json!({"reminders":{"approval_mode":"approve"}})
+        );
+        assert_eq!(tools["args"], json!(["reminder-mcp"]));
+        assert_eq!(tools["env"]["MEESEEKS_HOME"], home.to_str().unwrap());
+        assert_eq!(tools["enabled_tools"], json!(["reminders"]));
+        assert_eq!(tools["required"], true);
+        servers.push(json!({"name":"meeseeks","runtimeStatus":"connected","tools":{"reminders":{"name":"reminders"}}}));
+    } else {
+        assert!(tools.is_null());
+    }
+    println!("{}", json!({"id":check["id"],"result":{"data":servers}}));
     #[cfg(unix)]
     if case == "service" {
+        if home.join("upgrade").exists() {
+            let update = next();
+            assert_eq!(update["method"], "thread/inject_items");
+            assert_eq!(update["params"]["threadId"], id);
+            let item = &update["params"]["items"][0];
+            assert_eq!(item["role"], "developer");
+            assert!(
+                item["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("mcp__meeseeks__reminders")
+            );
+            std::fs::remove_file(home.join("upgrade")).unwrap();
+            println!("{}", json!({"id":update["id"],"result":{}}));
+        }
         return service::turns(input, thread, sales);
     }
     let turn = next();

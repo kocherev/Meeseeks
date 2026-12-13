@@ -222,3 +222,150 @@ async fn legacy_and_invalid_commands_do_not_become_timers_or_model_turns() -> Re
     assert!(ledger.claim().await?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_original_live_message_can_change_a_schedule() -> Result<()> {
+    use meeseeks::ledger::{ReminderAction::*, ReminderReply::*};
+    let db = Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let ask = "Remind me in ten minutes to stretch.";
+    let create = Create {
+        when: "in 10m".into(),
+        message: "Stretch".into(),
+    };
+    ledger.accept("legacy", ask).await?;
+    let old = ledger
+        .accept_chat(Chad, "legacy", ask, Some("phone"))
+        .await?;
+    ledger.claim().await?;
+    assert!(ledger.reminder_origin(old.id).await.is_err());
+    assert!(ledger.apply_reminder(old.id, &create, 1000).await.is_err());
+    ledger.recover().await?;
+    assert_eq!(ledger.get(old.id).await?.unwrap().status, "attention");
+
+    let job = ledger.accept_chat(Chad, "new", ask, Some("phone")).await?;
+    let id = job.id;
+    ledger.accept_chat(Chad, "new", ask, None).await?;
+    assert!(ledger.apply_reminder(id, &create, 1000).await.is_err());
+    ledger.claim().await?;
+    assert_eq!(ledger.reminder_origin(id).await?.as_deref(), Some("phone"));
+    let Confirm(receipt) = ledger.apply_reminder(id, &create, 1000).await? else {
+        panic!()
+    };
+    assert_eq!(
+        ledger.apply_reminder(id, &create, 100_000).await?,
+        Confirm(receipt.clone())
+    );
+    assert!(matches!(
+        ledger.apply_reminder(id, &Cancel { id }, 1000).await?,
+        Reject(_)
+    ));
+    assert_eq!(
+        ledger.poll_reminders(2_000).await?,
+        WaitUntil(Some(601_000))
+    );
+
+    // Lose the model response after COMMIT. The saved action still has a receipt.
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    ledger.recover().await?;
+    let restored = ledger.get(id).await?.unwrap();
+    assert_eq!(restored.status, "complete");
+    assert_eq!(restored.output, receipt);
+    assert!(ledger.apply_reminder(id, &create, 1000).await.is_err());
+    assert_eq!(ledger.poll_reminders(601_000).await?, Delivered);
+    assert_eq!(ledger.poll_reminders(601_000).await?, WaitUntil(None));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lost_receipt_never_leaves_an_unreported_schedule() -> Result<()> {
+    use meeseeks::ledger::{ReminderAction::*, ReminderReply::*};
+    let db = Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let job = ledger
+        .accept_chat(Chad, "save", "Remind me in ten minutes", None)
+        .await?;
+    let id = job.id;
+    ledger.claim().await?;
+    let create = Create {
+        when: "in 10m".into(),
+        message: "Check the kettle".into(),
+    };
+    let conn = db.connect()?;
+    conn.execute_batch(
+        "CREATE TRIGGER unavailable BEFORE UPDATE ON reminder_actions
+        BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;",
+    )
+    .await?;
+    assert!(ledger.apply_reminder(id, &create, 1).await.is_err());
+    assert_eq!(ledger.reminder_counts().await?, (0, 0));
+    conn.execute_batch("DROP TRIGGER unavailable;").await?;
+    let Confirm(receipt) = ledger.apply_reminder(id, &create, 1).await? else {
+        panic!()
+    };
+    ledger.finish(id, "failed", "Interrupted").await?;
+    let saved = ledger.get(id).await?.unwrap();
+    assert_eq!(saved.status, "complete");
+    assert_eq!(saved.output, receipt);
+    Ok(())
+}
+
+#[tokio::test]
+async fn edits_respect_chat_ownership_and_cannot_resurrect_a_cancelled_timer() -> Result<()> {
+    use meeseeks::ledger::{ReminderAction::*, ReminderReply::*};
+    let db = Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let id = ledger
+        .accept_reminder(Sales, "initial", "/remind in 10m Stretch", None, 1)
+        .await?
+        .id;
+    let job = ledger
+        .accept_chat(Chad, "foreign", "Move that to Friday", None)
+        .await?
+        .id;
+    ledger.claim().await?;
+    assert_eq!(
+        ledger.apply_reminder(job, &List {}, 10).await?,
+        Confirm("No reminders in this chat.".into())
+    );
+    assert_eq!(
+        ledger.apply_reminder(job, &Cancel { id }, 10).await?,
+        Reject(reminder::MISSING)
+    );
+    let change = || Update {
+        id,
+        when: Some("in 1m".into()),
+        message: Some("Stand up".into()),
+    };
+    for (request, action, counts) in [
+        ("pause", Pause { id }, (0, 1)),
+        ("edit", change(), (0, 1)),
+        ("resume", Resume { id }, (1, 0)),
+    ] {
+        let edit = ledger.accept_chat(Sales, request, request, None).await?.id;
+        ledger.claim_for(Sales).await?;
+        assert!(matches!(
+            ledger.apply_reminder(edit, &action, 10).await?,
+            Confirm(_)
+        ));
+        ledger.finish(edit, "complete", "Done").await?;
+        assert_eq!(ledger.reminder_counts().await?, counts);
+    }
+    assert_eq!(ledger.poll_reminders(11).await?, WaitUntil(Some(60_010)));
+    let late = ledger.accept_chat(Sales, "late", "Move it", None).await?.id;
+    ledger.claim_for(Sales).await?;
+    let Confirm(list) = ledger.apply_reminder(late, &List {}, 15).await? else {
+        panic!()
+    };
+    assert!(list.contains("Stand up"));
+    ledger
+        .accept_reminder(Sales, "cancel", &format!("/remind cancel {id}"), None, 16)
+        .await?;
+    assert_eq!(
+        ledger.apply_reminder(late, &change(), 17).await?,
+        Reject(reminder::MISSING)
+    );
+    assert_eq!(ledger.poll_reminders(70_000).await?, WaitUntil(None));
+    Ok(())
+}

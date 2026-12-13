@@ -52,10 +52,13 @@ impl Outbox {
              CREATE INDEX IF NOT EXISTS push_ready ON push_outbox(state,due,job);
              CREATE INDEX IF NOT EXISTS push_age ON push_outbox(created);
              DROP TRIGGER IF EXISTS push_job;
-             CREATE TRIGGER IF NOT EXISTS push_final_job AFTER UPDATE OF status ON jobs
+             DROP TRIGGER IF EXISTS push_final_job;
+             CREATE TRIGGER push_final_job AFTER UPDATE OF status ON jobs
              WHEN OLD.status='running' AND NEW.status IN ('complete','attention','failed')
              AND EXISTS (SELECT 1 FROM push_targets WHERE enabled=1)
-             AND NEW.request NOT GLOB 'sales:*' BEGIN
+             AND NEW.request NOT GLOB 'sales:*'
+             AND (NEW.status!='complete' OR NOT EXISTS
+                 (SELECT 1 FROM reminder_actions WHERE job=NEW.id AND used=1)) BEGIN
                 DELETE FROM push_outbox WHERE created < unixepoch() - 86400;
                 INSERT INTO push_outbox(device, job, kind, created)
                     SELECT device, NEW.id, NEW.status, unixepoch() FROM push_targets WHERE enabled=1;
@@ -333,6 +336,58 @@ mod tests {
             ledger.poll_reminders(61_000).await?,
             ReminderPoll::WaitUntil(None)
         );
+        assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_due_message_alerts_after_a_chat_action_and_restart() -> Result<()> {
+        use meeseeks::ledger::{ReminderAction, ReminderPoll};
+        use meeseeks_device::Agent::Sales;
+
+        let (db, mut ledger, _, queue) = setup().await?;
+        queue.register(PHONE, Some("02")).await?;
+        queue.register(MAC, Some("03")).await?;
+        let id = ledger
+            .accept_chat(Sales, "ask", "Remind me in 1m", Some(PHONE))
+            .await?
+            .id;
+        ledger.claim_for(Sales).await?;
+        ledger
+            .apply_reminder(
+                id,
+                &ReminderAction::Create {
+                    when: "in 1m".into(),
+                    message: "Tea".into(),
+                },
+                1000,
+            )
+            .await?;
+        ledger.recover().await?;
+        let id = ledger
+            .accept_chat(Sales, "list", "What is scheduled?", None)
+            .await?
+            .id;
+        ledger.claim_for(Sales).await?;
+        ledger
+            .apply_reminder(id, &ReminderAction::List {}, 5000)
+            .await?;
+        ledger.finish(id, "complete", "Tea").await?;
+        let mut queue = Outbox::open(db, true).await?;
+        assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        assert_eq!(
+            ledger.poll_reminders(61_000).await?,
+            ReminderPoll::Delivered
+        );
+        let mut alerted = Vec::new();
+        for _ in 0..2 {
+            let alert = next(&mut queue, now()?).await?;
+            assert_eq!(alert.kind, Alert::Reminder);
+            assert_eq!(ledger.get(alert.job).await?.unwrap().agent, Sales);
+            alerted.push(alert.device);
+        }
+        alerted.sort();
+        assert_eq!(alerted, [PHONE, MAC]);
         assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
         Ok(())
     }
