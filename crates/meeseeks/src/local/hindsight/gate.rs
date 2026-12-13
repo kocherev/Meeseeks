@@ -35,7 +35,7 @@ impl Gate {
             ensure!(valid_bank(&bank) && banks.insert(bank));
         }
         ensure!(!banks.is_empty());
-        let client = Client::configured(Config {
+        let client = Client::loopback(Config {
             url: settings.url,
             token: Some(settings.token),
             chat_queries: false,

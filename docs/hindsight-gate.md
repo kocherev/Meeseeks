@@ -6,7 +6,13 @@ Disable forwarding and PTYs. The key grants read and write access to every
 listed bank. Give it only to the trusted Core relay. Keep that relay private
 because the HTTP request itself carries no proof of identity.
 
-1. Stop Core and set `MEESEEKS_HINDSIGHT_CONFIG` to its private relay configuration.
+1. Have the relay listen on a Unix socket owned by the Core account
+   (for example, `meeseeks`), mode `0600`, in a directory other users cannot write.
+   The relay needs no TCP port. Stop Core and set `MEESEEKS_HINDSIGHT_CONFIG`
+   to a file outside its profile with mode `0600` containing
+   `{"url":"unix:///run/meeseeks-memory.sock"}`. Use an absolute path with
+   ASCII letters, digits, dots, underscores or hyphens in each name.
+   Avoid `.` and `..` segments. Changing the path requires fresh indexing.
    Run `meeseeks memory banks` for that profile. It prints a JSON array with
    the Chad, Sales and company bank IDs for this destination.
 2. As the Hindsight administrator, provision those banks. Put the exact array
