@@ -6,6 +6,13 @@ use meeseeks::{connections, skills};
 use meeseeks_device::library::{Confirmation, Operation, Response};
 pub(crate) use retention::check_terminal;
 
+#[derive(Clone)]
+pub(super) struct WriteReceipt {
+    arguments: Value,
+    reply: Value,
+    revision: i64,
+}
+
 pub(super) struct Library {
     skills: skills::Library,
     feeds: connections::Connections,

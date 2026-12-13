@@ -57,6 +57,14 @@ fn rejected(message: &str) -> Value {
     json!({"ok":false,"message":message})
 }
 
+fn require_current_access(grant: Grant) -> Result<()> {
+    ensure!(
+        grant.version >= CAPABILITIES && grant.capability_revision.is_some(),
+        "Library access changed. Send a fresh message."
+    );
+    Ok(())
+}
+
 impl Service {
     async fn library_turn(
         &self,
@@ -66,10 +74,7 @@ impl Service {
     ) -> Result<(Job, Grant)> {
         self.check_external_policy(store).await?;
         let (job, grant) = store.context_turn(thread, turn).await?;
-        ensure!(
-            grant.version >= CAPABILITIES && grant.capability_revision.is_some(),
-            "Library access changed. Send a fresh message."
-        );
+        require_current_access(grant)?;
         Ok((job, grant))
     }
 
@@ -83,7 +88,15 @@ impl Service {
             return Ok(rejected("Check the fields for this library action."));
         };
         let mut store = self.store.lock().await;
-        let (job, grant) = self.library_turn(&mut store, thread, turn).await?;
+        let write = matches!(call, Call::Skill { .. } | Call::Connection { .. });
+        let (job, grant) = if write {
+            // A successful change expires its own grant. Authenticate the caller
+            // before distinguishing a lost receipt from a fresh write.
+            self.check_external_policy(&mut store).await?;
+            store.context_turn(thread, turn).await?
+        } else {
+            self.library_turn(&mut store, thread, turn).await?
+        };
         let active = store.library_call(job.agent)?;
         if matches!(call, Call::Read { .. } | Call::Lookup { .. }) {
             // Publish only after the grant is checked again at turn completion.
@@ -102,12 +115,35 @@ impl Service {
                     .agent_origin(job.id, meeseeks::ledger::delegation::VERSION)
                     .await?;
                 store.verify_origin(device).await?;
-                let write = matches!(other, Call::Skill { .. } | Call::Connection { .. });
+                if write {
+                    let active = store.active.get(&job.agent).context("Inactive message.")?;
+                    if let Some(saved) = &active.library_receipt {
+                        ensure!(
+                            saved.arguments == *arguments
+                                && saved.revision == store.context_settings()?.revision,
+                            "Library access changed. Send a fresh message."
+                        );
+                        return Ok(saved.reply.clone());
+                    }
+                    require_current_access(grant)?;
+                }
                 let result = store.manage_library(&job, other).await;
                 if write {
-                    let changed = result.as_ref().is_ok_and(|v| v["ok"] == true);
-                    self.refresh_after_change(&mut store, changed.then_some(job.id))
+                    let saved = result.as_ref().ok().filter(|v| v["ok"] == true);
+                    self.refresh_after_change(&mut store, saved.map(|_| job.id))
                         .await?;
+                    if let Some(reply) = saved {
+                        let receipt = WriteReceipt {
+                            arguments: arguments.clone(),
+                            reply: reply.clone(),
+                            revision: store.context_settings()?.revision,
+                        };
+                        let active = store
+                            .active
+                            .get_mut(&job.agent)
+                            .context("Inactive message.")?;
+                        active.library_receipt = Some(receipt);
+                    }
                 } else {
                     self.library_turn(&mut store, thread, turn).await?;
                     if result.is_ok() {
