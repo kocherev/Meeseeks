@@ -1,6 +1,7 @@
 //! A single-use computer run belongs to one running ledger job. Core supplies
 //! the authenticated agent and rechecks the device and grant before committing.
 mod store;
+pub(crate) use store::install_runs;
 #[cfg(test)]
 mod tests;
 #[cfg(unix)]

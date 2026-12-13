@@ -168,6 +168,7 @@ impl Ledger {
         delegation::install(&db).await?;
         history::install(&db).await?;
         sources::install(&db).await?;
+        crate::computer::install_runs(&db).await?;
         Ok(Self { db })
     }
 

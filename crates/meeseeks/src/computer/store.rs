@@ -34,6 +34,31 @@ pub(super) async fn installation(db: &Connection) -> Result<(i64, Option<String>
     Ok((row.get(0)?, row.get(1)?))
 }
 
+// The ledger needs run receipts even when no workspace has been opened yet.
+pub(crate) async fn install_runs(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS computer_runs (
+            seq INTEGER PRIMARY KEY, agent TEXT NOT NULL REFERENCES agent_profiles(agent),
+            job INTEGER NOT NULL UNIQUE REFERENCES jobs(id), nonce TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK(revision>=0), profile INTEGER NOT NULL,
+            input_digest TEXT NOT NULL, output_digest TEXT, at_ms INTEGER NOT NULL,
+            phase TEXT NOT NULL CHECK(phase IN
+                ('running','committed','failed','cancelled','uncertain')),
+            status INTEGER CHECK(status BETWEEN 0 AND 255)
+        );
+        CREATE INDEX IF NOT EXISTS computer_history ON computer_runs(agent,seq);
+        CREATE UNIQUE INDEX IF NOT EXISTS computer_busy ON computer_runs(agent)
+            WHERE phase='running';
+        CREATE TRIGGER IF NOT EXISTS computer_job_ended AFTER UPDATE OF status ON jobs
+        WHEN OLD.status='running' AND NEW.status<>'running' BEGIN
+            UPDATE computer_runs SET phase='uncertain',at_ms=MAX(at_ms,unixepoch()*1000)
+            WHERE job=NEW.id AND phase='running';
+        END;",
+    )
+    .await?;
+    Ok(())
+}
+
 impl Workspace {
     /// Open after Ledger and Registry in the same profile database.
     pub async fn open(db: Connection) -> Result<Self> {
@@ -46,24 +71,7 @@ impl Workspace {
             CREATE TABLE IF NOT EXISTS computer_workspaces (
                 agent TEXT PRIMARY KEY NOT NULL REFERENCES agent_profiles(agent),
                 revision INTEGER NOT NULL CHECK(revision>0), files TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS computer_runs (
-                seq INTEGER PRIMARY KEY, agent TEXT NOT NULL REFERENCES agent_profiles(agent),
-                job INTEGER NOT NULL UNIQUE REFERENCES jobs(id), nonce TEXT NOT NULL,
-                revision INTEGER NOT NULL CHECK(revision>=0), profile INTEGER NOT NULL,
-                input_digest TEXT NOT NULL, output_digest TEXT, at_ms INTEGER NOT NULL,
-                phase TEXT NOT NULL CHECK(phase IN
-                    ('running','committed','failed','cancelled','uncertain')),
-                status INTEGER CHECK(status BETWEEN 0 AND 255)
-            );
-            CREATE INDEX IF NOT EXISTS computer_history ON computer_runs(agent,seq);
-            CREATE UNIQUE INDEX IF NOT EXISTS computer_busy ON computer_runs(agent)
-                WHERE phase='running';
-            CREATE TRIGGER IF NOT EXISTS computer_job_ended AFTER UPDATE OF status ON jobs
-            WHEN OLD.status='running' AND NEW.status<>'running' BEGIN
-                UPDATE computer_runs SET phase='uncertain',at_ms=MAX(at_ms,unixepoch()*1000)
-                WHERE job=NEW.id AND phase='running';
-            END;",
+            );",
         )
         .await?;
         Ok(Self { db })
