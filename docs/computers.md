@@ -48,25 +48,50 @@ approval for the chosen host. The following is a staging checklist.
 2. Build the worker and separate verifier with
    `cargo build --release --locked -p meeseeks-computer --target x86_64-unknown-linux-musl --bin meeseeks-computer --example verify`.
    Use the host's verified `/usr/bin/busybox`. The pilot package pin is
-   `busybox-static=1:1.36.1-6ubuntu3.1`. Check `dpkg-query -W busybox-static`,
-   `dpkg --verify busybox-static` and `readelf -lW` on both executables.
-   Reject interpreters and nonstatic builds. Record SHA-256 digests for the
-   reviewed binaries and unit files outside the worker root. Match them again
-   after staging. The verifier stays outside that root.
+   `busybox-static=1:1.36.1-6ubuntu3.1`. Check `dpkg-query -W busybox-static`
+   and `dpkg --verify busybox-static`. Resolve any missing package files,
+   including examples omitted by minimal images. Run `readelf -lWd` on
+   BusyBox, the worker and the verifier. Reject any `INTERP` segment or
+   `NEEDED` entry. Record SHA-256 digests for the binaries, units and
+   tmpfiles rule outside the worker root. Check them again after staging.
+   Keep the verifier outside that root.
 3. Prepare a clean root at `/opt/meeseeks/computer` owned by root. Give
    the root, `bin`, `worker` and `bin/busybox` mode 0555. Copy each binary
-   as a regular file with one link on the same filesystem. Create empty,
-   root-owned 0555 directories `work`, `dev`, `home`, `proc`, `root`, `run`,
-   `sys`, `tmp` and `var`. Keep all other files, links, mounts and secrets
-   out. No ancestor may be writable by the service or dynamic users.
+   as a root-owned regular file with one link on the same filesystem. Create empty,
+   root-owned 0555 directories `work`, `dev`, `etc`, `home`, `proc`, `root`,
+   `run`, `sys`, `tmp`, `usr` and `var`. Keep all other files, links, mounts
+   and secrets out. No ancestor may be writable by the service or dynamic users.
 4. Stage [the tmpfiles rule and both units](../ops/computer) as root-owned
    0644 files in `/etc/tmpfiles.d` and `/etc/systemd/system` respectively.
-   Check both units with `systemd-analyze verify`. Resolve warnings before
-   enabling the feature. Create just the declared runtime directory with
+   Run the [unit check](#check-the-staged-units) and resolve any warnings.
+5. Create just the declared runtime directory with
    `systemd-tmpfiles --create /etc/tmpfiles.d/meeseeks-computer.conf`.
-   Reload the manager and enable and start only `meeseeks-computer.socket`.
+   Run `systemctl daemon-reload` and `systemctl enable --now meeseeks-computer.socket`.
    Verify the directory is root:meeseeks 0750 and the socket root:meeseeks
    0660. Never start the service template directly.
+
+## Check the staged units
+
+On systemd 255 a direct `systemd-analyze verify` looks for `/worker` in
+the manager's root even when the unit sets `RootDirectory=`. Use a
+[temporary verification root](https://www.freedesktop.org/software/systemd/man/255/systemd-analyze.html#--root=)
+with the staged files and system units. Run as root on the approved staging
+host. The check creates no worker mount and starts no service.
+
+```sh
+(
+    set -eu
+    check=$(mktemp -d /run/meeseeks-check.XXXXXX)
+    trap 'rm -rf -- "$check"' EXIT
+    mkdir -p "$check/etc/systemd/system" "$check/usr/lib/systemd"
+    cp -a /usr/lib/systemd/system "$check/usr/lib/systemd/"
+    cp -L /etc/os-release "$check/etc/"
+    cp /etc/systemd/system/meeseeks-computer.socket \
+       /etc/systemd/system/meeseeks-computer@.service "$check/etc/systemd/system/"
+    cp /opt/meeseeks/computer/worker "$check/worker"
+    systemd-analyze --root="$check" verify meeseeks-computer.socket meeseeks-computer@.service
+)
+```
 
 ## Verify and recover
 
@@ -82,9 +107,11 @@ host paths and a read-only executable root. It reads the active groups under
 memory and zero swap. It requires the loopback socket attempt to fail with
 EPERM, rejects invalid exports and excessive output, closes a running
 connection, tests the eight second deadline and checks that no tasks remain.
-A final fresh run must see no prior files. A failing check blocks activation.
+A final fresh run must see no prior files. Repeat after a clean boot and
+recheck the staged digests and directory modes. A failing check blocks activation.
 
-Confirm the socket admits at most four services. The outer service limit is
+With four synthetic runs active, check that the socket drops a fifth
+connection and all four runs still finish. The outer service limit is
 12 seconds per instance. In a separate synthetic Core test, revoke a grant or
 stop a job while it runs, interrupt Core and repeat a receipt. Check saved data
 after each case, including a disconnected worker. No failed or uncertain run
@@ -104,6 +131,15 @@ The [connection identifier](https://github.com/systemd/systemd/blob/v255/src/cor
 gives each active service a distinct `User=mc%i`. The [default dynamic name](https://github.com/systemd/systemd/blob/v255/src/core/unit.c#L3940-L4028)
 can [share a UID between instances](https://github.com/systemd/systemd/issues/38246).
 UIDs can be recycled after exit. No file is retained under them.
+
+systemd [prepares `/etc` and `/usr`](https://github.com/systemd/systemd/blob/v255/src/shared/base-filesystem.c#L31-L45)
+even in a minimal root. The service hides both. It also needs
+[`/run/systemd/incoming`](https://github.com/systemd/systemd/blob/v255/src/core/exec-invoke.c#L3085-L3092)
+for a [final mount operation](https://github.com/systemd/systemd/blob/v255/src/core/namespace.c#L2592-L2595).
+Putting `/run` in `InaccessiblePaths=` breaks startup with `226/NAMESPACE`.
+Each invocation gets a private read-only `/run` with mode 0000. Before
+reading a request the worker requires all ten hidden directories to be
+root-owned with mode 0000. The only writable directory is `/work`.
 
 [Network namespace setup can degrade](https://github.com/systemd/systemd/blob/v255/src/core/exec-invoke.c#L4219-L4235).
 The worker independently verifies hard limits, mount flags, identity, empty

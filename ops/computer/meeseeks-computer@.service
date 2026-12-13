@@ -16,9 +16,11 @@ RootDirectory=/opt/meeseeks/computer
 WorkingDirectory=/work
 MountAPIVFS=no
 TemporaryFileSystem=/work:rw,nosuid,nodev,noexec,mode=1777,size=1M,nr_inodes=128
-# These paths are relative to the unit root. Hide the private temporary dirs
-# implied by DynamicUser and the API filesystem exceptions in ProtectSystem.
-InaccessiblePaths=+/tmp +/var +/run +/proc +/sys +/dev +/home +/root
+# systemd needs /run/systemd/incoming while it prepares the namespace.
+# An empty private mount lets it finish without giving the worker access.
+TemporaryFileSystem=/run:ro,nosuid,nodev,noexec,mode=0000,size=64K,nr_inodes=64
+# Include /etc and /usr because systemd creates them in a directory root.
+InaccessiblePaths=+/tmp +/var +/etc +/usr +/proc +/sys +/dev +/home +/root
 ProtectSystem=strict
 PrivateMounts=yes
 PrivateNetwork=yes

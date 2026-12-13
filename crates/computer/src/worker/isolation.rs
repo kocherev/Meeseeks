@@ -171,19 +171,26 @@ fn root() -> Result<()> {
             && fs::read_dir("/work")?.next().is_none(),
         "Expected a fresh, bounded memory workspace and a read-only root."
     );
+    const HIDDEN: [&str; 10] = [
+        "dev", "etc", "home", "proc", "root", "run", "sys", "tmp", "usr", "var",
+    ];
+    let mut hidden = 0;
     for entry in fs::read_dir("/")? {
         let entry = entry?;
         match entry.file_name().to_str() {
             Some("worker" | "bin" | "work") => {}
-            Some("tmp" | "var" | "run" | "proc" | "sys" | "dev" | "home" | "root") => {
+            Some(name) if HIDDEN.contains(&name) => {
+                let meta = entry.metadata()?;
                 ensure!(
-                    entry.metadata()?.is_dir() && entry.metadata()?.mode() & 0o777 == 0,
+                    meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o7777 == 0,
                     "Unexpected accessible directory."
                 );
+                hidden += 1;
             }
             _ => anyhow::bail!("Unexpected root entry."),
         }
     }
+    ensure!(hidden == HIDDEN.len(), "Missing protected directory.");
     for path in ["/worker", "/bin", "/bin/busybox"] {
         let meta = fs::symlink_metadata(path)?;
         ensure!(

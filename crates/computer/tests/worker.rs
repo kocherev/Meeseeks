@@ -34,7 +34,6 @@ fn each_accepted_connection_requires_a_separate_confined_service() {
         "ExecStart=/worker",
         "WorkingDirectory=/work",
         "MountAPIVFS=no",
-        "InaccessiblePaths=+/tmp +/var +/run +/proc +/sys +/dev +/home +/root",
         "ProtectSystem=strict",
         "PrivateMounts=yes",
         "PrivateIPC=yes",
@@ -62,9 +61,19 @@ fn each_accepted_connection_requires_a_separate_confined_service() {
         "LimitFSIZE=64K",
         "LimitNOFILE=32",
         "TemporaryFileSystem=/work:rw,nosuid,nodev,noexec,mode=1777,size=1M,nr_inodes=128",
+        "TemporaryFileSystem=/run:ro,nosuid,nodev,noexec,mode=0000,size=64K,nr_inodes=64",
     ] {
         assert!(unit.lines().any(|s| s == line), "{line}");
     }
+    // Blocking /run itself prevents systemd from setting up its incoming mount.
+    let hidden: Vec<_> = unit
+        .lines()
+        .filter_map(|s| s.strip_prefix("InaccessiblePaths="))
+        .collect();
+    assert_eq!(
+        hidden,
+        ["+/tmp +/var +/etc +/usr +/proc +/sys +/dev +/home +/root"]
+    );
     assert!(!unit.lines().any(|s| s.starts_with("Bind")
         || s.starts_with("EnvironmentFile=")
         || s.starts_with("ExecStartPre=")));

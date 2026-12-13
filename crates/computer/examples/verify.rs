@@ -125,8 +125,9 @@ test "$PWD" = /work
 for path in / /worker /bin /bin/busybox; do
   if test -w "$path"; then exit 10; fi
 done
-for path in /etc /proc /home /root /var /dev /sys /run /tmp; do
-  if test -r "$path" || test -x "$path"; then exit 11; fi
+for path in /etc /usr /proc /home /root /var /dev /sys /run /tmp; do
+  test -d "$path" || exit 11
+  if test -r "$path" || test -w "$path" || test -x "$path"; then exit 12; fi
 done
 busybox cat input > copy
 busybox sleep 2
