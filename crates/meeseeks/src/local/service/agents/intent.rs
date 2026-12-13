@@ -2,12 +2,40 @@
 //! but a guessed action or a different target must not change the roster.
 use meeseeks_device::roster::{Action, Roster};
 
-fn command(prompt: &str, main: &str) -> Option<String> {
+// Only discard complete conversational openers. Searching for a verb anywhere
+// would also authorize an example, a quotation or a request not to act.
+fn creation_request(mut text: &str) -> &str {
+    while let Some((intro, rest)) = text.split_once(['.', '!', ':', ',', '\r', '\n']) {
+        if !matches!(
+            intro.trim_end(),
+            "hi" | "hello"
+                | "hey"
+                | "ok"
+                | "okay"
+                | "great"
+                | "thanks"
+                | "interesting"
+                | "let's try this"
+                | "let's see what you can do"
+        ) {
+            break;
+        }
+        text = rest.trim_start();
+    }
+    text
+}
+
+fn command(prompt: &str, main: &str, creating: bool) -> Option<String> {
     let text = prompt.trim().to_lowercase().replace('’', "'");
     let text = text
         .strip_prefix(&format!("{},", main.to_lowercase()))
         .unwrap_or(&text)
         .trim_start();
+    let text = if creating {
+        creation_request(text)
+    } else {
+        text
+    };
     let polite = ["could you ", "would you ", "can you ", "i want you to "]
         .into_iter()
         .find_map(|p| text.strip_prefix(p));
@@ -110,7 +138,7 @@ fn create(command: &str, name: &str) -> bool {
 pub(super) fn allows(prompt: &str, roster: &Roster, action: &Action) -> bool {
     let Some(cmd) = roster
         .profile(roster.main)
-        .and_then(|p| command(prompt, &p.name))
+        .and_then(|p| command(prompt, &p.name, matches!(action, Action::Create { .. })))
     else {
         return false;
     };
@@ -187,8 +215,11 @@ mod tests {
 
     #[test]
     fn distinguish_a_named_or_delegated_choice_from_advice() {
-        let requested = |text| command(text, "Chad").is_some_and(|c| create(&c, "alex"));
+        let requested = |text| command(text, "Chad", true).is_some_and(|c| create(&c, "alex"));
         for command in [
+            "Chad, thanks! Please create an agent called Alex.",
+            "OK. Let’s try this:\r\n\r\nCreate Alex to compare quotes.",
+            "Hello, could you create Alex for purchasing?",
             "Chad, could you please create Alex for sourcing?",
             "create alex to compare supplier quotes from files i give you. flag hidden fees, recommend the best offer in two sentences and never contact vendors",
             "create alex without any skills",
@@ -201,6 +232,13 @@ mod tests {
             assert!(requested(command), "{command}");
         }
         for command in [
+            "Interesting. Here's an example:\nCreate an agent called Alex.",
+            "Thanks! Don't do this:\nCreate Alex.",
+            "Let's try this: if the bid wins, create Alex.",
+            "Great! \"Create Alex.\"",
+            "Interesting. Create Sam.\nCreate Alex.",
+            "Okay, create an agent called Robin to help Alex.",
+            "Okay, create Alex. Actually, don't.",
             "create robin to review an estimate for alex",
             "create an agent called sam",
             "create a draft for my agent",
@@ -287,6 +325,10 @@ mod tests {
         }
         for (prompt, change) in [
             ("Who is my main agent?", main.clone()),
+            (
+                "Interesting. Let's try this:\nArchive Alex.",
+                Action::Archive { id },
+            ),
             ("Make Robin my main agent.", main.clone()),
             ("Make Alex my main agent if Sales agrees.", main),
             ("Show Alex’s Soul.", update.clone()),

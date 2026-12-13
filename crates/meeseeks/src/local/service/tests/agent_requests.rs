@@ -156,3 +156,35 @@ async fn only_a_current_request_can_edit_an_existing_profile() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn conversational_creation_saves_only_the_named_specialist_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = test_service(dir.path()).await?;
+    let prompt = "Interesting. Let's see what you can do: \nCreate an agent called Alex. \
+                  Review supplier quotes, compare fees and challenge estimates. Be direct.";
+    let _cancel = active_owner(&service, prompt, 2, pinned(1)).await?;
+    let create = |name: &str| {
+        agents(json!({"action":"create","expected_revision":1,"name":name,
+                      "role":"Buyer","soul":"Review prices."}))
+    };
+    let rejected = service.handle(create("Sam"), None).await?;
+    assert_eq!(rejected["ok"], false);
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap()
+            .contains("proposed name")
+    );
+    let result = service.handle(create("Alex"), None).await?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(service.handle(create("Alex"), None).await?, result);
+    let store = service.store.lock().await;
+    let roster = store.profile.registry.snapshot().await?;
+    assert_eq!(roster.revision, 2);
+    assert_eq!(roster.agents.len(), 2);
+    assert_eq!(roster.agents[1].name, "Alex");
+    assert_eq!(roster.agents[1].role, "Buyer");
+    assert_eq!(store.library.revision(), 0);
+    Ok(())
+}
