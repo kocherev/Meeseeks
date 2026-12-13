@@ -6,6 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path, time::Duration};
 
+pub(super) mod gate;
+
 const RESPONSE_LIMIT: usize = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -42,6 +44,14 @@ fn valid_bank(bank: &str) -> bool {
 
 fn bounded(text: &str) -> bool {
     text.len() <= 512 && !text.trim().is_empty()
+}
+
+fn index_payload(document: &str, text: &str) -> Value {
+    json!({"items":[{"content":text,"document_id":document,"update_mode":"replace"}],"async":false})
+}
+
+fn recall_payload(query: &str) -> Value {
+    json!({"query":query,"budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}})
 }
 
 impl Client {
@@ -143,7 +153,7 @@ impl Client {
 
     pub async fn index(&self, bank: &str, document: &str, text: &str) -> Result<()> {
         ensure!(uuid(document) && bounded(text), "Invalid approved memory.");
-        let payload = json!({"items":[{"content":text,"document_id":document,"update_mode":"replace"}],"async":false});
+        let payload = index_payload(document, text);
         let ack = self
             .post(bank, "", payload, Duration::from_secs(20))
             .await?;
@@ -159,7 +169,7 @@ impl Client {
 
     pub async fn recall(&self, bank: &str, query: &str) -> Result<Vec<String>> {
         ensure!(bounded(query), "Invalid memory query.");
-        let payload = json!({"query":query,"budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}});
+        let payload = recall_payload(query);
         let page = self
             .post(bank, "/recall", payload, Duration::from_secs(1))
             .await?;

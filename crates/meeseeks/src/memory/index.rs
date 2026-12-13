@@ -17,7 +17,38 @@ pub struct Hits {
     pub company: Vec<String>,
 }
 
+async fn reserve(tx: &turso::Connection, scope: &str, destination: &str) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO memory_banks(scope, bank, destination) VALUES(?1,?2,?3)",
+        (scope, format!("m-{}-{scope}", Uuid::new_v4()), destination),
+    )
+    .await?;
+    Ok(())
+}
+
 impl Notebook {
+    /// Reserve identities for an operator's allowlist. No document is approved or sent.
+    pub async fn reserve_banks(&mut self, destination: &str) -> Result<Vec<String>> {
+        ensure!(!destination.is_empty(), "Missing memory destination.");
+        let tx = self.db.unchecked_transaction().await?;
+        let mut ids = Vec::new();
+        for scope in Agent::ALL.into_iter().map(Agent::id).chain(["company"]) {
+            reserve(&tx, scope, destination).await?;
+            let row = tx
+                .query(
+                    "SELECT bank FROM memory_banks WHERE scope=?1 AND destination=?2",
+                    (scope, destination),
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing memory bank.")?;
+            ids.push(row.get(0)?);
+        }
+        tx.commit().await?;
+        Ok(ids)
+    }
+
     /// Record the exact revision before sending it. A lost response leaves it unconfirmed.
     pub async fn approve_index(
         &mut self,
@@ -34,11 +65,7 @@ impl Notebook {
             .context("Check the current note version before indexing.")?;
         let text = note.text.context("Retired notes cannot be indexed.")?;
         let tx = self.db.unchecked_transaction().await?;
-        tx.execute(
-            "INSERT OR IGNORE INTO memory_banks(scope, bank, destination) VALUES(?1,?2,?3)",
-            (scope, format!("m-{}-{scope}", Uuid::new_v4()), destination),
-        )
-        .await?;
+        reserve(&tx, scope, destination).await?;
         tx.execute(
             "INSERT OR IGNORE INTO note_index(document,bank,confirmed)
              SELECT ?1,bank,0 FROM memory_banks WHERE scope=?2 AND destination=?3",
