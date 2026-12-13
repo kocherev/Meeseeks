@@ -15,7 +15,29 @@ pub struct State {
     pub thread_id: Option<String>,
     policy: Option<String>,
     pub(crate) db: turso::Connection,
-    pub(crate) profile_lock: Arc<File>,
+    pub(crate) profile_lock: Arc<ProfileLock>,
+}
+
+pub(crate) struct ProfileLock(File);
+
+impl ProfileLock {
+    pub(crate) fn acquire(home: &Path) -> Result<Self> {
+        let lock = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(home.join("core.lock"))?;
+        lock.try_lock()
+            .context("Could not lock this home. Close any other Meeseeks session first.")?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A child starting at shutdown can briefly retain a duplicate descriptor.
+        let _ = self.0.unlock();
+    }
 }
 
 fn private_dir(path: &Path) -> std::io::Result<()> {
@@ -44,13 +66,7 @@ impl State {
     }
 
     pub async fn open(home: &Path) -> Result<Self> {
-        let lock = File::options()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(home.join("core.lock"))?;
-        lock.try_lock()
-            .context("Could not lock this home. Close any other Meeseeks session first.")?;
+        let lock = ProfileLock::acquire(home)?;
         let workspace = home.join("workspace");
         private_dir(&workspace)?;
         let file = home.join("instructions.md");
@@ -198,6 +214,38 @@ impl State {
         tx.commit().await?;
         self.thread_id = Some(id.to_owned());
         self.policy = Some(digest);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs::TryLockError;
+
+    #[test]
+    fn only_the_last_profile_owner_releases_the_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let owner = Arc::new(ProfileLock::acquire(home)?);
+        let worker = owner.clone();
+        // A child between fork and exec holds a duplicate of the same open file.
+        let inherited = worker.0.try_clone()?;
+        let contender = File::options().write(true).open(home.join("core.lock"))?;
+        drop(owner);
+        assert!(matches!(
+            contender.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(worker);
+        let next = ProfileLock::acquire(home)?;
+        drop(inherited);
+        assert!(matches!(
+            contender.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(next);
+        contender.try_lock()?;
         Ok(())
     }
 }
