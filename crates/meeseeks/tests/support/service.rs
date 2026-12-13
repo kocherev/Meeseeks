@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "computer.rs"]
+pub mod computer;
 #[path = "continuity.rs"]
 mod continuity;
 #[path = "conversation_memory.rs"]
@@ -36,7 +38,7 @@ impl Drop for Server {
 }
 
 fn cli(home: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_meeseeks"));
+    let mut cmd = Command::new(super::binary());
     cmd.env_remove("MEESEEKS_APNS_CONFIG")
         .env_remove("MEESEEKS_HINDSIGHT_CONFIG")
         .env_remove("MEESEEKS_SCRIPTS")
@@ -740,6 +742,7 @@ fn agents() {
 }
 
 pub fn check() {
+    computer::check(false);
     library::check();
     delegation::check();
     continuity::check();
@@ -1077,6 +1080,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         if text.starts_with("library-") {
             library::invoke(&home, thread, text, prompt, sales);
         }
+        if text.starts_with("computer-") || text == "result" {
+            computer::invoke(&home, thread, text, sales);
+        }
         if text.starts_with("history-") {
             continuity::invoke(&home, thread, text);
         }
@@ -1107,6 +1113,11 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
                 "{}",
                 json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":text,"itemId":"one","delta":"hello 🌊"}})
             );
+        }
+        if matches!(
+            text,
+            "stream" | "computer-cancel" | "computer-revoke" | "computer-disconnect"
+        ) {
             let cancel: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
             assert_eq!(cancel["method"], "turn/interrupt");
             assert_eq!(cancel["params"]["turnId"], text);
@@ -1117,7 +1128,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             );
             continue;
         }
-        if text == "interrupted" {
+        if matches!(text, "interrupted" | "computer-crash") {
             assert!(lines.next().is_none());
             return;
         }
