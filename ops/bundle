@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Assemble a fresh host-native release from two reviewed executables.
+# Assemble a fresh host-native release from reviewed executables.
 set -euo pipefail
 umask 022
-if [[ $# != 3 || ! -f $1 || ! -x $1 || ! -f $2 || ! -x $2 ]]; then
-    echo "Usage: ops/bundle MEESEEKS_BIN CODEX_BIN NEW_DIRECTORY" >&2
+if [[ $# != 4 || ! -f $1 || ! -x $1 || ! -f $2 || ! -x $2 || ! -f $3 || ! -x $3 ]]; then
+    echo "Usage: ops/bundle MEESEEKS_BIN CODEX_BIN CODE_MODE_HOST_BIN NEW_DIRECTORY" >&2
     exit 2
 fi
 ops=$(dirname "$0")
-mkdir -- "$3"
-install -m 0755 "$1" "$3/meeseeks"
-install -m 0755 "$2" "$3/codex"
-install -m 0755 "$ops/health" "$3/health"
-install -m 0644 "$ops/meeseeks.service" "$3/meeseeks.service"
-"$1" profile-format >"$3/PROFILE_FORMAT"
-rustc --edition 2024 -D warnings -O "$ops/maint.rs" -o "$3/maint"
-cd -- "$3"
-sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
+out=$4
+mkdir -- "$out"
+install -m 0755 "$1" "$out/meeseeks"
+install -m 0755 "$2" "$out/codex"
+install -m 0755 "$3" "$out/codex-code-mode-host"
+install -m 0755 "$ops/health" "$out/health"
+install -m 0644 "$ops/meeseeks.service" "$out/meeseeks.service"
+"$1" profile-format >"$out/PROFILE_FORMAT"
+rustc --edition 2024 -D warnings -O "$ops/maint.rs" -o "$out/maint"
+cd -- "$out"
+sha256sum meeseeks codex codex-code-mode-host health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS

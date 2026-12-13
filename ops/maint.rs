@@ -235,6 +235,7 @@ fn verified_worker(bundle: &Path) -> Result<PathBuf> {
     let artifacts = [
         "meeseeks",
         "codex",
+        "codex-code-mode-host",
         "health",
         "maint",
         "meeseeks.service",
