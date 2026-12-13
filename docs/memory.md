@@ -64,6 +64,10 @@ On a dedicated [Hindsight 1.3.0 server](https://hindsight.ai/oss/developer/confi
 
 Core skips banks with no eligible notes for this agent. It keeps exact topic matches first. For each bank it checks the returned IDs against current, confirmed local text. It alternates the eligible results, starting with the agent, so shared decisions have room too. Remote prose, other roles, old versions and overridden company notes cannot fill the three slots. If either search fails or reaches its one-second deadline, Core returns local matches without waiting for the other bank. Changing the URL or token requires fresh indexing for that destination.
 
+A search result can be related without answering the question. For example, a parking location says nothing about a parking fee. For a Hindsight-assisted `/recall`, Core asks Codex to select directly relevant notes in one temporary turn. It checks the selection against the latest local versions again before saving a reply. You see the approved text, scope, topic and version. A missing detail, invalid selection or change during the check leaves the answer empty and lets you retry. The temporary turn stays out of the agent’s ongoing Codex context. The message and result remain in Meeseeks chat.
+
+The owner's `memory search` command previews the candidates without this model check. Use it to inspect the ranking separately from the final reply.
+
 Editing or retiring a note blocks retrieval of the old revision. It does not delete copies in Hindsight, connected providers, earlier chats or backups. Manage those separately. Keep indexing disabled on restored test copies.
 
 The offline tests run a local HTTP fixture. They verify request scope, response checks, disconnection and retries. Evaluate meaning and ranking on your own approved index before relying on semantic search.
