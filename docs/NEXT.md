@@ -1,4 +1,4 @@
-# Verify scheduling on the private pilot
+# Verify the private pilot
 
 The [three schedule types](scheduling.md) shipped to the pilot in 0.0.9. Verify real-device display and taps separately. See [release evidence](releases.md). Keep optional scripts disabled unless the owner installs approved files.
 
@@ -29,9 +29,12 @@ Run `make check`, the [app checks](app.md) and the [restore drill](operations.md
 - [Approved scripts](../crates/meeseeks/src/local/service/scripts.rs) · Check the exact name, agent, file digest, output bounds and process cleanup.
 - [Notifications](../crates/meeseeks/src/local/service/push.rs) · Keep reminder confirmations quiet. Check one alert per registered device for the due message and no replay.
 
-## Next development step
+## Remaining pilot checks
 
-Verify [conversational memory](memory.md) across two paired clients, including a conflicting correction while one is offline. Exercise repeated compaction and scoped history lookup in a disposable profile. Keep business workflows and public distribution on hold.
+- After an unlocked launch, confirm the iPhone resumes both conversations. Inspect the first synchronization, the saved drafts and reaction, and routing from an authorized test notification on each device. The signed build number alone cannot prove a launch.
+- Check the current [memory](memory.md) receipt, a stale edit from a second device and the selected recipient in the Apple interface. The [release exercises](releases.md) cover two disposable device sessions and [repeated compaction](continuity.md).
+- Keep the computer unavailable on a host until the [worker checks](computers.md#host-preparation) pass there. Check the installed [Hindsight relay](memory.md#optional-hindsight-search) separately from Core. Verify the active search policy before promising the same recall as the isolated test environment.
+- Use a synthetic account for [agent setup](agents.md), [specialist review](delegation.md), [skills](skills.md) and [connections](connections.md). Verify both clients before enabling real business feeds. Public distribution is outside this pilot.
 
 ## Apple pilot regression checks
 
