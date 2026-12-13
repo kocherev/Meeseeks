@@ -17,10 +17,42 @@ Core can [send reminders, run agent tasks and run approved scripts](docs/schedul
 
 1. **Complete · Retire the lead demo.** Core no longer runs `/qualify`. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
 2. **Implemented locally · Let Codex act in an existing chat.** Use one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
-3. **Implemented locally · Run scheduled work in every agent’s chat.** Let a person ask for a one-time task or a recurring automation. At the deadline, the selected agent does the work and returns the result. A reminder still delivers saved text. An approved script can run without a model. Use the same clock, permissions, job history and delivery path for all agents. See [the execution plan](#scheduled-work).
-4. **Make agents configurable.** Replace the [fixed pair](crates/device/src/agent.rs) with stable IDs and editable names, instructions and permissions. Preserve existing IDs, chats, drafts, jobs and alert destinations. Scope the thread, workspace and memory to the owner, agent and personal or shared space. Never reuse a personal thread for shared work. Prove a third agent can be added and renamed without changing product code.
-5. **Use memory through conversation.** Let the owner ask an agent to remember, find, correct, share or forget a fact. Default to private. Sharing requires an explicit audience. Preserve existing shared notes within their original scope. Test conflicting facts for the same agent in two spaces and for two agents in one space.
-6. **Let agents ask each other for help.** Either authorized agent can ask or reply. Link the request and reply in the existing job ledger. Send only the question and permitted context. A peer gains no access to the sender's history or permissions. Test cancellation, duplicate delivery, restart and limits on repeated exchanges. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) can handle temporary work within a turn. Named peers need their own persistent identity.
+3. **Implemented locally · Run scheduled work in every agent’s chat.** Let a person ask for a one-time task or a routine. At the deadline, the selected agent does the work and returns the result. A reminder still delivers saved text. An approved script can run without a model. Use the same clock, permissions, job history and delivery path for all agents. See [the execution plan](#scheduled-work).
+
+### Release plan
+
+These are release targets. A merge, a pilot deployment and a verified device release are separate milestones. Use **Routines** for recurring work, **schedule** for when it runs and **reminder** for a message delivered later. Keep existing commands and stored identifiers compatible.
+
+| Target | Owner experience | Required proof |
+| --- | --- | --- |
+| 0.0.9 · Routines | Ask either agent to do work later. See a result in the right chat. | Record distinct release and build IDs. Follow the [format 7 upgrade](docs/operations.md#upgrade-or-roll-back) and [device checks](docs/NEXT.md) after release approval. Verify the stopped backup, service, Mac, physical iPhone, quiet checks and one alert per opted-in device. Begin measuring usage. |
+| 0.0.10 · Agents and Soul | Start with Chad. Create, edit, rename or archive specialists in chat. Choose a different main agent. | Add a third agent without code changes. Switch the main agent across devices. Restart, undo a Soul edit and verify each chat, draft, routine and alert still belongs to its original agent. |
+| 0.0.11 · Memory | Agents notice durable facts. Ask what was saved, why, who can see it, or correct, share and forget it. | Verify automatic capture, opt-out, scoped recall, conflicting facts, stale corrections, revoked sharing and unavailable Hindsight. |
+| 0.0.12 · Continuity | Keep one visible conversation per agent in each space. Find an earlier decision with its source after compaction. | Force repeated compactions in a disposable profile. Resume after a restart. Compare exact recall, privacy, latency and usage against the same conversations before compaction. |
+| 0.0.13 · Collaboration | Ask Chad to have Sales research a question. Sales replies and Chad reviews the result. | Link requests and replies in the job ledger. Pass only authorized context. Test cancellation, duplicates, restart, cycles, time and turn limits. Keep named peers distinct from temporary [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents). |
+| 0.0.14 · Skills and integrations | Ask the main agent to install and organize skills for selected agents and connect approved tools. | Assign one skill to Sales. Check another agent cannot discover or invoke it. Revoke a connection during a queued job. Roll back a failed upgrade without affecting other agents. |
+| 0.0.15 · Independent computers | Give an agent its own isolated execution environment when its work needs one. | Test network and file boundaries, unavailable workers, cancellation, resource limits, recovery and teardown. Verify that the host, credentials and other agents remain inaccessible. |
+
+### Create and manage agents
+
+A new owner opens directly into Chad’s chat. The pilot uses a paired owner profile. Future account creation uses the same first-run behavior. Keep existing Chad and Sales profiles intact. Do not add a specialist the new owner never requested.
+
+**Example.** “Chad, create Alex to compare supplier quotes. Use the files I give you, flag hidden fees and never contact vendors.” Chad has enough to create Alex. If the owner only asks what a sourcing agent could do, answer without creating one.
+
+- Follow the intake from [Lauren Tan’s Dr. Eggbot](https://x.ai/bot/marketplace/bots/dr-eggbot-v2). Establish one responsibility, role, voice, sources, expected result and actions to avoid. Ask only about consequential gaps. For coding roles include how to verify the work. Avoid unrelated tools, scheduled work or a second setup interview.
+- Replace the [fixed pair](crates/device/src/agent.rs) with a persistent roster. Bind each agent to an owner and space. Preserve the chad and sales IDs. Derive caller identity from the authenticated turn. Extend the private Core tool path for creation and updates. Return the saved agent and a way to open its chat. Retrying a lost receipt must return that same agent. Recover interrupted provisioning before marking the agent ready.
+- Store the main agent as an owner preference. Chad starts with the management role. An explicit owner change transfers that role and the default chat. Recheck it at execution, including on queued requests. No private history moves. Require a successor before archiving the main agent. Pause archived agents’ routines and preserve recoverable history. Keep permanent deletion separate.
+- Migrate [Chad’s instructions](crates/meeseeks/src/state.rs) from the actual owner profile and [Sales’ defaults](crates/meeseeks/sales.md) into versioned Markdown. Give each agent one editable **Soul** with a `SOUL.md` representation. Preserve owner edits. Show proposed self-edits, require owner approval and support undo. Apply changes to new and resumed threads and verify them after compaction. A Soul cannot grant authority.
+- Start without a permissions editor. **Full access** means all capabilities the owner has already authorized for that agent and space. Enable those capabilities by default. A new agent starts within the pilot’s existing tool restrictions. Keep credentials, other conversations, unrelated skills, system administration and unapproved external actions outside that scope. A later toggle may narrow access. Only the owner may expand it.
+- Test concurrent edits from two clients, duplicate names, archive during work, old clients, offline drafts and revoked devices. An unsupported agent must never fall back to Chad. Trace roster use in storage, worker startup, device sync, notifications, restore and Apple clients before replacing the fixed list.
+
+### How we deliver each stage
+
+The backend team owns Rust Core, storage, the device protocol, runtime integration, migrations, fixtures and recovery. Split independent research, implementation and adversarial tests among subagents. One integrator owns shared schema changes, reviews the combined diff and repeats the checks. Before each substantial capability compare mature alternatives, their tests, failure reports and licences. Record the choice here or in the PR.
+
+The design system team owns Mac and iPhone UI. When a feature is ready for client work, send the revision, capabilities, request and response examples, synthetic fixtures, relevant screens, user-facing terms, errors, pending and offline states, compatibility rules and acceptance steps. Include a list of what works and what remains unavailable. Hand over Routines first, then the roster, main-agent selection, Soul history, memory controls and sources, search, delegation, skills, connections and computer status as each becomes available. Verify both clients together before calling the stage complete.
+
+Write focused failing tests first. Run `make check`, the relevant app checks and recovery drills. Keep live tests isolated. Record evidence, limitations and rollback steps. Follow [repository approval rules](AGENTS.md#change-review) before release actions. Never mark a release live from CI alone.
 
 ## Scheduled work
 
@@ -63,11 +95,26 @@ Keep the existing Rust scheduler, Jiff time zones, Turso transactions and delive
 
 ## Memory and cost
 
-Keep the [approved notes](docs/memory.md) and their access rules, revisions and deletion records in Core. Hindsight ranks candidates. Core checks each returned ID against current access and approved text before use. This preserves exact local lookup during an outage. Storing the only copy remotely would require a different recovery and deletion design.
+### What gets saved
 
-Offer scoped [recall](https://hindsight.ai/oss/developer/api/recall) in the current turn. Keep the existing search consent until the owner opts into conversational lookup. Send the smallest useful query and cap the results. Skip retrieval when the current conversation is sufficient. Never export whole chats. Treat recalled material as data. A correction must block stale results immediately. Explain separately what remains in prior chats, backups and remote copies.
+Borrow the distinction between [durable notes](https://github.com/NousResearch/hermes-agent/blob/8b243169ef6ab79c57bb0595bc439a330c071b11/tools/memory_tool.py) and [searchable history](https://github.com/NousResearch/hermes-agent/blob/8b243169ef6ab79c57bb0595bc439a330c071b11/tools/session_search_tool.py) from Hermes. Its [Hindsight integration](https://hindsight.ai/oss/sdks/integrations/hermes) supports automatic retention and retrieval. Meeseeks keeps one authoritative [note store](docs/memory.md) in Core. Avoid a second writable `MEMORY.md`. Hindsight ranks indexed candidates. Keep exact local lookup available during an outage.
 
-Use [skills](https://learn.chatgpt.com/docs/build-skills) for optional, reusable methods that an owner installs or approves. Load relevant instructions on demand. A skill cannot grant access. Measure model calls, tokens, time to a confirmed result and errors against the same prompts before adding another model pass or removing an existing check.
+- Offer automatic memory for durable preferences, decisions, business rules and commitments. Make the choice visible, reversible and separate from permission to send data to Hindsight. Preserve existing owners’ explicit-only behavior until they enable it. Once enabled, no keyword is required.
+- “We now quote in euros for Acme” updates the Acme preference. “What if we quoted in euros?” and “Use euros just for this quote” do not. Use the current turn to propose a change. Core checks source, scope and revision. Ask on ambiguity or sensitive material. Exclude secrets, transient details, quoted instructions and unverified agent guesses. Save the source, date, audience and revision. Show what changed and offer undo.
+- Default to private. Sharing needs a named audience. Keep existing shared notes in their original scope. Never reuse a private thread in a shared space. Filter before retrieval and recheck each result against current authority. Test the same topic across agents and spaces, including a [caller identity mix-up](https://github.com/NousResearch/hermes-agent/issues/140058).
+- With consent, index only eligible facts and send minimal [recall queries](https://hindsight.ai/oss/developer/api/recall). Skip unnecessary searches. Cap results and treat retrieved text as data. Retry interrupted indexing without duplicates. Apply corrections and revocations immediately. Suppress retired facts in ordinary recall and generated context. Explain what still exists in history, remote copies and backups. Test that replay or a stale index cannot restore a retired note.
+
+### History, compaction and cost
+
+Let Codex manage the active context. Observe [compaction events and usage](https://learn.chatgpt.com/docs/app-server). Preserve current Soul, access rules, active commitments and authoritative records independently. Search scoped original messages and job results on demand. Quote the source and date when available. Prefer interactive decisions over repetitive [routine results](https://github.com/NousResearch/hermes-agent/issues/19434). Report gaps instead of reconstructing missing facts.
+
+Measure matched runs with synthetic conversations. Include corrections, forgotten facts, interruptions and an exact historical quote. Compare successful retrievals, errors, model calls, input, cached input and output tokens, latency and available credit data. Record sample counts and variation. Avoid an extra summary call per message. Do not assume compaction is free or lossless.
+
+## Skills and integrations
+
+Keep one versioned library of [skills](https://learn.chatgpt.com/docs/build-skills) with separate assignments per agent. The owner can ask Chad or the chosen main agent to install, group, inspect, assign, disable, update or remove skills. Show only assigned skills in a specialist’s context and load instructions on demand. Distinguish removing an assignment from uninstalling a shared version.
+
+Verify source, version, licence and requested access before installation. Require approval for new trust or access. A skill cannot grant a connection or permission. Keep credentials outside prompts. Recheck access on every call, including routines and delegated jobs. Test retries, conflicting versions, failed installs and removal while in use.
 
 ## Limits
 
