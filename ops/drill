@@ -39,13 +39,32 @@ cp -R "$root/releases/second" "$root/releases/old"
     sha256sum meeseeks codex health maint meeseeks.service >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
+for format in 6 7; do
+    (
+        cd "$root/releases/old"
+        printf '%s\n' "$format" >PROFILE_FORMAT
+        sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
+    )
+    reject "$maint" activate "$MEESEEKS_HOME" "$root" old
+done
+# A stale executable can have a freshly generated manifest and the wrong label.
 (
     cd "$root/releases/old"
-    printf '6\n' >PROFILE_FORMAT
+    printf '8\n' >PROFILE_FORMAT
+    printf '%s\n' '#!/bin/sh' '[ "$1" = profile-format ] || exit 1' 'echo 7' >meeseeks
     sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
+grep -q 'profile format' "$root/rejected"
+mkdir "$root/future" "$root/linked"
+touch "$root/future/core.lock" "$root/linked/core.lock"
+printf '9\n' >"$root/future/PROFILE_FORMAT"
+ln -s "$root/releases/first/PROFILE_FORMAT" "$root/linked/PROFILE_FORMAT"
+reject "$maint" activate "$root/future" "$root" second
+reject "$maint" activate "$root/linked" "$root" second
 [[ $(readlink "$root/current") == releases/first ]]
+printf '7\n' >"$profile/PROFILE_FORMAT"
+"$maint" activate "$profile" "$root" first
 
 export RESTIC_REPOSITORY="$root/vault" RESTIC_PASSWORD_FILE="$root/password" RESTIC_CACHE_DIR="$root/cache"
 unset RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND RESTIC_REPOSITORY_FILE
@@ -63,7 +82,23 @@ stop() {
     wait "$server"
     unset server
 }
+export MEESEEKS_HOME="$root/new-owner"
+meeseeks </dev/null
 start 0
+meeseeks agents | jq -e '.main == "chad" and [.agents[].id] == ["chad"]' >/dev/null
+stop
+export MEESEEKS_HOME="$profile"
+# Format 7 created this table before the owner sent a first message.
+sqlite3 -bail "$profile/core.db" "CREATE TABLE bot (
+    id TEXT PRIMARY KEY NOT NULL CHECK (id = 'chief-of-staff'),
+    thread_id TEXT NOT NULL CHECK (length(thread_id) > 0)
+);"
+printf 'Use the local time.\nPreserve this owner edit.\n' >"$profile/instructions.md"
+start 0
+cmp "$profile/PROFILE_FORMAT" "$root/releases/first/PROFILE_FORMAT"
+meeseeks agents | jq -e '.main == "chad" and [.agents[].id] == ["chad","sales"]' >/dev/null
+meeseeks agents soul chad | jq -jr .text | cmp - "$profile/instructions.md"
+meeseeks agents soul sales | jq -jr .text | cmp - crates/meeseeks/sales.md
 reject "$maint" activate "$MEESEEKS_HOME" "$root" second
 reject "$maint" backup "$MEESEEKS_HOME"
 reject env MEESEEKS_HOST=wrong.invalid "$root/current/health"
@@ -95,6 +130,16 @@ meeseeks submit --id later brief | jq -e '.id == 6' >/dev/null
 meeseeks submit --id script runtally | jq -e '.id == 7' >/dev/null
 [[ $(meeseeks wait 7) == "answered runtally" ]]
 meeseeks status | jq -e '.reminders == {"enabled":3,"paused":0}' >/dev/null
+create='{"action":"create","name":"Scout","role":"Research","soul":"Check sources."}'
+meeseeks agents apply create-scout 1 <<<"$create" >"$root/receipt"
+scout=$(jq -er '.agent | select(test("^a[0-9a-f]{24}$"))' "$root/receipt")
+[[ -d "$profile/agents/$scout/workspace" ]]
+jq -nc --arg id "$scout" '{action:"set_soul",id:$id,soul:"Cite sources."}' |
+    meeseeks agents apply edit-scout 2 >/dev/null
+jq -nc --arg id "$scout" '{action:"set_main",id:$id}' |
+    meeseeks agents apply main-scout 3 >/dev/null
+meeseeks agents >"$root/roster"
+jq -e --arg id "$scout" '.main == $id and .revision == 4' "$root/roster" >/dev/null
 meeseeks events >"$root/events"
 stop
 echo "Local control, pinned HTTPS, wrong-host rejection and busy-profile safeguards passed."
@@ -105,7 +150,7 @@ for file in "${credentials[@]}"; do
 done
 mkdir -p "$profile"/runtime/{tmp,cache}
 touch "$profile"/runtime/{tmp,cache}/temporary
-keep=(runtime/sessions/session.jsonl workspace/brief agents/sales/workspace/evidence workspace/files/not-an-ipc.sock
+keep=(runtime/sessions/session.jsonl workspace/brief agents/sales/workspace/evidence "agents/$scout/workspace/notes" workspace/files/not-an-ipc.sock
       workspace/stage/runtime/tmp/retain workspace/stage/runtime/cache/retain
       workspace/stage/runtime/auth.json workspace/stage/runtime/.credentials.json)
 for file in "${keep[@]}"; do
@@ -131,13 +176,16 @@ ln -s "$profile" "$root/profile-alias"
 snapshot=$(cd "$root/profile-alias" && "$maint" backup "$profile" |
     jq -er 'select(.message_type=="summary") | .snapshot_id')
 restic check --read-data --quiet
+# The reset can create a missing marker, so inspect the snapshot before restore.
+restic --no-cache dump "$snapshot" /PROFILE_FORMAT | cmp - "$profile/PROFILE_FORMAT"
 reject "$maint" restore latest "$root/invalid"
 reject "$maint" restore "$snapshot" "$MEESEEKS_HOME"
 openssl rand -hex 32 >"$root/wrong"
 reject env RESTIC_PASSWORD_FILE="$root/wrong" "$maint" restore "$snapshot" "$root/bad"
 [[ ! -e "$root/bad/profile" ]]
-"$maint" restore "$snapshot" "$root/fresh"
-for f in instructions.md tls-identity.json "${keep[@]}"; do
+# The reset must use the verified release even if an older worker is on PATH.
+PATH="$root/releases/old:$PATH" "$root/current/maint" restore "$snapshot" "$root/fresh"
+for f in PROFILE_FORMAT instructions.md tls-identity.json "${keep[@]}"; do
     cmp "$MEESEEKS_HOME/$f" "$root/fresh/profile/$f"
 done
 for f in "${credentials[@]}" cache tmp; do
@@ -172,6 +220,15 @@ start "$port"
 reject meeseeks device "$root/device" sync
 reject meeseeks join "$root/unused.meeseeks" "$root/late"
 meeseeks devices | jq -e 'all(.[]; .revoked)' >/dev/null
+meeseeks agents | cmp - "$root/roster"
+meeseeks agents apply create-scout 1 <<<"$create" | cmp - "$root/receipt"
+meeseeks agents soul "$scout" 1 | jq -e '.text == "Check sources."' >/dev/null
+meeseeks agents soul "$scout" | jq -e '.revision == 2 and .text == "Cite sources."' >/dev/null
+jq -nc --arg id "$scout" '{action:"undo_soul",id:$id,revision:1}' |
+    meeseeks agents apply undo-scout 4 >/dev/null
+meeseeks agents soul "$scout" | jq -e '.revision == 3 and .text == "Check sources."' >/dev/null
+meeseeks agents apply main-chad 5 <<<'{"action":"set_main","id":"chad"}' >/dev/null
+echo "The roster, main agent, creation receipt, private workspace and Soul revisions survived recovery."
 meeseeks events | cmp - "$root/events"
 meeseeks status | jq -e '.reminders == {"enabled":0,"paused":3}' >/dev/null
 meeseeks submit --agent sales --id morning "$reminder" | jq -e '.id == 5 and .status == "complete"' >/dev/null
