@@ -29,15 +29,34 @@ printf '%s\n' 'Our target market is Georgia.' | "$m" memory set company target-m
 
 An exact retry returns the same revision. A delayed edit cannot replace a newer decision. A retired key keeps its revision and has no active text. Use that revision to set a new value. Retirement stops future retrieval. It cannot erase facts already in a chat, device cache or backup. Review restored notes before reopening an older backup.
 
+## Private memory in Core
+
+The [Notebook API](../crates/meeseeks/src/memory/changes.rs) keeps a revision history in the profile database. The commands above still work. Automatic proposals and named sharing require a service or client that uses the new API. Opening an older installation imports each current revision once, leaves unknown dates and sources blank and keeps automatic capture off.
+
+Each agent has its own capture setting. Enabling it allows proposals for durable preferences, decisions, business rules and commitments. It grants no access to Hindsight. The service must verify the source message, its agent, and any named recipient against the active profile. It supplies the job, date and permission version from that request. Core rejects an automatic write if permission changed before the write, including after an off/on cycle.
+
+| Operation | Effect |
+| --- | --- |
+| Save | Create a private fact. Saving a previously forgotten topic requires an explicit request with its current revision. |
+| Correct | Replace the current text. The new revision starts private. |
+| Share | Give one named agent local access to this fact. The recipient gets the text, topic, source agent and version. Source excerpts, older versions and search banks stay private. |
+| Unshare | Remove the named agent. To restore access, share again explicitly. |
+| Undo | Reverse the latest save, correction or share in a new revision. Undoing a correction keeps the restored text private. |
+| Forget | Revoke access and clear the note text and source excerpts from the current record and earlier revisions. Undo cannot restore them. |
+
+The originating agent’s history records the reason, source job and date when known, audience and revision. A verified source excerpt can contain one line of up to 160 UTF-8 bytes. Core keeps a receipt without note text so retrying a request after a disconnect cannot overwrite a correction or revive a forgotten note. Forgetting leaves the topic and audit metadata. It cannot remove copies from prior messages, backups, Hindsight or other providers.
+
+Each change creates a new document ID. A pending result must still match the current selection before it is shown. Edits and sharing changes invalidate old index approvals. Only the owner can approve a new revision for indexing.
+
 ## How selection works
 
 - Core looks for the complete topic in the current message. Case, spaces and punctuation can change. The topic `target-market` matches “target market” and does not match “target markets”.
-- A role-specific note takes precedence over a company note with the same topic. Retiring that override restores the shared note. Longer matches come first. Ties follow the order of the question.
+- For the same topic, the agent’s own note takes priority, followed by a named share and then a company note. Only one agent can share a given topic with the same recipient at a time. Retiring an override restores the next eligible fact. Longer matches come first. Ties follow the order of the question.
 - Core selects up to three notes. The context it adds, including the JSON and instructions, fits in 1,536 bytes. A note that cannot fit is skipped. Without a match, the model gets the original message.
 - [Archived reviews](qualification.md) never trigger memory searches.
 - The service keeps approved notes in the profile database. Notes have no device API. A reply can quote a fact, and every paired device can read both chat histories. Use separate installations for different owners. Never store passwords or credentials here.
 
-Run `cargo test --locked -p meeseeks --test memory` for the selection rules. The restart test checks both agents and device access. The [restore drill](operations.md) compares each set of notes after an encrypted restore.
+Run `cargo test --locked -p meeseeks --test memory --test memory_changes` for selection, permission changes, failed writes, replay and restart. The restart test checks both agents and device access. The [restore drill](operations.md) compares each set of notes after an encrypted restore.
 
 ## Ask for a note in chat
 
