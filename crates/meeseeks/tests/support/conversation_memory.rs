@@ -78,10 +78,54 @@ pub(super) fn check() {
     say(MANUAL);
     assert!(home.join("new-started").exists());
     assert_eq!(list("chad")[0]["text"], "I prefer tea.");
+    conflicting_edits(home, phone);
     run(home, &["revoke", paired["id"].as_str().unwrap()]);
     call(policy(2, true), 401);
     println!(
         "Owner memory, offline consent, source, recipient, revocation, restart, correction and forget passed."
+    );
+}
+
+fn conflicting_edits(home: &Path, phone: &str) {
+    let dir = home.join("desktop");
+    let desktop = dir.to_str().unwrap();
+    run(home, &["pair", desktop]);
+    let read = |device| {
+        let request = json!({"op":"memory_owner","agent":"chad","arguments":{"action":"history","key":"drink"}});
+        send_request(home, device, request, 200, true)["entries"].clone()
+    };
+    let change = |request, expected, text| {
+        json!({
+            "op":"memory_owner", "agent":"chad", "request":request, "arguments":{
+                "action":"correct","key":"drink","expected_revision":expected,"text":text
+            }
+        })
+    };
+    let jobs = query(home, &["jobs"]);
+    let original = read(phone);
+    assert_eq!(original, read(desktop));
+    assert_eq!(original[0]["note"]["revision"], 1);
+    // Keep the phone disconnected until the other device has changed the fact.
+    let pending = change("phone-first", 1, "I prefer water.");
+    let edit = change("desktop-first", 1, "I prefer coffee.");
+    let receipt = send_request(home, desktop, edit.clone(), 200, true);
+    assert_eq!(receipt["receipt"]["revision"], 2);
+    send_request(home, phone, pending, 409, true);
+    let refreshed = read(phone);
+    assert_eq!(refreshed.as_array().unwrap().len(), 2);
+    assert_eq!(refreshed[0]["note"]["text"], "I prefer coffee.");
+    assert_eq!(refreshed, read(desktop));
+    let reviewed = change("phone-reviewed", 2, "I prefer green tea.");
+    let result = send_request(home, phone, reviewed, 200, true);
+    assert_eq!(result["receipt"]["revision"], 3);
+    assert_eq!(send_request(home, desktop, edit, 200, true), receipt);
+    let history = read(desktop);
+    assert_eq!(history, read(phone));
+    assert_eq!(history.as_array().unwrap().len(), 3);
+    assert_eq!(history[0]["note"]["text"], "I prefer green tea.");
+    assert_eq!(query(home, &["jobs"]), jobs);
+    println!(
+        "A stale edit returned 409. Both paired clients kept the reviewed correction after a lost reply."
     );
 }
 
