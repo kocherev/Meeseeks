@@ -9,6 +9,66 @@ fn action(input: Value) -> Result<ReminderAction> {
 }
 
 #[tokio::test]
+async fn only_the_original_owner_message_can_grant_agent_tools() -> Result<()> {
+    let db = Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let legacy = ledger
+        .accept_chat(
+            Agent::Chad,
+            "old",
+            "Review",
+            Some("mac"),
+            ChatTools::Scripts,
+        )
+        .await?;
+    let retried = ledger
+        .accept_owner_chat(
+            Agent::Chad,
+            "old",
+            "Review",
+            Some("phone"),
+            ChatTools::Scripts,
+            1,
+        )
+        .await?;
+    assert_eq!(legacy.id, retried.id);
+    ledger.claim().await?;
+    assert!(ledger.agent_origin(legacy.id, 1).await.is_err());
+    ledger.finish(legacy.id, "complete", "Reviewed.").await?;
+
+    let fresh = ledger
+        .accept_owner_chat(
+            Agent::Chad,
+            "fresh",
+            "Create Alex",
+            Some("phone"),
+            ChatTools::Scripts,
+            1,
+        )
+        .await?;
+    ledger
+        .accept_owner_chat(
+            Agent::Chad,
+            "fresh",
+            "Create Alex",
+            None,
+            ChatTools::Scripts,
+            2,
+        )
+        .await?;
+    assert!(ledger.agent_origin(fresh.id, 1).await.is_err());
+    ledger.claim().await?;
+    assert_eq!(
+        ledger.agent_origin(fresh.id, 1).await?.as_deref(),
+        Some("phone")
+    );
+    assert!(ledger.agent_origin(fresh.id, 2).await.is_err());
+    ledger.finish(fresh.id, "complete", "Created Alex.").await?;
+    assert!(ledger.agent_origin(fresh.id, 1).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_due_assignment_enters_the_right_queue_instead_of_echoing_the_prompt() -> Result<()> {
     for agent in Agent::ALL {
         let db = Builder::new_local(":memory:").build().await?;

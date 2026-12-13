@@ -14,9 +14,9 @@ Try “Remind me in ten minutes to stretch.” Ask what is scheduled, then chang
 
 ### Switch agents
 
-Start the service. Run `target/debug/meeseeks chat --agent sales` to work with Sales. The default chat opens Chad. Each chat lists only its own jobs. Use `target/debug/meeseeks jobs` outside chat for both agents. To submit directly, run `target/debug/meeseeks submit --agent sales --id review-1 "Review the supplied records"`. A retry must keep the same agent, ID and content.
+Start the service. Chat opens the main agent, initially Chad. Ask the main agent to [create a specialist](agents.md). Run `target/debug/meeseeks agents` to find its ID. Use that ID in place of `sales` in these examples. Upgrades keep the original Sales ID. Run `target/debug/meeseeks chat --agent sales` to see only that agent’s jobs or `target/debug/meeseeks jobs` outside chat to see them all. To submit directly, run `target/debug/meeseeks submit --agent sales --id review-1 "Review the supplied records"`. A retry must keep the same agent, ID and content.
 
-The first sync learns the server’s agent list. After that, `device DIR queue --agent sales "Review"` can queue a message offline. Use `device DIR sync` to send it and `device DIR history --agent sales` to see the result. If the server lacks Sales, the saved message waits for a compatible server. It never moves to Chad.
+The first sync learns the server’s agent list. After that, `device DIR queue --agent sales "Review"` can queue a message offline. Use `device DIR sync` to send it and `device DIR history --agent sales` to see the result. If a specialist is archived, queued messages wait for restoration. A main-agent change cannot redirect them.
 
 ## Try two local clients
 
@@ -99,13 +99,13 @@ Use `MEESEEKS_TIMING=1 target/debug/meeseeks` to print local startup and request
 
 By default, Meeseeks creates `~/.meeseeks`. Set `MEESEEKS_HOME` to a private directory outside the checkout to use another location. One service or direct session owns the profile at a time. Multiple clients can attach over `core.sock`. The service requires an owner-only directory (mode 700). Both ends check the local account. Any process running as that account can access the service.
 
-- `instructions.md` starts with the [default voice and working style](../crates/meeseeks/instructions.md). Edit your local copy and reopen Meeseeks. The Chief of Staff keeps its identity and thread.
-- `workspace/` is the working directory for Codex. [Codex App Server](https://learn.chatgpt.com/docs/app-server) starts on the first message and communicates over private standard input and output.
+- `instructions.md` starts with [Chad’s default voice](../crates/meeseeks/instructions.md). Core imports owner edits on startup. Use [Soul](agents.md) for current instructions and revision history.
+- `workspace/` belongs to Chad. Each specialist uses `agents/ID/workspace/`. [Codex App Server](https://learn.chatgpt.com/docs/app-server) starts on the first message and communicates over private standard input and output.
 - `core.db` is a local [Turso](https://docs.turso.tech/sdk/rust/reference) database. It stores the thread ID and service requests, prompts, results and ordered status events in plaintext. Codex keeps the conversation history separately.
 
 Use the same Meeseeks home, Codex home and ChatGPT account each time. A failed resume leaves the saved ID intact and stops before sending the message. Check those settings and restore missing Codex history before trying again. The ID alone cannot recover lost history. After a disconnect, check what Codex received before resending. Meeseeks never retries a message on its own.
 
-Meeseeks requests a read-only workspace, disables shell commands, web search, the sleep tool and inherited integrations, and declines interactive approvals. The service verifies one private MCP server with one allowed tool, `reminders`. It manages schedules. [Approved scripts](scheduling.md#approved-scripts) are optional. Core checks the owner’s files and runs them outside the model. Direct mode and isolated note selection allow no MCP tools. Reserve the MCP name `meeseeks` for Core. Codex still uses its local account and can load global instructions. The workspace alone cannot isolate the process from the rest of the computer. Keep credentials and private company data out of this development build.
+Meeseeks requests a read-only workspace, disables shell commands, web search, the sleep tool and inherited integrations, and declines interactive approvals. The service checks the tools on one private MCP server. All agents have `reminders` for schedules. The current main agent can also use `agents` in authorized owner turns. [Approved scripts](scheduling.md#approved-scripts) are optional. Core checks the owner’s files and runs them outside the model. Direct mode and isolated note selection allow no MCP tools. Reserve the MCP name `meeseeks` for Core. Codex still uses its local account and can load global instructions. The workspace alone cannot isolate the process from the rest of the computer. Keep credentials and private company data out of this development build.
 
 ## Verify offline
 

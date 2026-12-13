@@ -88,6 +88,7 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     fs::create_dir(&home).unwrap();
     let home = home.as_path();
     fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    legacy(home);
     std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
     let path = temp.path().join("hindsight.json");
     meeseeks_device::save_private(

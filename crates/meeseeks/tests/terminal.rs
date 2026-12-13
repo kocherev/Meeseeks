@@ -112,3 +112,21 @@ async fn existing_conversation_keeps_original_runtime_on_upgrade() {
         assert!(!path.join("runtime").exists());
     }
 }
+
+#[test]
+fn unknown_profile_formats_are_rejected_before_writing_any_profile_data() {
+    let home = tempdir().unwrap();
+    let marker = home.path().join("PROFILE_FORMAT");
+    for format in [b"99\n".as_slice(), b"8.0", b"", b"-1", b"08\n", b"+8\n"] {
+        std::fs::write(&marker, format).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+            .env("MEESEEKS_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("profile format"));
+        assert_eq!(std::fs::read(&marker).unwrap(), format);
+        assert!(!home.path().join("core.db").exists());
+        assert!(!home.path().join("instructions.md").exists());
+    }
+}

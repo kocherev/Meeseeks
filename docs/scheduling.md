@@ -1,6 +1,6 @@
-# Schedule work
+# Routines and schedules
 
-Ask the agent that should do the work. Chad and Sales each use their own conversation. Wait for confirmation, then close the apps. Core keeps time on the server.
+Ask the agent that should do the work. Each agent uses its own conversation. The Sales examples assume an upgraded profile that already has Sales. For a new profile, [create a specialist](agents.md) and substitute its ID. Wait for confirmation, then close the apps. Core keeps time on the server.
 
 | Say | What to expect |
 | --- | --- |

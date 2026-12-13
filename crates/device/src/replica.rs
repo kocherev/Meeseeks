@@ -8,6 +8,13 @@ use std::{fs, num::NonZeroU64};
 use turso::Connection;
 use uuid::Uuid;
 mod reactions;
+mod roster;
+
+fn status(error: &anyhow::Error) -> Option<StatusCode> {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .and_then(reqwest::Error::status)
+}
 
 #[derive(Debug)]
 pub struct AccessDenied;
@@ -25,6 +32,12 @@ pub struct Device {
     url: String,
     token: String,
     db: Connection,
+}
+
+pub(crate) enum Submission {
+    Accepted(String, Value),
+    RefreshRoster,
+    Unsupported,
 }
 
 impl Device {
@@ -72,12 +85,14 @@ impl Device {
             .context("Missing device schema version.")?
             .get(0)?;
         ensure!(
-            matches!(version, 0..=3),
+            matches!(version, 0..=4),
             "Update Meeseeks to open this device."
         );
         // Never reconstruct an empty queue under an existing version marker.
         if version > 0 {
-            let schema = if version == 3 {
+            let schema = if version == 4 {
+                "SELECT agent,request,prompt,job,recall,reminder,agent_tools,roster FROM outbox,settings LIMIT 0"
+            } else if version == 3 {
                 "SELECT agent,request,prompt,job,recall,reminder FROM outbox LIMIT 0"
             } else if version == 2 {
                 "SELECT agent,request,prompt,job,recall FROM outbox LIMIT 0"
@@ -157,6 +172,17 @@ impl Device {
             )
             .await?;
         }
+        if version < 4 {
+            // A queued message can never acquire management tools from a later sync.
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE settings ADD COLUMN roster TEXT;
+                 ALTER TABLE outbox ADD COLUMN agent_tools INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version=4;
+                 COMMIT;",
+            )
+            .await?;
+        }
         Ok(Self {
             _lock: lock,
             dir: dir.to_owned(),
@@ -167,16 +193,18 @@ impl Device {
         })
     }
     pub async fn draft(&self, text: &str) -> Result<()> {
-        self.draft_for(Agent::Chad, text).await
+        self.draft_for(self.main_agent().await?, text).await
     }
 
     pub async fn draft_for(&self, agent: Agent, text: &str) -> Result<()> {
-        self.db
+        let saved = self
+            .db
             .execute(
                 "UPDATE agents SET draft=?1 WHERE agent=?2",
                 (text, agent.id()),
             )
             .await?;
+        ensure!(saved == 1, "Missing agent draft.");
         Ok(())
     }
 
@@ -191,26 +219,8 @@ impl Device {
             .get(0)?)
     }
 
-    pub async fn remember_agents(&self, agents: &[Agent]) -> Result<bool> {
-        let agents = if agents.is_empty() {
-            &[Agent::Chad][..]
-        } else {
-            agents
-        };
-        let changed = self.known_agents().await? != agents;
-        if changed {
-            self.db
-                .execute(
-                    "UPDATE agents SET known=agent IN (SELECT value FROM json_each(?1))",
-                    [serde_json::to_string(agents)?],
-                )
-                .await?;
-        }
-        Ok(changed)
-    }
-
     pub async fn known_agents(&self) -> Result<Vec<Agent>> {
-        self.agent_list("SELECT agent FROM agents WHERE known=1 ORDER BY agent")
+        self.agent_list("SELECT agent FROM agents WHERE known=1 ORDER BY rowid")
             .await
     }
 
@@ -251,7 +261,8 @@ impl Device {
         let row = self
             .db
             .query(
-                "SELECT a.draft,s.alerts FROM agents a, settings s WHERE a.agent='chad' AND s.id=1",
+                "SELECT a.draft,s.alerts FROM agents a, settings s
+                 WHERE a.agent=COALESCE(json_extract(s.roster,'$.main'),'chad') AND s.id=1",
                 (),
             )
             .await?
@@ -328,11 +339,7 @@ impl Device {
             "This device has unsent changes. Sync before signing out."
         );
         drop(pending);
-        let reply = self
-            .http
-            .post(&self.url)
-            .bearer_auth(&self.token)
-            .header("x-meeseeks-agents", "1")
+        let reply = pairing::device_request(&self.http, &self.url, &self.token)
             .timeout(IO_LIMIT * 2)
             .json(&Request::Logout)
             .send()
@@ -354,7 +361,7 @@ impl Device {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
         let mut drafts = Vec::new();
-        for agent in Agent::ALL {
+        for agent in self.agent_list("SELECT agent FROM agents").await? {
             let draft = match unsaved.remove(&agent) {
                 Some(text) => text,
                 None => self.read_draft(agent).await?,
@@ -366,7 +373,7 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT o.id, o.request, o.prompt, a.data, o.agent, o.recall, o.reminder FROM outbox o
+                "SELECT o.id,o.request,o.prompt,a.data,o.agent,o.recall,o.reminder,o.agent_tools FROM outbox o
              LEFT JOIN attachments a ON a.request=o.request WHERE o.job IS NULL",
                 (),
             )
@@ -385,8 +392,8 @@ impl Device {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
             for (agent, draft) in drafts {
                 let filename = match agent {
-                    Agent::Chad => "draft.txt",
-                    Agent::Sales => "draft-sales.txt",
+                    Agent::Chad => "draft.txt".to_owned(),
+                    _ => format!("draft-{}.txt", agent.id()),
                 };
                 let mut file = fs::File::options()
                     .mode(0o600)
@@ -405,6 +412,7 @@ impl Device {
                     row.get(3)?,
                     row.get::<i64>(5)? == 1,
                     row.get::<i64>(6)?,
+                    row.get::<i64>(7)?.try_into()?,
                 );
                 save_private(&dir.join(format!("message-{id}.json")), &request)?;
                 next = rows.next().await?;
@@ -447,7 +455,8 @@ impl Device {
     }
 
     pub async fn enqueue(&self, prompt: &str, path: Option<&Path>) -> Result<Value> {
-        self.enqueue_for(Agent::Chad, prompt, path).await
+        self.enqueue_for(self.main_agent().await?, prompt, path)
+            .await
     }
 
     pub async fn enqueue_for(
@@ -456,9 +465,14 @@ impl Device {
         prompt: &str,
         path: Option<&Path>,
     ) -> Result<Value> {
+        let roster = self.roster().await?;
+        let active = match &roster {
+            Some(roster) => roster.active().any(|id| id == agent),
+            None => self.known_agents().await?.contains(&agent),
+        };
         ensure!(
-            agent == Agent::Chad || self.known_agents().await?.contains(&agent),
-            "Connect to a server with this agent and sync first."
+            active,
+            "Connect to a server with this active agent and sync first."
         );
         let attachment = path.map(image::read).transpose()?;
         let prompt = if prompt.trim().is_empty() && attachment.is_some() {
@@ -468,7 +482,17 @@ impl Device {
         };
         ensure!(!prompt.trim().is_empty(), "Enter a message.");
         let request = Uuid::new_v4().to_string();
-        let payload = Request::submission(agent, request.clone(), prompt.to_owned(), None);
+        let chat = path.is_none() && reminder::chat(prompt);
+        let agent_tools = u8::from(chat && roster.is_some_and(|r| r.main == agent));
+        let payload = Request::queued(
+            agent,
+            request.clone(),
+            prompt.to_owned(),
+            None,
+            true,
+            reminder::PROGRAMS,
+            agent_tools,
+        );
         ensure!(
             serde_json::to_vec(&payload)?.len() < REQUEST_LIMIT,
             "Message too large."
@@ -482,20 +506,21 @@ impl Device {
             .await?;
         }
         tx.execute(
-            "INSERT INTO outbox(request,prompt,agent,recall,reminder) VALUES(?1,?2,?3,?4,?5)",
+            "INSERT INTO outbox(request,prompt,agent,recall,reminder,agent_tools) VALUES(?1,?2,?3,?4,?5,?6)",
             (
                 request.as_str(),
                 prompt,
                 agent.id(),
                 i64::from(recall::question(prompt).is_some()),
                 // The first enqueue fixes the grant, including for older unsent drafts.
-                if path.is_none() && reminder::chat(prompt) {
+                if chat {
                     reminder::PROGRAMS
                 } else if reminder::body(prompt).is_some() {
                     reminder::MESSAGES
                 } else {
                     0
                 },
+                i64::from(agent_tools),
             ),
         )
         .await?;
@@ -503,17 +528,25 @@ impl Device {
         Ok(json!({"request":request,"agent":agent,"status":"local"}))
     }
 
-    pub(crate) async fn request<T: DeserializeOwned>(&self, request: Request) -> Result<T> {
-        self.send(&request).await
+    pub(crate) async fn request<T: DeserializeOwned>(&self, mut request: Request) -> Result<T> {
+        let result = self.send(&request).await;
+        // A server rollback can leave a cached roster revision the older peer rejects.
+        if result
+            .as_ref()
+            .is_err_and(|e| status(e) == Some(StatusCode::UNPROCESSABLE_ENTITY))
+            && let Request::Updates {
+                roster_revision, ..
+            } = &mut request
+            && roster_revision.take().is_some()
+        {
+            return self.send(&request).await;
+        }
+        result
     }
 
     async fn send<T: DeserializeOwned>(&self, request: &Request) -> Result<T> {
         let wait = matches!(request, Request::Updates { follow: true, .. });
-        let mut response = self
-            .http
-            .post(&self.url)
-            .bearer_auth(&self.token)
-            .header("x-meeseeks-agents", "1")
+        let mut response = pairing::device_request(&self.http, &self.url, &self.token)
             .timeout(if wait {
                 LONG_POLL + IO_LIMIT
             } else {
@@ -545,7 +578,7 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT o.request,o.prompt,a.data,o.agent,o.recall,o.reminder FROM outbox o
+                "SELECT o.request,o.prompt,a.data,o.agent,o.recall,o.reminder,o.agent_tools FROM outbox o
              LEFT JOIN attachments a ON o.request=a.request
              WHERE o.job IS NULL AND o.agent IN (SELECT agent FROM agents WHERE known=1)
              ORDER BY o.id",
@@ -564,6 +597,7 @@ impl Device {
                 row.get(2)?,
                 row.get::<i64>(4)? == 1,
                 row.get::<i64>(5)?,
+                row.get::<i64>(6)?.try_into()?,
             )));
         }
         Ok(None)
@@ -613,7 +647,7 @@ impl Device {
         Ok(())
     }
 
-    async fn reconcile_outbox(tx: &Connection, job: &Job) -> Result<()> {
+    async fn reconcile_outbox(tx: &Connection, job: &Job) -> Result<bool> {
         // A prior submit receipt has already released the image. Otherwise the
         // queued attachment must match before the event can confirm this send.
         let request = job.request.as_str();
@@ -631,22 +665,29 @@ impl Device {
             "Job does not match the conversation."
         );
         drop(conflict);
-        let removed = tx
-            .execute("DELETE FROM outbox WHERE request=?1", [request])
+        // Roster preflight can recover a lost receipt before the queue is flushed.
+        // A row with a job ID was already counted by a successful submission.
+        let mut removed = tx
+            .query(
+                "DELETE FROM outbox WHERE request=?1 RETURNING job IS NULL",
+                [request],
+            )
             .await?;
-        if removed == 1 && job.has_image {
+        let Some(row) = removed.next().await? else {
+            return Ok(false);
+        };
+        let recovered = row.get::<i64>(0)? != 0;
+        removed.next().await?;
+        if job.has_image {
             tx.execute("DELETE FROM attachments WHERE request=?1", [request])
                 .await?;
         }
-        Ok(())
+        Ok(recovered)
     }
 
     // Old servers reject new fields before accepting the request.
     // Refresh its roster without losing this request or blocking the other queue.
-    pub(crate) async fn submit_pending(
-        &self,
-        mut item: Request,
-    ) -> Result<Option<(String, Value)>> {
+    pub(crate) async fn submit_pending(&self, mut item: Request) -> Result<Submission> {
         let Request::Submit {
             agent,
             archive_review,
@@ -659,16 +700,13 @@ impl Device {
             unreachable!()
         };
         let id = request.clone();
-        let unsupported = |e: &anyhow::Error| {
-            e.downcast_ref::<reqwest::Error>()
-                .and_then(reqwest::Error::status)
-                == Some(StatusCode::UNPROCESSABLE_ENTITY)
-        };
+        let unsupported = |e: &anyhow::Error| status(e) == Some(StatusCode::UNPROCESSABLE_ENTITY);
         let mut result = self.send(&item).await;
         // Only an explicit schema rejection permits a downgrade. Keep the same
         // request ID and preserve reminder access on a reminder-only service.
         while result.as_ref().is_err_and(unsupported) {
             let Request::Submit {
+                ref mut agent_tools,
                 ref mut script_tools,
                 ref mut task_tools,
                 ref mut reminder_tools,
@@ -677,7 +715,8 @@ impl Device {
             else {
                 unreachable!()
             };
-            if !std::mem::take(script_tools)
+            if std::mem::take(agent_tools) == 0
+                && !std::mem::take(script_tools)
                 && !std::mem::take(task_tools)
                 && !std::mem::take(reminder_tools)
             {
@@ -686,7 +725,8 @@ impl Device {
             result = self.send(&item).await;
         }
         match result {
-            Ok(receipt) => Ok(Some((id, receipt))),
+            Ok(receipt) => Ok(Submission::Accepted(id, receipt)),
+            Err(e) if status(&e) == Some(StatusCode::CONFLICT) => Ok(Submission::RefreshRoster),
             Err(e)
                 if (archive_review
                     || recall.is_some()
@@ -694,7 +734,7 @@ impl Device {
                     || agent != Agent::Chad)
                     && unsupported(&e) =>
             {
-                Ok(None)
+                Ok(Submission::Unsupported)
             }
             Err(e) => Err(e),
         }
@@ -712,20 +752,26 @@ impl Device {
             else {
                 unreachable!()
             };
-            let Some((id, receipt)) = self.submit_pending(item).await? else {
-                if archive_review {
-                    commands.archive_review = false;
-                } else if recall.is_some() {
-                    commands.recall = false;
-                } else if reminder.is_some() {
-                    commands.reminder = false;
-                } else {
-                    self.remember_agents(&[]).await?;
+            match self.submit_pending(item).await? {
+                Submission::Accepted(id, receipt) => {
+                    self.acknowledge(&id, receipt).await?;
+                    sent += 1;
                 }
-                continue;
-            };
-            self.acknowledge(&id, receipt).await?;
-            sent += 1;
+                Submission::RefreshRoster => break,
+                Submission::Unsupported => {
+                    if self.roster().await?.is_some() {
+                        break;
+                    } else if archive_review {
+                        commands.archive_review = false;
+                    } else if recall.is_some() {
+                        commands.recall = false;
+                    } else if reminder.is_some() {
+                        commands.reminder = false;
+                    } else {
+                        self.remember_agents(&[]).await?;
+                    }
+                }
+            }
         }
         Ok(sent)
     }
@@ -750,6 +796,7 @@ impl Device {
         self.request(Request::Updates {
             after,
             follow,
+            roster_revision: self.roster().await?.map(|r| r.revision),
             seen,
             stream: true,
             reactions_after: None,
@@ -760,12 +807,17 @@ impl Device {
 
     /// Only contiguous events enter the cache. A gap requests replay from the committed prefix.
     pub async fn apply(&self, changes: Vec<Change>) -> Result<bool> {
+        Ok(self.apply_page(changes).await?.0)
+    }
+
+    async fn apply_page(&self, changes: Vec<Change>) -> Result<(bool, usize)> {
         if changes.is_empty() {
-            return Ok(false);
+            return Ok((false, 0));
         }
         let mut cursor = Cursor(self.cursor().await?.try_into()?);
         let tx = self.db.unchecked_transaction().await?;
         let mut gap = false;
+        let mut recovered = 0;
         for change in changes {
             let seq = NonZeroU64::new(change.seq.try_into()?).context("Invalid sequence.")?;
             match cursor.classify(seq) {
@@ -797,7 +849,7 @@ impl Device {
                 .then(|| serde_json::to_string(&job))
                 .transpose()?;
             let agent = job.agent.id();
-            Self::reconcile_outbox(&tx, &job).await?;
+            recovered += usize::from(Self::reconcile_outbox(&tx, &job).await?);
             tx.execute(
                 "UPDATE inbox SET result=NULL WHERE job=?1 AND result IS NOT NULL",
                 [job.id],
@@ -810,12 +862,18 @@ impl Device {
             .await?;
         }
         tx.commit().await?;
-        Ok(gap)
+        Ok((gap, recovered))
     }
 
     pub async fn sync(&self, follow: bool) -> Result<Value> {
-        let mut sent = self.flush(Commands::default()).await?;
-        let mut checked = Commands::default();
+        let mut roster = self.roster().await?;
+        // A different device may have archived this agent while we were offline.
+        let mut checked = roster.is_none().then_some(Commands::default());
+        let mut sent = if let Some(commands) = checked {
+            self.flush(commands).await?
+        } else {
+            0
+        };
         let mut after = self.cursor().await?;
         let mut wait = follow && sent == 0 && self.pending(Commands::ALL).await?.is_none();
         let mut gap_at = None;
@@ -824,6 +882,7 @@ impl Device {
                 .request(Request::Updates {
                     after,
                     follow: wait,
+                    roster_revision: roster.as_ref().map(|r| r.revision),
                     seen: None,
                     stream: false,
                     reactions_after: None,
@@ -831,12 +890,14 @@ impl Device {
                 })
                 .await?;
             wait = false;
-            let roster_changed = self.remember_agents(&page.agents).await?;
-            let gap = self.apply(page.changes).await?;
+            let roster_changed = self.remember_page(&page, roster.as_ref()).await?;
+            roster = page.roster;
+            let (gap, recovered) = self.apply_page(page.changes).await?;
+            sent += recovered;
             let cursor = self.cursor().await?;
-            let resumed = if !gap && (roster_changed || page.commands != checked) {
-                checked = page.commands;
-                self.flush(checked).await?
+            let resumed = if !gap && (roster_changed || Some(page.commands) != checked) {
+                checked = Some(page.commands);
+                self.flush(page.commands).await?
             } else {
                 0
             };
@@ -858,7 +919,7 @@ impl Device {
     }
 
     pub async fn timeline(&self, limit: i64) -> Result<Vec<Job>> {
-        self.timeline_for(Agent::Chad, limit).await
+        self.timeline_for(self.main_agent().await?, limit).await
     }
 
     pub async fn timeline_for(&self, agent: Agent, limit: i64) -> Result<Vec<Job>> {
@@ -901,7 +962,7 @@ impl Device {
     }
 
     pub async fn history(&self) -> Result<Value> {
-        self.history_for(Agent::Chad).await
+        self.history_for(self.main_agent().await?).await
     }
 
     pub async fn history_for(&self, agent: Agent) -> Result<Value> {
@@ -1054,7 +1115,9 @@ mod tests {
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let item = device.pending(Commands::ALL).await?.unwrap();
-        let (id, reply) = device.submit_pending(item).await?.unwrap();
+        let Submission::Accepted(id, reply) = device.submit_pending(item).await? else {
+            panic!("The reminder gateway did not accept the message.");
+        };
         assert_eq!(queued["request"], id);
         assert_eq!(reply["id"], 1);
         server.abort();
@@ -1179,6 +1242,11 @@ mod tests {
                 (),
             )
             .await?;
+        device.remember_roster(&serde_json::from_value(json!({
+            "main":"chad","revision":1,"agents":[{
+                "id":"chad","name":"Chad","role":"Chief of Staff","archived":false,"soul_revision":1
+            }]
+        }))?).await?;
         device
             .enqueue("What is this?", Some(&pixel(home.path())?))
             .await?;
@@ -1207,6 +1275,7 @@ mod tests {
             assert_eq!(pending["reminder_tools"] == true, grant);
             assert_eq!(pending["task_tools"] == true, matches!(id, 5 | 6 | 8));
             assert_eq!(pending["script_tools"] == true, matches!(id, 5 | 6));
+            assert_eq!(pending["agent_tools"] == 1, matches!(id, 5 | 6));
             device
                 .acknowledge(
                     pending["request"].as_str().unwrap(),

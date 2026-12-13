@@ -88,39 +88,7 @@ pub(super) fn conversation() {
 
 // Exercise the actual Rust stdio server, with host metadata separate from arguments.
 pub(super) fn call(home: &Path, thread: &str, turn: &str) {
-    use std::io::{BufRead, BufReader};
-    let mut child = cli(home)
-        .arg("reminder-mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut seq = 0;
-    let mut rpc = |method: &str, params: Value| {
-        seq += 1;
-        let mut msg = json!({"jsonrpc":"2.0","method":method,"params":params});
-        if method != "notifications/initialized" {
-            msg["id"] = json!(seq);
-        }
-        writeln!(input, "{msg}").unwrap();
-        if msg["id"].is_null() {
-            return Value::Null;
-        }
-        let response: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        assert_eq!(response["id"], seq);
-        assert!(response["error"].is_null(), "{response}");
-        response["result"].clone()
-    };
-    rpc(
-        "initialize",
-        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
-    );
-    rpc("notifications/initialized", json!({}));
-    let info = rpc("tools/list", json!({}));
-    assert_eq!(info["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(info["tools"][0]["name"], "reminders");
+    let mut client = mcp::Client::start(home, "reminder-mcp", &["reminders"]);
     let create = match turn {
         "runtally" => json!({"action":"script","script":"tally","when":"in 10m"}),
         "brief" => json!({"action":"task","when":"in 10m","message":"Write the brief."}),
@@ -129,15 +97,8 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
         }
         _ => json!({"action":"create","when":"in 10m","message":"Stretch"}),
     };
-    let mut invoke = |thread: &str, turn: &str, args: &Value| {
-        rpc(
-            "tools/call",
-            json!({
-                "name":"reminders","arguments":args,
-                "_meta":{"threadId":thread,"x-codex-turn-metadata":{"thread_id":thread,"turn_id":turn}}
-            }),
-        )
-    };
+    let mut invoke =
+        |thread: &str, turn: &str, args: &Value| client.invoke("reminders", thread, turn, args);
     assert_eq!(invoke(thread, "late", &create)["isError"], true);
     assert_eq!(invoke("another", turn, &create)["isError"], true);
     let mut forged = create.clone();
@@ -171,8 +132,7 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
     } else {
         assert_eq!(first["isError"], true);
     }
-    drop(input);
-    assert!(child.wait().unwrap().success());
+    client.close();
 }
 
 // Generate real tool calls with the same process boundary as a Codex turn.
@@ -181,6 +141,7 @@ pub(super) fn tasks() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    legacy(home);
     std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
     let server = serve(home);
     let phone = home.join("phone");
@@ -277,6 +238,7 @@ pub(super) fn tasks() {
 pub(super) fn scripts() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
+    legacy(home);
     let owner = tempfile::tempdir().unwrap();
     let root = owner.path().canonicalize().unwrap();
     for path in [home, &root] {
@@ -369,6 +331,7 @@ pub(super) fn check() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    legacy(home);
     let server = serve(home);
     let status = query(home, &["status"]);
     assert_eq!(status["reminders"], json!({"enabled":0,"paused":0}));

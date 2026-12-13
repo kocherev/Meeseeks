@@ -532,12 +532,17 @@ mod tests {
 
         let (db, ledger, devices, push) = setup().await?;
         push.register(PHONE, Some("01")).await?;
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let profile = crate::state::Profile::open(&dir.path().canonicalize()?).await?;
         let service = Arc::new(Service {
             scripts: Default::default(),
             hindsight: None,
             indexing: Default::default(),
             endpoint: None,
             store: tokio::sync::Mutex::new(Store {
+                roster: profile.registry.snapshot().await?,
+                profile,
+                workers: Default::default(),
                 ledger,
                 notes: Notebook::open(db.clone()).await?,
                 invitations: Invitations::open(db).await?,
@@ -546,12 +551,11 @@ mod tests {
                 active: Default::default(),
                 stopping: None,
             }),
-            work: Default::default(),
+            roster_changed: Default::default(),
             reminders: Notify::new(),
             changed: tokio::sync::watch::channel(()).0,
             device_waiters: tokio::sync::Semaphore::new(super::super::gateway::MAX_WAITERS),
         });
-        let dir = tempfile::tempdir_in("/tmp")?;
         let path = dir.path().join("core.sock");
         let listener = UnixListener::bind(&path)?;
         let check = async {
@@ -655,13 +659,13 @@ mod tests {
 
     #[tokio::test]
     async fn offline_reset_holds_unfinished_work_without_alerts_and_keeps_results() -> Result<()> {
-        use crate::state::State;
+        use crate::state::Profile;
         use meeseeks_device::Agent;
 
         let dir = tempfile::tempdir()?;
         let home = dir.path().canonicalize()?;
         let (id, running, queued, reminder, task, cursor) = {
-            let state = State::open(&home).await?;
+            let state = Profile::open(&home).await?;
             let mut ledger = Ledger::open(state.db.clone()).await?;
             let devices = Devices::open(state.db.clone()).await?;
             devices.pair(PHONE).await?;
@@ -712,13 +716,13 @@ mod tests {
             (id, running, queued.id, scheduled.id, run.id, cursor)
         };
         {
-            let state = State::open(&home).await?;
+            let state = Profile::open(&home).await?;
             let mut queue = Outbox::open(state.db.clone(), true).await?;
             assert_eq!(next(&mut queue, now()?).await?.job, id);
         }
         super::super::reset_devices(&home).await?;
         super::super::reset_devices(&home).await?;
-        let state = State::open(&home).await?;
+        let state = Profile::open(&home).await?;
         let mut ledger = Ledger::open(state.db.clone()).await?;
         assert_eq!(ledger.get(id).await?.unwrap().output, "synthetic");
         for (agent, request, original) in [

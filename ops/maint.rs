@@ -3,8 +3,10 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{Error, ErrorKind, Result};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+const FORMAT: &[u8] = b"8\n";
 
 fn require(valid: bool, message: &str) -> Result<()> {
     if !valid {
@@ -36,6 +38,22 @@ fn stopped(profile: &Path) -> Result<File> {
     lock.try_lock()
         .map_err(|_| Error::other("Profile in use. Stop Meeseeks before maintenance."))?;
     Ok(lock)
+}
+
+fn compatible_profile(profile: &Path) -> Result<()> {
+    let marker = profile.join("PROFILE_FORMAT");
+    let meta = match marker.symlink_metadata() {
+        // First launch and profiles from before the roster have no marker.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    require(
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.len() <= 12
+            && matches!(fs::read(marker)?.as_slice(), b"7\n" | FORMAT),
+        "Unsupported profile format. Use the matching release.",
+    )
 }
 
 fn restic(source: Option<&Path>) -> Result<Command> {
@@ -90,6 +108,7 @@ const CONTENTS: [&str; 5] = [
 const LOGIN_NAMES: [&str; 2] = ["auth.json", ".credentials.json"];
 
 fn validate(profile: &Path, restoring: bool) -> Result<()> {
+    compatible_profile(profile)?;
     // Older backups have only the original Chief of Staff workspace.
     match profile.join("agents").symlink_metadata() {
         Ok(meta) => require(
@@ -165,7 +184,7 @@ fn backup(profile: &Path) -> Result<()> {
         if name.as_encoded_bytes().starts_with(b"core.db-") {
             require(entry.file_type()?.is_file(), "Unexpected database sidecar.")?;
             command.arg(name);
-        } else if name == "agents" {
+        } else if name == "agents" || name == "PROFILE_FORMAT" {
             command.arg(name);
         }
     }
@@ -177,6 +196,10 @@ fn restore(snapshot: &str, fresh: &Path) -> Result<()> {
         snapshot.len() == 64 && snapshot.bytes().all(|b| b.is_ascii_hexdigit()),
         "Use the full snapshot ID.",
     )?;
+    // macOS can retain the current symlink in the executable path.
+    let mut bundle = env::current_exe()?.canonicalize()?;
+    bundle.pop();
+    let worker = verified_worker(&bundle)?;
     let mut command = restic(None)?;
     fs::DirBuilder::new().mode(0o700).create(fresh)?;
     let stage = fresh.join("incoming");
@@ -189,34 +212,24 @@ fn restore(snapshot: &str, fresh: &Path) -> Result<()> {
     validate(&stage, true)?;
     // A snapshot may predate a revocation. Never promote stale device access.
     check(
-        Command::new("meeseeks")
+        Command::new(worker)
             .env("MEESEEKS_HOME", &stage)
             .arg("reset-devices"),
     )?;
     fs::rename(stage, fresh.join("profile"))
 }
 
-fn activate(profile: &Path, root: &Path, release: &str) -> Result<()> {
-    let _lock = stopped(profile)?;
+fn trusted_directory(path: &Path, owner: u32) -> Result<()> {
+    let meta = path.symlink_metadata()?;
     require(
-        !release.is_empty()
-            && !release.starts_with('.')
-            && release
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-        "Expected a release name.",
-    )?;
-    let target = Path::new("releases").join(release);
-    let bundle = root.join(&target);
+        meta.is_dir() && meta.uid() == owner && meta.mode() & 0o022 == 0,
+        "Untrusted release path.",
+    )
+}
+
+fn verified_worker(bundle: &Path) -> Result<PathBuf> {
     let owner = env::current_exe()?.metadata()?.uid();
-    for path in [root.to_owned(), root.join("releases"), bundle.clone()] {
-        let meta = path.symlink_metadata()?;
-        require(
-            meta.is_dir() && meta.uid() == owner && meta.mode() & 0o022 == 0,
-            "Untrusted release path.",
-        )?;
-    }
-    // Earlier workers cannot interpret grants for approved programs.
+    trusted_directory(bundle, owner)?;
     let artifacts = [
         "meeseeks",
         "codex",
@@ -237,17 +250,46 @@ fn activate(profile: &Path, root: &Path, release: &str) -> Result<()> {
         )?;
     }
     require(
-        fs::read(bundle.join("PROFILE_FORMAT"))? == b"7\n",
+        fs::read(bundle.join("PROFILE_FORMAT"))? == FORMAT,
         "Use a release with a compatible profile format.",
     )?;
     let actual = Command::new("sha256sum")
-        .current_dir(&bundle)
+        .current_dir(bundle)
         .args(artifacts)
         .output()?;
     require(
         actual.status.success() && actual.stdout == fs::read(bundle.join("SHA256SUMS"))?,
         "Release checksum mismatch.",
     )?;
+    // A rebuilt manifest cannot tell us if the worker understands a custom agent.
+    let worker = bundle.join("meeseeks");
+    let reported = Command::new(&worker)
+        .env_clear()
+        .arg("profile-format")
+        .output()?;
+    require(
+        reported.status.success() && reported.stdout == FORMAT,
+        "The worker does not support this profile format.",
+    )?;
+    Ok(worker)
+}
+
+fn activate(profile: &Path, root: &Path, release: &str) -> Result<()> {
+    let _lock = stopped(profile)?;
+    compatible_profile(profile)?;
+    require(
+        !release.is_empty()
+            && !release.starts_with('.')
+            && release
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+        "Expected a release name.",
+    )?;
+    let owner = env::current_exe()?.metadata()?.uid();
+    trusted_directory(root, owner)?;
+    trusted_directory(&root.join("releases"), owner)?;
+    let target = Path::new("releases").join(release);
+    verified_worker(&root.join(&target))?;
     let current = root.join("current");
     match current.symlink_metadata() {
         Ok(meta) => require(meta.is_symlink(), "Refusing to replace a regular path.")?,

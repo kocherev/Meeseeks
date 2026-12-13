@@ -388,3 +388,69 @@ async fn oversized_import_fails_before_seeding_and_never_overwrites_a_saved_soul
     assert_eq!(reopened.soul(id, None).await?.text, max);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_workspace_failure_cannot_publish_an_agent_or_consume_a_receipt() -> Result<()> {
+    let db = turso::Builder::new_local(":memory:").build().await?;
+    let mut registry = Registry::open(db.connect()?, ProfileSeed::New, "Brief").await?;
+    let action = meeseeks_device::roster::Action::Create {
+        name: "Alex".into(),
+        role: "Sourcing".into(),
+        soul: "Compare quotes.".into(),
+    };
+    let before = registry.snapshot().await?;
+    assert!(
+        registry
+            .apply_prepared("alex", 1, &action, |_| anyhow::bail!("Disk full"))
+            .await
+            .is_err()
+    );
+    assert_eq!(registry.snapshot().await?, before);
+    let receipt = registry.apply("alex", 1, &action).await?;
+    registry
+        .apply(
+            "main",
+            2,
+            &meeseeks_device::roster::Action::SetMain { id: receipt.agent },
+        )
+        .await?;
+    let (replay, current) = registry
+        .apply_prepared("alex", 1, &action, |_| {
+            panic!("A retry must not provision twice.")
+        })
+        .await?;
+    assert_eq!(receipt, replay);
+    assert_eq!(current, registry.snapshot().await?);
+    assert_eq!(current.main, receipt.agent);
+    Ok(())
+}
+
+#[tokio::test]
+async fn proposing_a_self_edit_does_not_change_the_current_soul_or_authorize_a_second_action()
+-> Result<()> {
+    let db = turso::Builder::new_local(":memory:").build().await?;
+    let mut registry = Registry::open(db.connect()?, ProfileSeed::New, "Current").await?;
+    let chad = meeseeks_device::AgentId::Chad;
+    let action = meeseeks_device::roster::Action::SetSoul {
+        id: chad,
+        soul: "Proposed".into(),
+    };
+    let preview = registry.propose_soul(5, 1, &action, 10).await?;
+    assert_eq!(preview.text, "Proposed");
+    assert_eq!(preview, registry.propose_soul(5, 1, &action, 15).await?);
+    assert_eq!(registry.soul(chad, None).await?.text, "Current");
+    assert!(registry.apply("chat.5", 1, &action).await.is_err());
+    assert!(registry.proposed(5, chad, 9).await.is_err());
+    assert!(registry.proposed(5, chad, 86411).await.is_err());
+    assert!(
+        registry
+            .proposed(5, meeseeks_device::AgentId::Sales, 20)
+            .await
+            .is_err()
+    );
+    let (rev, action) = registry.proposed(5, chad, 20).await?;
+    registry.apply("chat.6", rev, &action).await?;
+    assert!(registry.apply("chat.7", rev, &action).await.is_err());
+    assert_eq!(registry.soul(chad, None).await?.text, "Proposed");
+    Ok(())
+}
