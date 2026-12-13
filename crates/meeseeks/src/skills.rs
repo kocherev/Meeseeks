@@ -1,6 +1,7 @@
 //! A profile's reviewed instructions and independent, version-pinned assignments.
 //! The service authenticates the caller and supplies current capabilities on every use.
 //! Neither a skill nor its assignment can authorize an operation.
+pub mod intent;
 mod package;
 mod store;
 
