@@ -281,86 +281,78 @@ pub fn stopped(job: &Message) -> bool {
 fn editable(job: &Message) -> bool {
     job.status == "failed"
         && !job.request.starts_with(batch::SALES_REQUEST)
-        && job.output != batch::WRONG_AGENT
+        && !batch::retired(&job.prompt)
         && !job.has_image
         && owner_prompt(job).is_some_and(|prompt| !prompt.is_empty())
         && !stopped(job)
 }
 
 pub fn recovery(s: &Chat, l: Layout, job: &Message) -> El {
-    let help = if job.status == "failed"
-        && let Some(detail) = batch::correction(&job.output)
-    {
-        Help::new("Check the lead list", detail)
-    } else {
-        match (job.status.as_str(), job.output.as_str()) {
-            ("failed", reminder::LEGACY) => Help::new("Update needed", reminder::LEGACY),
-            ("failed", reminder::INVALID) => Help::new("Check the reminder", reminder::INVALID),
-            ("failed", reminder::PAST) => Help::new(
-                "That time has passed",
-                "Set a new reminder for a future time.",
-            ),
-            ("failed", reminder::MISSING) => Help::new("Reminder not found", reminder::MISSING),
-            ("failed", reminder::LIMIT) => Help::new("Reminder limit reached", reminder::LIMIT),
-            ("local", _) if reminder::body(&job.prompt).is_some() => Help::new(
-                "Reminder request saved here",
-                "Update the server to use reminders. We’ll send your request when it reconnects.",
-            ),
-            ("failed", recall::INVALID) => Help::new(
-                "One question at a time",
-                "Use /recall with one line of up to 512 bytes. Leave out files and images.",
-            ),
-            ("failed", recall::EMPTY) => Help::new(
-                "No matching note",
-                "Try the topic by name, like /recall target market.",
-            ),
-            ("failed", recall::UNAVAILABLE) => Help::new(
-                "Local notes are still here",
-                "I couldn’t reach the search index. Try the exact topic or check Hindsight.",
-            ),
-            ("local", _) if recall::question(&job.prompt).is_some() => Help::new(
-                "Question saved here",
-                "Update the server to search your notes. We’ll keep your question safe.",
-            ),
-            ("local", _) => Help::new(
-                "Lead list saved here",
-                "Update the server. We’ll start the review when it reconnects.",
-            ),
-            ("attention", _)
-                if batch::body(&job.prompt).is_some()
-                    || job.request.starts_with(batch::SALES_REQUEST) =>
-            {
-                Help::new(
-                    "Review incomplete",
-                    "Check the saved batch before trying again. No outreach was sent.",
-                )
-            }
-            ("attention", _) => Help::new(
-                "The reply was interrupted",
-                "Check the result before sending again. The work may have finished.",
-            ),
-            (_, reason)
-                if reason.starts_with("Could not open Codex.")
-                    && reason.contains("meeseeks login") =>
-            {
-                Help::new(
-                    "Sign-in needed",
-                    "Sign in to Codex on the server, then try again.",
-                )
-            }
-            (_, reason) if reason.starts_with("Could not open Codex.") => Help::new(
-                "Couldn’t start the chat",
-                "Check Codex on the server before trying again.",
-            ),
-            _ if job.has_image => Help::new(
-                "No reply this time",
-                "Check the chat first. Attach the image again if you resend.",
-            ),
-            _ => Help::new(
-                "No reply this time",
-                "Review your message before trying again.",
-            ),
+    let help = match (job.status.as_str(), job.output.as_str()) {
+        ("local", _) if batch::retired(&job.prompt) => Help::new(
+            "Request saved on this device",
+            "The lead demo has ended. Update the server to keep this request in your chat.",
+        ),
+        _ if job.request.starts_with(batch::SALES_REQUEST) => Help::new(
+            "Review stopped",
+            "The lead demo has ended. Check Chad’s chat for the original request.",
+        ),
+        _ if batch::retired(&job.prompt) => Help::new(
+            "Request saved in chat",
+            "The lead demo has ended. You can still copy your original message.",
+        ),
+        ("failed", reminder::LEGACY) => Help::new("Update needed", reminder::LEGACY),
+        ("failed", reminder::INVALID) => Help::new("Check the reminder", reminder::INVALID),
+        ("failed", reminder::PAST) => Help::new(
+            "That time has passed",
+            "Set a new reminder for a future time.",
+        ),
+        ("failed", reminder::MISSING) => Help::new("Reminder not found", reminder::MISSING),
+        ("failed", reminder::LIMIT) => Help::new("Reminder limit reached", reminder::LIMIT),
+        ("local", _) if reminder::body(&job.prompt).is_some() => Help::new(
+            "Reminder request saved here",
+            "Update the server to use reminders. We’ll send your request when it reconnects.",
+        ),
+        ("failed", recall::INVALID) => Help::new(
+            "One question at a time",
+            "Use /recall with one line of up to 512 bytes. Leave out files and images.",
+        ),
+        ("failed", recall::EMPTY) => Help::new(
+            "No matching note",
+            "Try the topic by name, like /recall target market.",
+        ),
+        ("failed", recall::UNAVAILABLE) => Help::new(
+            "Local notes are still here",
+            "I couldn’t reach the search index. Try the exact topic or check Hindsight.",
+        ),
+        ("local", _) if recall::question(&job.prompt).is_some() => Help::new(
+            "Question saved here",
+            "Update the server to search your notes. We’ll keep your question safe.",
+        ),
+        ("attention", _) => Help::new(
+            "The reply was interrupted",
+            "Check the result before sending again. The work may have finished.",
+        ),
+        (_, reason)
+            if reason.starts_with("Could not open Codex.") && reason.contains("meeseeks login") =>
+        {
+            Help::new(
+                "Sign-in needed",
+                "Sign in to Codex on the server, then try again.",
+            )
         }
+        (_, reason) if reason.starts_with("Could not open Codex.") => Help::new(
+            "Couldn’t start the chat",
+            "Check Codex on the server before trying again.",
+        ),
+        _ if job.has_image => Help::new(
+            "No reply this time",
+            "Check the chat first. Attach the image again if you resend.",
+        ),
+        _ => Help::new(
+            "No reply this time",
+            "Review your message before trying again.",
+        ),
     };
     let edit = (editable(job) && can_edit(s)).then(|| {
         let origin = s.routes.generation;

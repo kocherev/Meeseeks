@@ -63,8 +63,18 @@ pub(super) fn check() {
         assert!(!input.contains(blocked));
         assert_eq!(query(home, &["job", &id])["prompt"], "market-review");
     }
-    run(home, &["submit", "/qualify demo"]);
-    assert!(run(home, &["wait", "3"]).contains("1 qualified"));
+    let legacy =
+        json!({"op":"submit","qualification":true,"request":"retired","prompt":"/qualify demo"});
+    let held = device_request(home, phone, legacy.clone(), 200);
+    assert_eq!(held["status"], "failed");
+    assert_eq!(device_request(home, phone, legacy, 200)["id"], held["id"]);
+    device_request(home, phone, json!({"op":"report","id":3}), 401);
+    assert_eq!(query(home, &["jobs"]).as_array().unwrap().len(), 3);
+    assert_eq!(fs::read_to_string(home.join("sends")).unwrap(), "facts\n");
+    assert_eq!(
+        fs::read_to_string(home.join("sends-sales")).unwrap(),
+        "facts\n"
+    );
     run(home, &["device", phone, "sync"]);
     for agent in ["chad", "sales"] {
         assert!(!run(home, &["device", phone, "history", "--agent", agent]).contains("CANARY"));
@@ -80,7 +90,7 @@ pub(super) fn check() {
     run(home, &["stop"]);
     until(|| server.0.try_wait().unwrap().is_some());
     println!(
-        "Scoped notes survived restart. Device administration was denied. Ordinary chats and the qualification input stayed separate."
+        "Scoped notes survived restart. Device administration was denied. A retired command never reached either agent."
     );
 }
 

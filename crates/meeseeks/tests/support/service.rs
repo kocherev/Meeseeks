@@ -7,8 +7,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-#[path = "handoff.rs"]
-mod handoff;
 #[path = "memory.rs"]
 mod memory;
 #[path = "reminders.rs"]
@@ -699,7 +697,6 @@ pub fn check() {
     search::check();
     memory::check();
     memory::offline_questions();
-    handoff::check();
     agents();
     secure_clients();
     explicit_endpoint_and_offline_reset();
@@ -941,7 +938,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         assert_eq!(
             structured,
             thread == "thread-review",
-            "Batch used a private chat thread"
+            "Note selection used a private chat thread"
         );
         let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
         let selection = request["params"]["outputSchema"]["properties"]["matches"].is_object();
@@ -957,9 +954,6 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             )
             .unwrap();
             "selection"
-        } else if structured {
-            assert!(!prompt.contains("CANARY"));
-            "batch"
         } else if prompt.ends_with("market-review") || prompt.ends_with("vantage") {
             fs::write(
                 home.join(if sales {
@@ -986,8 +980,6 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             } else {
                 json!({"matches":[1]}).to_string()
             }
-        } else if structured {
-            handoff::reply(&home, sales, &request["params"])
         } else {
             format!("{}answered {text}", if sales { "sales " } else { "" })
         };
@@ -997,11 +989,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             "{}",
             json!({"id":request["id"],"result":{"turn":{"id":text}}})
         );
-        let waiting = structured && sales && home.join("hold-sales").exists();
-        if waiting {
-            fs::write(home.join("sales-waiting"), b"").unwrap();
-        }
-        if text == "stream" || waiting {
+        if text == "stream" {
             println!(
                 "{}",
                 json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":text,"itemId":"one","delta":"hello 🌊"}})

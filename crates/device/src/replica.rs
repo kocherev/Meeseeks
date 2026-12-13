@@ -635,7 +635,7 @@ impl Device {
     pub(crate) async fn submit_pending(&self, item: Request) -> Result<Option<(String, Value)>> {
         let Request::Submit {
             agent,
-            qualification,
+            archive_review,
             recall,
             reminder,
             ref request,
@@ -648,7 +648,7 @@ impl Device {
         match self.request(item).await {
             Ok(receipt) => Ok(Some((id, receipt))),
             Err(e)
-                if (qualification
+                if (archive_review
                     || recall.is_some()
                     || reminder.is_some()
                     || agent != Agent::Chad)
@@ -666,7 +666,7 @@ impl Device {
         let mut sent = 0;
         while let Some(item) = self.pending(commands).await? {
             let Request::Submit {
-                qualification,
+                archive_review,
                 recall,
                 reminder,
                 ..
@@ -675,8 +675,8 @@ impl Device {
                 unreachable!()
             };
             let Some((id, receipt)) = self.submit_pending(item).await? else {
-                if qualification {
-                    commands.qualification = false;
+                if archive_review {
+                    commands.archive_review = false;
                 } else if recall.is_some() {
                     commands.recall = false;
                 } else if reminder.is_some() {
@@ -902,7 +902,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[tokio::test]
-    async fn a_batch_waits_for_a_compatible_server_without_delaying_chat() -> Result<()> {
+    async fn an_old_batch_waits_for_archive_support_without_delaying_chat() -> Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let home = tempfile::tempdir()?;
         let dir = home.path().join("device");
@@ -923,9 +923,9 @@ mod tests {
                         calls.push(value.clone());
                         Json(json!({"request":value["request"],"id":calls.len()}))
                     } else {
-                        let mut page = json!({"changes":[],"more":false,"agents":["chad","sales"]});
+                        let mut page = json!({"changes":[],"more":false,"agents":["chad","sales"],"qualification":true});
                         if supported {
-                            page["qualification"] = json!(true);
+                            page["archive_review"] = json!(true);
                             page["recall"] = json!(true);
                             page["reminder"] = json!(true);
                         }
@@ -970,8 +970,9 @@ mod tests {
         assert_eq!(log[3]["recall"], false);
         assert!(log[0].get("recall").is_none());
         assert_eq!(log[1]["request"], key["request"]);
-        assert_eq!(log[1]["qualification"], true);
-        assert!(log[0].get("qualification").is_none());
+        assert_eq!(log[1]["archive_review"], true);
+        assert!(log[1].get("qualification").is_none());
+        assert!(log[0].get("archive_review").is_none());
         server.abort();
         Ok(())
     }
@@ -1150,7 +1151,7 @@ mod tests {
                 agent,
                 prompt: prompt.into(),
                 status: "failed".into(),
-                output: batch::IMAGE.into(),
+                output: batch::RETIRED.into(),
                 has_image,
             },
         };

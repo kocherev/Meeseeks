@@ -11,7 +11,7 @@ Each agent has one conversation. Each device has a private cache. A message mark
 
 Three dots mean the selected agent is working. **Stop** requests cancellation. Each finished reply appears as one message. The apps keep unfinished text out of chat, search and reactions. Restored messages appear immediately. Reduce Motion keeps new replies in place as they fade in.
 
-Send `/qualify demo` to Chad for a [read-only review](qualification.md) with Sales. Use **Stop** to cancel pending work.
+An unfinished [legacy review](qualification.md) stays in chat for reference. You can copy the original message. The app never restarts the review.
 
 Send `/recall target market` to either agent to ask about an [approved note](memory.md). Use one short line with no files. Check the source in the reply. The owner can enable Hindsight for these questions. If no note matches, **Edit** returns your question to the input field.
 

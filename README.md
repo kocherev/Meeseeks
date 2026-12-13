@@ -24,7 +24,7 @@ target/debug/meeseeks
 
 Use `/jobs` for recent work, `/show N` for a result and `/exit` to disconnect. Open Sales with `target/debug/meeseeks chat --agent sales`.
 
-[Search approved notes](docs/memory.md) · [Set a reminder](docs/scheduling.md) · [Review sample leads](docs/qualification.md)
+[Search approved notes](docs/memory.md) · [Set a reminder](docs/scheduling.md)
 
 The [Apple app](docs/app.md) requires access to a private UI dependency. The terminal and server build independently.
 

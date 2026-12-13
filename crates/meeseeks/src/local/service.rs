@@ -4,7 +4,7 @@ use crate::{
     state::State,
     turn,
 };
-use meeseeks::ledger::{Assignment, Job, Ledger, ReminderPoll};
+use meeseeks::ledger::{Job, Ledger, ReminderPoll};
 use meeseeks::memory::Notebook;
 use meeseeks_device::{Agent, batch};
 use serde_json::json;
@@ -311,12 +311,7 @@ impl Service {
                         .await;
                 }
                 Request::Cancel { id } => {
-                    if let Some(pair) = store.ledger.stop_run(*id).await? {
-                        for active in store.active.values().filter(|a| pair.contains(&a.id)) {
-                            active.cancel.send_replace(true);
-                        }
-                        self.changed.send_replace(());
-                    } else if let Some(active) = store.active.values().find(|a| a.id == *id) {
+                    if let Some(active) = store.active.values().find(|a| a.id == *id) {
                         active.cancel.send_replace(true);
                     } else if store.ledger.cancel_queued(*id).await? {
                         self.changed.send_replace(());
@@ -375,7 +370,7 @@ impl Service {
                     request,
                     prompt,
                     image,
-                    qualification,
+                    archive_review,
                     recall,
                     reminder,
                 } => {
@@ -389,7 +384,7 @@ impl Service {
                         "Expected a reminder."
                     );
                     ensure!(
-                        !*qualification || batch::body(prompt).is_some(),
+                        !*archive_review || batch::retired(prompt),
                         "Expected a lead batch."
                     );
                     ensure!(
@@ -429,9 +424,6 @@ impl Service {
                             .await?
                     };
                     if job.status == "queued" {
-                        if batch::body(prompt).is_some() {
-                            self.work[&Agent::Sales].notify_one();
-                        }
                         self.work[agent].notify_one();
                     }
                     if reminder.is_some() || matches!(job.status.as_str(), "queued" | "failed") {
@@ -565,11 +557,8 @@ impl Service {
                 self.work[&agent].notified().await;
                 continue;
             };
-            let assignment = store.ledger.assignment(&job).await?;
             let (mut active, cancel) = Active::start(job.id);
-            if !matches!(assignment, Assignment::Chat)
-                || meeseeks_device::recall::question(&job.prompt).is_some()
-            {
+            if meeseeks_device::recall::question(&job.prompt).is_some() {
                 active.withhold();
             }
             let image = if job.has_image {
@@ -581,46 +570,34 @@ impl Service {
             drop(store);
             self.changed.send_replace(());
             let mut selected = None;
-            let (mut status, mut output) = match &assignment {
-                Assignment::Chat => match self.prepare_chat(&job).await? {
-                    notes::Prepared::Missing(detail) => {
-                        if *cancel.borrow() {
-                            ("failed", "Stopped by you.".to_owned())
-                        } else {
-                            ("failed", detail.to_owned())
-                        }
+            let (mut status, mut output) = match self.prepare_chat(&job).await? {
+                notes::Prepared::Missing(detail) => {
+                    if *cancel.borrow() {
+                        ("failed", "Stopped by you.".to_owned())
+                    } else {
+                        ("failed", detail.to_owned())
                     }
-                    notes::Prepared::Selection(selection) => {
-                        let (text, schema) = selection.input();
-                        selected = Some(selection);
-                        let input = Input {
-                            text: &text,
-                            image: None,
-                            schema: Some(&schema),
-                        };
-                        self.execute(&mut state, runtime, input, active, cancel)
-                            .await
-                    }
-                    notes::Prepared::Prompt(question) => {
-                        let input = Input {
-                            text: &question,
-                            image: image.as_deref(),
-                            schema: None,
-                        };
-                        self.execute(&mut state, runtime, input, active, cancel)
-                            .await
-                    }
-                },
-                Assignment::Structured(work) => {
+                }
+                notes::Prepared::Selection(selection) => {
+                    let (text, schema) = selection.input();
+                    selected = Some(selection);
                     let input = Input {
-                        text: &work.prompt,
+                        text: &text,
                         image: None,
-                        schema: Some(&work.schema),
+                        schema: Some(&schema),
                     };
                     self.execute(&mut state, runtime, input, active, cancel)
                         .await
                 }
-                Assignment::NeedsReview => ("attention", batch::UNCERTAIN.to_owned()),
+                notes::Prepared::Prompt(question) => {
+                    let input = Input {
+                        text: &question,
+                        image: image.as_deref(),
+                        schema: None,
+                    };
+                    self.execute(&mut state, runtime, input, active, cancel)
+                        .await
+                }
             };
             let mut store = self.store.lock().await;
             if status == "complete"
@@ -634,9 +611,6 @@ impl Service {
                 }
             }
             store.ledger.finish(job.id, status, &output).await?;
-            if agent == Agent::Sales && !matches!(assignment, Assignment::Chat) {
-                self.work[&Agent::Chad].notify_one();
-            }
             if status == "failed" && store.active.get(&agent).is_some_and(|a| *a.cancel.borrow()) {
                 store.push.suppress(job.id).await?;
             } else {

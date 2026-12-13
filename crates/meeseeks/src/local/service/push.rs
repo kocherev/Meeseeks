@@ -55,7 +55,7 @@ impl Outbox {
              CREATE TRIGGER IF NOT EXISTS push_final_job AFTER UPDATE OF status ON jobs
              WHEN OLD.status='running' AND NEW.status IN ('complete','attention','failed')
              AND EXISTS (SELECT 1 FROM push_targets WHERE enabled=1)
-             AND NOT EXISTS (SELECT 1 FROM qualifications WHERE sales=NEW.id) BEGIN
+             AND NEW.request NOT GLOB 'sales:*' BEGIN
                 DELETE FROM push_outbox WHERE created < unixepoch() - 86400;
                 INSERT INTO push_outbox(device, job, kind, created)
                     SELECT device, NEW.id, NEW.status, unixepoch() FROM push_targets WHERE enabled=1;
@@ -338,19 +338,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_handoff_only_alerts_for_the_owner_result() -> Result<()> {
-        let (_, mut ledger, _, mut queue) = setup().await?;
+    async fn recovered_internal_reviews_do_not_alert_as_direct_replies() -> Result<()> {
+        let (db, mut ledger, _, mut queue) = setup().await?;
         queue.register(PHONE, Some("01")).await?;
-        let owner = ledger.accept("batch", "/qualify demo").await?;
-        let sales = ledger
-            .claim_for(meeseeks_device::Agent::Sales)
-            .await?
-            .unwrap();
-        ledger.finish(sales.id, "attention", "Interrupted").await?;
+        db.execute("INSERT INTO jobs(request,prompt,status,agent) VALUES('sales:3','Review','running','sales')",()).await?;
+        ledger.recover().await?;
         assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
-        assert_eq!(ledger.claim().await?.unwrap().id, owner.id);
-        ledger.finish(owner.id, "attention", "Needs review").await?;
-        assert_eq!(next(&mut queue, now()?).await?.job, owner.id);
         Ok(())
     }
 

@@ -45,8 +45,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks chat --agent NAME      Use chad or sales on the running service
   meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)
   meeseeks submit '/remind in 10m Check notes'   Set a reminder or use /remind list
-  meeseeks submit '/qualify demo'   Ask Sales to check leads and Chad to review them
-  meeseeks report N              Read the full batch, evidence and decisions as JSON
+  meeseeks report N              Read an archived pilot report as JSON
   meeseeks memory set SCOPE TOPIC [VERSION]     Save an approved note from stdin
   meeseeks memory retire SCOPE TOPIC VERSION    Stop using a note
   meeseeks memory list SCOPE                   Show current notes and versions
@@ -429,12 +428,11 @@ pub async fn chat(home: &Path, agent: Agent) -> Result<()> {
                 Err(_) => Err(anyhow::anyhow!("Use /show N with a job number.")),
             },
             s if s.starts_with('/')
-                && meeseeks_device::batch::body(s).is_none()
                 && meeseeks_device::recall::question(s).is_none()
                 && meeseeks_device::reminder::body(s).is_none() =>
             {
                 Err(anyhow::anyhow!(
-                    "Use /jobs, /show N, /qualify demo, /recall, /remind or /exit."
+                    "Use /jobs, /show N, /recall, /remind or /exit."
                 ))
             }
             _ => {
