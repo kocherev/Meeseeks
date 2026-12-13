@@ -1,7 +1,7 @@
 //! The current turn proposes a reason. Core checks that the owner actually
 //! supplied the fact. Ambiguous messages can be clarified in a separate turn.
 use super::{Reason, words};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 /// Check a proposal against the original owner message, before saving it.
 /// The caller authenticates the source and verifies explicit intent for Requested.
@@ -25,6 +25,11 @@ pub fn validate_capture(
     );
     let requested = reason == Reason::Requested;
     let source = user_message.trim_matches(' ');
+    let source = if requested {
+        source
+    } else {
+        assertion(source)?
+    };
     let Some((prefix, suffix)) = source.split_once(excerpt) else {
         anyhow::bail!("Use an exact excerpt from this message.");
     };
@@ -51,6 +56,43 @@ pub fn validate_capture(
         "Skip uncertain, temporary, quoted or sensitive information."
     );
     Ok(())
+}
+
+// Keep a first sentence on its own only if the rest asks for a distinct task.
+// A second assertion, conflicting context or an opt-out disqualifies the whole message.
+fn assertion(source: &str) -> Result<&str> {
+    let Some((first, next)) = source.split_once(". ") else {
+        return Ok(source);
+    };
+    let normalized = statement(next, true)?;
+    let task = ["can you ", "could you ", "would you "]
+        .iter()
+        .find_map(|lead| normalized.strip_prefix(lead))
+        .or_else(|| normalized.strip_prefix("please "))
+        .context("Use one statement followed by a clear request.")?;
+    let task = task.strip_prefix("please ").unwrap_or(task);
+    let (verb, object) = task.split_once(' ').context("Missing task details.")?;
+    let context = words(object);
+    ensure!(
+        matches!(
+            verb,
+            "summarize"
+                | "summarise"
+                | "draft"
+                | "check"
+                | "find"
+                | "compare"
+                | "prepare"
+                | "review"
+                | "calculate"
+        ) && !unsafe_context(&context)
+            && !any(
+                &context,
+                "without whether avoid false real true mistaken except only quote fiction test"
+            ),
+        "Use one statement followed by a separate task."
+    );
+    Ok(&source[..=first.len()])
 }
 
 fn statement(sentence: &str, requested: bool) -> Result<String> {
@@ -92,7 +134,8 @@ fn request_frame(lead: &str) -> bool {
     let request = request.strip_suffix(&["that"]).unwrap_or(request);
     matches!(
         request,
-        ["remember" | "save" | "note" | "store" | "record"]
+        ["remember" | "save" | "note" | "store" | "record" | "correction" | "correct"]
+            | ["update" | "correct", "my", "memory"]
             | ["make" | "take", "a", "note"]
             | ["keep" | "bear", "in", "mind"]
             | ["ten", "en", "cuenta", "que"]
