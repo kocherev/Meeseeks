@@ -47,13 +47,13 @@ Send `/recall target market` in either chat. Use one line of up to 512 bytes wit
 
 The default setup works offline for note selection. Chat answers still need Codex. Ordinary messages, lead batches and the owner’s `memory recall` preview never query Hindsight.
 
-For broader matches, use a trusted Hindsight installation on the same server. Check which providers the installation sends data to before you enable it. Store the configuration outside the profile in a private file owned by the service user with mode `0600`. Set `MEESEEKS_HINDSIGHT_CONFIG` to its absolute path in the service environment before starting Core.
+For broader matches, use a trusted local Hindsight installation or a [restricted private relay](hindsight-gate.md). Check which providers the installation sends data to before you enable it. Store the configuration outside the profile in a private file owned by the service user with mode `0600`. Set `MEESEEKS_HINDSIGHT_CONFIG` to its absolute path in the service environment before starting Core.
 
 ```json
 {"url":"http://127.0.0.1:8888","chat_queries":false}
 ```
 
-Use a numeric loopback address with a port. If the service requires a bearer token, add a `token` field to that file. Never commit it or put it in the profile. An invalid configuration leaves local search available. Keep the local port and account dedicated to this installation. Replacing the service behind the same address and credential is invisible to Core.
+For a direct connection use a numeric loopback address with a port. For a private relay use the Unix socket path described in the [setup guide](hindsight-gate.md). If the service requires a bearer token, add a `token` field to that file. Never commit it or put it in the profile. An invalid configuration leaves local search available. Keep the local port and account dedicated to this installation. Replacing the service behind the same address and credential is invisible to Core.
 
 On a dedicated [Hindsight 1.3.0 server](https://hindsight.ai/oss/developer/configuration), `HINDSIGHT_API_LLM_PROVIDER=none` stores notes as chunks without generating facts or observations. Review the separate embedding and reranking providers. This setting affects every bank on that server.
 

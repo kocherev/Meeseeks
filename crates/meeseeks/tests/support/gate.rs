@@ -126,6 +126,7 @@ pub(super) async fn check() {
     .await;
     for (key, value) in [
         ("url", json!("http://localhost:8888")),
+        ("url", json!("unix:///run/meeseeks-memory.sock")),
         ("banks", json!([BANK, BANK])),
         ("banks", json!([BANK, "bad"])),
         ("banks", json!([])),
