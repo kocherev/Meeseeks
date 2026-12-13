@@ -4,7 +4,9 @@ use meeseeks_device::read_private;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{os::unix::fs::MetadataExt, path::Path, time::Duration};
+use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path, time::Duration};
+
+pub(super) mod gate;
 
 const RESPONSE_LIMIT: usize = 64 * 1024;
 
@@ -31,14 +33,37 @@ fn uuid(id: &str) -> bool {
 
 fn valid_bank(bank: &str) -> bool {
     bank.strip_prefix("m-")
-        .and_then(|v| v.rsplit_once('-'))
-        .is_some_and(|(id, scope)| {
-            uuid(id) && (scope == "company" || scope.parse::<meeseeks_device::Agent>().is_ok())
+        .and_then(|v| v.split_at_checked(36))
+        .is_some_and(|(id, suffix)| {
+            uuid(id)
+                && suffix.strip_prefix('-').is_some_and(|scope| {
+                    scope == "company" || scope.parse::<meeseeks_device::Agent>().is_ok()
+                })
         })
 }
 
 fn bounded(text: &str) -> bool {
     text.len() <= 512 && !text.trim().is_empty()
+}
+
+fn valid_socket(path: &str) -> bool {
+    std::os::unix::net::SocketAddr::from_pathname(path).is_ok()
+        && path.strip_prefix('/').is_some_and(|rest| {
+            rest.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+        })
+}
+
+fn index_payload(document: &str, text: &str) -> Value {
+    json!({"items":[{"content":text,"document_id":document,"update_mode":"replace"}],"async":false})
+}
+
+fn recall_payload(query: &str) -> Value {
+    json!({"query":query,"budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}})
 }
 
 impl Client {
@@ -54,10 +79,20 @@ impl Client {
                 && !resolved.starts_with(profile),
             invalid()
         );
-        Self::configured(read_private(&resolved).map_err(|_| invalid())?)
+        let config: Config = read_private(&resolved).map_err(|_| invalid())?;
+        let Some(path) = config.url.strip_prefix("unix://") else {
+            return Self::loopback(config);
+        };
+        ensure!(valid_socket(path), "Use an absolute Unix socket path.");
+        // HTTP needs an authority even when the socket supplies the entire route.
+        Self::build(
+            &config,
+            "http://localhost",
+            reqwest::Client::builder().unix_socket(path),
+        )
     }
 
-    fn configured(config: Config) -> Result<Self> {
+    fn loopback(config: Config) -> Result<Self> {
         // Parse the exact authority before URL normalization can accept host aliases.
         let port = config
             .url
@@ -69,6 +104,10 @@ impl Client {
             ),
             "Use a numeric loopback HTTP address with an explicit port."
         );
+        Self::build(&config, &config.url, reqwest::Client::builder())
+    }
+
+    fn build(config: &Config, origin: &str, builder: reqwest::ClientBuilder) -> Result<Self> {
         // Consent to index a revision is specific to the endpoint and account.
         let destination = meeseeks_device::fingerprint(&format!(
             "{}\0{}",
@@ -76,7 +115,7 @@ impl Client {
             config.token.as_deref().unwrap_or_default()
         ));
         let mut headers = HeaderMap::new();
-        if let Some(token) = config.token {
+        if let Some(token) = &config.token {
             ensure!(
                 (1..=2048).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
                 "Invalid Hindsight token."
@@ -86,7 +125,7 @@ impl Client {
             auth.set_sensitive(true);
             headers.insert(AUTHORIZATION, auth);
         }
-        let http = reqwest::Client::builder()
+        let http = builder
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -96,7 +135,7 @@ impl Client {
         Ok(Self {
             http,
             destination,
-            origin: config.url,
+            origin: origin.to_owned(),
             chat_queries: config.chat_queries,
         })
     }
@@ -140,7 +179,7 @@ impl Client {
 
     pub async fn index(&self, bank: &str, document: &str, text: &str) -> Result<()> {
         ensure!(uuid(document) && bounded(text), "Invalid approved memory.");
-        let payload = json!({"items":[{"content":text,"document_id":document,"update_mode":"replace"}],"async":false});
+        let payload = index_payload(document, text);
         let ack = self
             .post(bank, "", payload, Duration::from_secs(20))
             .await?;
@@ -156,7 +195,7 @@ impl Client {
 
     pub async fn recall(&self, bank: &str, query: &str) -> Result<Vec<String>> {
         ensure!(bounded(query), "Invalid memory query.");
-        let payload = json!({"query":query,"budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}});
+        let payload = recall_payload(query);
         let page = self
             .post(bank, "/recall", payload, Duration::from_secs(1))
             .await?;
@@ -167,6 +206,8 @@ impl Client {
         let hits = page["results"]
             .as_array()
             .ok_or_else(|| anyhow!("Invalid memory results."))?;
+        // Only local validation can tell which ranked IDs are still current.
+        let mut seen = HashSet::new();
         let mut ids = Vec::new();
         for hit in hits {
             ensure!(hit.is_object(), "Invalid memory result.");
@@ -174,11 +215,8 @@ impl Client {
             match hit.get("document_id") {
                 None | Some(Value::Null) => continue,
                 Some(Value::String(id)) if uuid(id) => {
-                    if !ids.contains(id) {
+                    if seen.insert(id) {
                         ids.push(id.clone());
-                        if ids.len() == 8 {
-                            break;
-                        }
                     }
                 }
                 _ => anyhow::bail!("Invalid memory reference."),
@@ -207,7 +245,7 @@ mod tests {
     const DOC: &str = "6655c4c3-aead-4666-9aa5-a4c22886e9b8";
 
     #[test]
-    fn config_must_be_private_outside_the_profile_and_loopback_only() -> Result<()> {
+    fn config_must_be_private_outside_the_profile_and_http_must_be_loopback() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let profile = dir.path().join("profile");
         fs::create_dir(&profile)?;
@@ -226,7 +264,7 @@ mod tests {
         file.set_permissions(fs::Permissions::from_mode(0o644))?;
         assert!(Client::open(&path, &profile).is_err());
         let open = |url: &str| {
-            Client::configured(Config {
+            Client::loopback(Config {
                 url: url.into(),
                 token: None,
                 chat_queries: false,
@@ -250,11 +288,62 @@ mod tests {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", socket.local_addr()?);
         tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-        Client::configured(Config {
+        Client::loopback(Config {
             url,
             token: Some("fixture-only".into()),
             chat_queries: false,
         })
+    }
+
+    #[tokio::test]
+    async fn core_uses_the_configured_unix_socket_and_binds_approval_to_its_path() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let profile = dir.path().join("profile");
+        fs::create_dir(&profile)?;
+        let file = dir.path().join("settings.json");
+        let socket = dir.path().join("memory.sock");
+        let url = format!("unix://{}", socket.display());
+        meeseeks_device::save_private(&file, &json!({"url":url,"token":"fixture-only"}))?;
+        let client = Client::open(&file, &profile)?;
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let app = Router::new().fallback(post(|uri: Uri, headers: HeaderMap| async move {
+            assert_eq!(headers[AUTHORIZATION], "Bearer fixture-only");
+            assert_eq!(
+                uri.path(),
+                format!("/v1/default/banks/{BANK}/memories/recall")
+            );
+            Json(json!({"results":[{"document_id":DOC}]}))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert_eq!(client.recall(BANK, "Explicit").await?, [DOC]);
+        server.abort();
+
+        let open = |url: &str, token: &str| -> Result<Client> {
+            fs::write(&file, json!({"url":url,"token":token}).to_string())?;
+            Client::open(&file, &profile)
+        };
+        assert_ne!(
+            client.destination,
+            open(&format!("{url}-new"), "fixture-only")?.destination
+        );
+        assert_ne!(client.destination, open(&url, "rotated")?.destination);
+        for invalid in [
+            "unix://relative",
+            "unix://host/run/a",
+            "unix:///",
+            "unix:////a",
+            "unix:///run/.",
+            "unix:///run/../a",
+            "unix:///run//a",
+            "unix:///run/a/",
+            "unix:///run/a?b",
+            "unix:///run/a#b",
+            "unix:///run/%2e",
+            "unix:///run/a\n",
+        ] {
+            assert!(open(invalid, "fixture-only").is_err());
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -292,6 +381,21 @@ mod tests {
                 .is_err()
         );
         assert!(client.recall(BANK, &"é".repeat(257)).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keep_the_whole_bounded_ranking_until_local_revision_checks() -> Result<()> {
+        let client = fake(Router::new().fallback(post(|| async {
+            let mut hits: Vec<_> = (0..9)
+                .map(|_| json!({"document_id":uuid::Uuid::new_v4().to_string()}))
+                .collect();
+            hits.push(json!({"document_id":DOC}));
+            Json(json!({"results":hits}))
+        })))
+        .await?;
+        let ids = client.recall(BANK, "Explicit").await?;
+        assert_eq!(ids.last().map(String::as_str), Some(DOC));
         Ok(())
     }
 

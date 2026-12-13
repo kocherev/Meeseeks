@@ -23,7 +23,7 @@ ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
 reject ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
 cp -R "$root/releases/first" "$root/releases/second"
 export MEESEEKS_HOME="$profile" MEESEEKS_HOST=127.0.0.1 SCENARIO=service
-unset MEESEEKS_APNS_CONFIG
+unset MEESEEKS_APNS_CONFIG MEESEEKS_HINDSIGHT_CONFIG
 export PATH="$root/current:$PATH"
 touch "$MEESEEKS_HOME/core.lock"
 maint="$root/releases/first/maint"

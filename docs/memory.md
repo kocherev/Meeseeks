@@ -43,24 +43,30 @@ Run `cargo test --locked -p meeseeks --test memory` for the selection rules. The
 
 Send `/recall target market` in either chat. Use one line of up to 512 bytes without attachments. A reply says which sources Core checked. If no approved note fits, edit the question and try the exact topic. Core skips the model when no note matches. The question and reply stay in the selected conversation.
 
+When notes match, Codex uses one temporary turn to select those that directly answer the question. This also applies to local searches and Hindsight outages. A parking location alone cannot answer a question about parking fees. Core rechecks current versions and shows only approved text, scope, topic and version. Missing details, invalid selections or changed notes leave the answer empty. The check stays out of the agent’s ongoing Codex conversation.
+
 ## Optional Hindsight search
 
 The default setup works offline for note selection. Chat answers still need Codex. Ordinary messages, lead batches and the owner’s `memory recall` preview never query Hindsight.
 
-For broader matches, use a trusted Hindsight installation on the same server. Check which providers the installation sends data to before you enable it. Store the configuration outside the profile in a private file owned by the service user with mode `0600`. Set `MEESEEKS_HINDSIGHT_CONFIG` to its absolute path in the service environment before starting Core.
+For broader matches, use a trusted local Hindsight installation or a [restricted private relay](hindsight-gate.md). Check which providers the installation sends data to before you enable it. Store the configuration outside the profile in a private file owned by the service user with mode `0600`. Set `MEESEEKS_HINDSIGHT_CONFIG` to its absolute path in the service environment before starting Core.
 
 ```json
 {"url":"http://127.0.0.1:8888","chat_queries":false}
 ```
 
-Use a numeric loopback address with a port. If the service requires a bearer token, add a `token` field to that file. Never commit it or put it in the profile. An invalid configuration leaves local search available. Keep the local port and account dedicated to this installation. Replacing the service behind the same address and credential is invisible to Core.
+For a direct connection use a numeric loopback address with a port. For a private relay use the Unix socket path described in the [setup guide](hindsight-gate.md). If the service requires a bearer token, add a `token` field to that file. Never commit it or put it in the profile. An invalid configuration leaves local search available. Keep the local port and account dedicated to this installation. Replacing the service behind the same address and credential is invisible to Core.
+
+On a dedicated [Hindsight 1.3.0 server](https://hindsight.ai/oss/developer/configuration), `HINDSIGHT_API_LLM_PROVIDER=none` stores notes as chunks without generating facts or observations. Review the separate embedding and reranking providers. This setting affects every bank on that server.
 
 1. Inspect the exact revision with `meeseeks memory list company`. The following example assumes version 1 is active.
 2. Run `meeseeks memory index company target-market 1` to [send that revision](https://hindsight.ai/oss/developer/api/retain). A confirmed retry does no network work. If the acknowledgement is lost, check the index before retrying. Core reuses the document ID.
 3. Run `meeseeks memory search sales 'Which state do we serve?'` to [search](https://hindsight.ai/oss/developer/api/recall) without a model turn. The result includes the source. Separate banks hold each agent’s notes and the company’s notes.
 4. Set `chat_queries` to `true` only if every paired device may send explicit `/recall` questions to this installation. Restart Core to apply the setting. Old clients and messages queued before the feature stay local. A retry cannot grant a search permission that the original receipt lacked.
 
-Core keeps exact topic matches first. It uses returned document IDs to select current, confirmed local text. It ignores remote prose, other roles, retired versions and shadowed company notes. If either search fails or exceeds one second, Core uses local matches only. Changing the URL or token requires fresh indexing for that destination.
+Core skips banks with no eligible notes for this agent. It keeps exact topic matches first. For each bank it checks the returned IDs against current, confirmed local text. It alternates the eligible results, starting with the agent, so shared decisions have room too. Remote prose, other roles, old versions and overridden company notes cannot fill the three slots. If either search fails or reaches its one-second deadline, Core returns local matches without waiting for the other bank. Changing the URL or token requires fresh indexing for that destination.
+
+The owner's `memory search` command previews the candidates without this model check. Use it to inspect the ranking separately from the final reply.
 
 Editing or retiring a note blocks retrieval of the old revision. It does not delete copies in Hindsight, connected providers, earlier chats or backups. Manage those separately. Keep indexing disabled on restored test copies.
 

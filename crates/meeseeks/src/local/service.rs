@@ -67,12 +67,20 @@ fn now() -> Result<i64> {
 
 pub async fn reset_devices(home: &Path) -> Result<Value> {
     let state = State::open(home).await?;
+    Ledger::open(state.db.clone()).await?;
     Devices::open(state.db.clone()).await?;
     invitations::Invitations::open(state.db.clone()).await?;
+    // Work in a snapshot may have finished later. Revoke first so the hold sends no alert.
     state
         .db
         .execute_batch(
-            "BEGIN IMMEDIATE; UPDATE devices SET revoked=1; DELETE FROM invitations; COMMIT;",
+            "BEGIN IMMEDIATE;
+             UPDATE devices SET revoked=1;
+             DELETE FROM invitations;
+             UPDATE jobs SET status='attention',
+                 output='Restored from backup. Check what already happened before retrying.'
+             WHERE status IN ('queued','running');
+             COMMIT;",
         )
         .await?;
     Ok(json!({"devices_reset":true}))
@@ -179,6 +187,10 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
 }
 
 impl Service {
+    fn busy(&self, store: &Store) -> bool {
+        !store.active.is_empty() || store.push.sending || self.indexing.try_lock().is_err()
+    }
+
     async fn listen(self: &Arc<Self>, listener: UnixListener) -> Result<()> {
         // Dropping the listener also cancels clients before we release the profile.
         let mut clients = JoinSet::new();
@@ -198,7 +210,7 @@ impl Service {
                 };
                 let response: Response = if matches!(request, Request::Stop) {
                     let mut store = server.store.lock().await;
-                    if !store.active.is_empty() || server.indexing.try_lock().is_err() {
+                    if server.busy(&store) {
                         Err("Work is active. Wait for completion before stopping.".into())
                     } else if store.stopping.is_some() {
                         Err("Service is stopping.".into())
@@ -249,12 +261,10 @@ impl Service {
             let mut progress = None;
             match &request {
                 Request::Status => {
-                    return Ok(
-                        json!({"pid":std::process::id(),"active":!store.active.is_empty() || self.indexing.try_lock().is_err(),
+                    return Ok(json!({"pid":std::process::id(),"active":self.busy(&store),
                         "https_port":self.endpoint.as_ref().map(|endpoint|endpoint.port),
                         "notifications":store.push.status().await?,
-                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}),
-                    );
+                        "device_waiters":gateway::MAX_WAITERS-self.device_waiters.available_permits()}));
                 }
                 Request::Invite { digest } => {
                     let endpoint = self.endpoint.as_ref().context(
@@ -498,7 +508,9 @@ impl Service {
             };
             let assignment = store.ledger.assignment(&job).await?;
             let (mut active, cancel) = Active::start(job.id);
-            if !matches!(assignment, Assignment::Chat) {
+            if !matches!(assignment, Assignment::Chat)
+                || meeseeks_device::recall::question(&job.prompt).is_some()
+            {
                 active.withhold();
             }
             let image = if job.has_image {
@@ -509,7 +521,8 @@ impl Service {
             store.active.insert(agent, active.clone());
             drop(store);
             self.changed.send_replace(());
-            let (status, output) = match &assignment {
+            let mut selected = None;
+            let (mut status, mut output) = match &assignment {
                 Assignment::Chat => match self.prepare_chat(&job).await? {
                     notes::Prepared::Missing(detail) => {
                         if *cancel.borrow() {
@@ -518,21 +531,25 @@ impl Service {
                             ("failed", detail.to_owned())
                         }
                     }
-                    notes::Prepared::Prompt(question, source) => {
+                    notes::Prepared::Selection(selection) => {
+                        let (text, schema) = selection.input();
+                        selected = Some(selection);
+                        let input = Input {
+                            text: &text,
+                            image: None,
+                            schema: Some(&schema),
+                        };
+                        self.execute(&mut state, runtime, input, active, cancel)
+                            .await
+                    }
+                    notes::Prepared::Prompt(question) => {
                         let input = Input {
                             text: &question,
                             image: image.as_deref(),
                             schema: None,
                         };
-                        let (status, mut answer) = self
-                            .execute(&mut state, runtime, input, active, cancel)
-                            .await;
-                        if status == "complete"
-                            && let Some(origin) = source
-                        {
-                            answer.push_str(&format!("\n{}\n", origin.detail()));
-                        }
-                        (status, answer)
+                        self.execute(&mut state, runtime, input, active, cancel)
+                            .await
                     }
                 },
                 Assignment::Structured(work) => {
@@ -547,6 +564,16 @@ impl Service {
                 Assignment::NeedsReview => ("attention", batch::UNCERTAIN.to_owned()),
             };
             let mut store = self.store.lock().await;
+            if status == "complete"
+                && let Some(selection) = selected
+            {
+                if let Some(reply) = selection.answer(&store.notes, &output).await? {
+                    output = reply;
+                } else {
+                    status = "failed";
+                    output = meeseeks_device::recall::EMPTY.to_owned();
+                }
+            }
             store.ledger.finish(job.id, status, &output).await?;
             if agent == Agent::Sales && !matches!(assignment, Assignment::Chat) {
                 self.work[&Agent::Chad].notify_one();
@@ -569,7 +596,7 @@ impl Service {
         output: Active,
         cancel: watch::Receiver<bool>,
     ) -> (&'static str, String) {
-        // A batch must neither use nor update the agent’s ongoing conversation.
+        // Structured checks must neither use nor update the agent’s ongoing conversation.
         let ephemeral = input.schema.is_some();
         let mut temporary = None;
         let runtime = if ephemeral { &mut temporary } else { runtime };

@@ -17,7 +17,38 @@ pub struct Hits {
     pub company: Vec<String>,
 }
 
+async fn reserve(tx: &turso::Connection, scope: &str, destination: &str) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO memory_banks(scope, bank, destination) VALUES(?1,?2,?3)",
+        (scope, format!("m-{}-{scope}", Uuid::new_v4()), destination),
+    )
+    .await?;
+    Ok(())
+}
+
 impl Notebook {
+    /// Reserve identities for an operator's allowlist. No document is approved or sent.
+    pub async fn reserve_banks(&mut self, destination: &str) -> Result<Vec<String>> {
+        ensure!(!destination.is_empty(), "Missing memory destination.");
+        let tx = self.db.unchecked_transaction().await?;
+        let mut ids = Vec::new();
+        for scope in Agent::ALL.into_iter().map(Agent::id).chain(["company"]) {
+            reserve(&tx, scope, destination).await?;
+            let row = tx
+                .query(
+                    "SELECT bank FROM memory_banks WHERE scope=?1 AND destination=?2",
+                    (scope, destination),
+                )
+                .await?
+                .next()
+                .await?
+                .context("Missing memory bank.")?;
+            ids.push(row.get(0)?);
+        }
+        tx.commit().await?;
+        Ok(ids)
+    }
+
     /// Record the exact revision before sending it. A lost response leaves it unconfirmed.
     pub async fn approve_index(
         &mut self,
@@ -34,11 +65,7 @@ impl Notebook {
             .context("Check the current note version before indexing.")?;
         let text = note.text.context("Retired notes cannot be indexed.")?;
         let tx = self.db.unchecked_transaction().await?;
-        tx.execute(
-            "INSERT OR IGNORE INTO memory_banks(scope, bank, destination) VALUES(?1,?2,?3)",
-            (scope, format!("m-{}-{scope}", Uuid::new_v4()), destination),
-        )
-        .await?;
+        reserve(&tx, scope, destination).await?;
         tx.execute(
             "INSERT OR IGNORE INTO note_index(document,bank,confirmed)
              SELECT ?1,bank,0 FROM memory_banks WHERE scope=?2 AND destination=?3",
@@ -98,6 +125,9 @@ impl Notebook {
              WHERE b.scope IN (?1,'company') AND b.destination=?2 AND EXISTS (
                SELECT 1 FROM approved_notes n JOIN note_index i ON n.document=i.document
                WHERE n.scope=b.scope AND n.body IS NOT NULL AND i.confirmed=1 AND i.bank=b.bank
+                 AND (n.scope=?1 OR NOT EXISTS (
+                   SELECT 1 FROM approved_notes a
+                   WHERE a.scope=?1 AND a.name=n.name AND a.body IS NOT NULL))
              )",
                 (agent.id(), destination),
             )
@@ -115,34 +145,55 @@ impl Notebook {
         hits: &Hits,
         notes: &mut Vec<Note>,
     ) -> Result<()> {
+        let slots = 3 - notes.len();
+        if slots == 0 || hits.agent.is_empty() && hits.company.is_empty() {
+            return Ok(());
+        }
+        let mut ranked: Vec<(usize, Note)> = Vec::new();
         for (scope, ids) in [(agent.id(), &hits.agent), ("company", &hits.company)] {
-            for id in ids.iter().take(8) {
-                if notes.len() == 3 {
-                    return Ok(());
+            if ids.is_empty() {
+                continue;
+            }
+            // Resolve the bounded page in rank order with one query per bank.
+            let mut rows = self
+                .db
+                .query(
+                    "SELECT n.scope,n.name,n.revision,n.body,n.document
+                 FROM json_each(?2) h JOIN approved_notes n ON n.document=h.value
+                 JOIN note_index i ON i.document=n.document
+                 JOIN memory_banks b ON b.bank=i.bank AND n.scope=b.scope
+                 WHERE b.destination=?4 AND n.scope=?1 AND n.body IS NOT NULL AND i.confirmed=1
+                   AND (n.scope=?3 OR NOT EXISTS (
+                     SELECT 1 FROM approved_notes a
+                     WHERE a.scope=?3 AND a.name=n.name AND a.body IS NOT NULL))
+                 ORDER BY h.key",
+                    (
+                        scope,
+                        serde_json::to_string(ids)?,
+                        agent.id(),
+                        hits.destination.as_str(),
+                    ),
+                )
+                .await?;
+            let mut rank = 0;
+            while let Some(row) = rows.next().await? {
+                let note = decode(row)?;
+                if notes.iter().any(|n| n.key == note.key)
+                    || ranked.iter().any(|(_, n)| n.key == note.key)
+                {
+                    continue;
                 }
-                let row = self
-                    .db
-                    .query(
-                        "SELECT n.scope,n.name,n.revision,n.body,n.document FROM approved_notes n
-                     JOIN note_index i ON i.document=n.document
-                     JOIN memory_banks b ON b.bank=i.bank AND n.scope=b.scope
-                     WHERE b.destination=?4 AND n.scope=?1 AND n.document=?2 AND n.body IS NOT NULL AND i.confirmed=1
-                       AND (n.scope=?3 OR NOT EXISTS (
-                         SELECT 1 FROM approved_notes a
-                         WHERE a.scope=?3 AND a.name=n.name AND a.body IS NOT NULL))",
-                        (scope, id.as_str(), agent.id(),hits.destination.as_str()),
-                    )
-                    .await?
-                    .next()
-                    .await?;
-                if let Some(row) = row {
-                    let note = decode(row)?;
-                    if !notes.iter().any(|n| n.key == note.key) {
-                        notes.push(note);
-                    }
+                ranked.push((rank, note));
+                rank += 1;
+                if rank == slots {
+                    break;
                 }
             }
         }
+        // The two searches rank independently. Alternate eligible notes so one bot's
+        // private results cannot fill all three slots before we check shared facts.
+        ranked.sort_by_key(|(rank, _)| *rank);
+        notes.extend(ranked.into_iter().take(slots).map(|(_, note)| note));
         Ok(())
     }
 }

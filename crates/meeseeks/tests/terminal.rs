@@ -56,6 +56,8 @@ fn service_refuses_a_shared_home_and_preserves_unrelated_files() {
     let check = |mode, expected: &str| {
         fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+            .env_remove("MEESEEKS_APNS_CONFIG")
+            .env_remove("MEESEEKS_HINDSIGHT_CONFIG")
             .env("MEESEEKS_HOME", path)
             .arg("serve")
             .output()

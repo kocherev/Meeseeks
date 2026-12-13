@@ -6,16 +6,31 @@ use std::sync::{
 };
 use tokio::sync::Notify;
 
+#[path = "gate.rs"]
+mod gate;
+
 #[derive(Clone, Default)]
 struct Index {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     entered: Arc<AtomicBool>,
     release: Arc<Notify>,
+    stalled: Arc<Notify>,
 }
 
 async fn handle(State(index): State<Index>, uri: Uri, Json(body): Json<Value>) -> Json<Value> {
     let bank = uri.path().split('/').nth(4).unwrap().to_owned();
-    if body["query"] == "outage" || body["query"] == "region" {
+    if body["query"] == "stalled region" {
+        if bank.ends_with("-chad") {
+            index.stalled.notify_one();
+            return std::future::pending().await;
+        }
+        index.stalled.notified().await;
+        return Json(json!({"bank_id":"wrong", "results":[]}));
+    }
+    if matches!(
+        body["query"].as_str(),
+        Some("outage" | "region" | "review region" | "related but insufficient market-review")
+    ) {
         return Json(json!({"invalid":"Do not show the raw response"}));
     }
     if body["query"] == "missing" {
@@ -45,6 +60,7 @@ pub(super) fn check() {
         .build()
         .unwrap()
         .block_on(async {
+            gate::check().await;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let index = Index::default();
@@ -120,7 +136,20 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     assert!(hits.contains("SALES_CANARY") && hits.contains("SHARED_CANARY"));
     assert!(!hits.contains("CHAD_CANARY") && !hits.contains("IGNORE_REMOTE_TEXT"));
     run(home, &["submit", "--agent", "sales", "/recall vantage"]);
-    assert!(run(home, &["wait", "4"]).contains("answered facts"));
+    let reply = run(home, &["wait", "4"]);
+    assert!(
+        reply.contains("SALES_CANARY"),
+        "Expected the approved text only."
+    );
+    assert!(reply.contains("Checked Hindsight and local notes."));
+    for excluded in [
+        "CHAD_CANARY",
+        "SHARED_CANARY",
+        "IGNORE_REMOTE_TEXT",
+        "matches",
+    ] {
+        assert!(!reply.contains(excluded));
+    }
     let prompt = fs::read_to_string(home.join("context-sales")).unwrap();
     assert!(prompt.contains("SALES_CANARY") && prompt.contains("SHARED_CANARY"));
     assert!(!prompt.contains("CHAD_CANARY") && !prompt.contains("IGNORE_REMOTE_TEXT"));
@@ -184,6 +213,63 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     let fallback = query(home, &["memory", "search", "sales", "region"]);
     assert_eq!(fallback["source"], "local_fallback");
     assert_eq!(fallback["notes"][0]["text"], "SHARED_CANARY");
+    let started = Instant::now();
+    let fallback = query(home, &["memory", "search", "chad", "stalled region"]);
+    let elapsed = started.elapsed();
+    assert_eq!(fallback["source"], "local_fallback");
+    assert_eq!(fallback["notes"][0]["text"], "SHARED_CANARY");
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "A failed company search waited {elapsed:?} for a stalled agent search"
+    );
+    println!("Local fallback returned the approved note in {elapsed:?} while one bank stalled.");
+    super::memory::put(home, "sales", "review", "Reviews are on Tuesday.");
+    for unsupported in [
+        "related but insufficient",
+        "unexpected selection",
+        "related but insufficient market-review",
+    ] {
+        let prompt = format!("/recall {unsupported}");
+        let receipt = query(home, &["submit", "--agent", "sales", &prompt]);
+        let id = receipt["id"].to_string();
+        let waited = cli(home).args(["wait", &id]).output().unwrap();
+        let job = query(home, &["job", &id]);
+        assert!(
+            !waited.status.success(),
+            "Unsupported detail accepted for {prompt}"
+        );
+        assert_eq!(job["status"], "failed");
+        assert_eq!(job["output"], meeseeks_device::recall::EMPTY);
+    }
+
+    let receipt = query(
+        home,
+        &["submit", "--agent", "sales", "/recall review region"],
+    );
+    let id = receipt["id"].to_string();
+    assert_eq!(
+        run(home, &["wait", &id]).trim(),
+        "Reviews are on Tuesday.\nsales · review · v1\n\nSearch was unavailable. Checked local notes only."
+    );
+    let input = fs::read_to_string(home.join("context-sales")).unwrap();
+    assert!(input.contains("SHARED_CANARY") && input.contains("Reviews are on Tuesday."));
+
+    let receipt = query(home, &["submit", "--agent", "sales", "/recall late edit"]);
+    let id = receipt["id"].to_string();
+    until(|| home.join("selecting").exists());
+    super::memory::put(home, "sales", "region", "NEW_OVERRIDE");
+    fs::write(home.join("resume-selection"), b"").unwrap();
+    assert!(
+        !cli(home)
+            .args(["wait", &id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let job = query(home, &["job", &id]);
+    assert_eq!(job["output"], meeseeks_device::recall::EMPTY);
+    run(home, &["memory", "retire", "sales", "region", "1"]);
     super::memory::put(home, "company", "hold", "HOLD");
     let mut writing = cli(home)
         .args(["memory", "index", "company", "hold", "1"])

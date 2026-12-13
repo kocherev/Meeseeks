@@ -11,6 +11,8 @@ use uuid::Uuid;
 pub(super) struct Outbox {
     db: Connection,
     enabled: bool,
+    // A durable "uncertain" receipt can outlive the process that sent it.
+    pub(super) sending: bool,
     wake: Arc<Notify>,
 }
 
@@ -74,6 +76,7 @@ impl Outbox {
         Ok(Self {
             db,
             enabled,
+            sending: false,
             wake: Arc::new(Notify::new()),
         })
     }
@@ -152,7 +155,7 @@ impl Outbox {
         Ok(json!({"enabled": token.is_some()}))
     }
 
-    async fn claim(&self, time: i64) -> Result<Next> {
+    async fn claim(&mut self, time: i64) -> Result<Next> {
         let mut rows = self
             .db
             .query(
@@ -198,10 +201,12 @@ impl Outbox {
                 == 1,
             "Notification already claimed."
         );
+        self.sending = true;
         Ok(Next::Send(attempt))
     }
 
-    async fn record(&self, attempt: &Attempt, result: Delivery, time: i64) -> Result<()> {
+    async fn record(&mut self, attempt: &Attempt, result: Delivery, time: i64) -> Result<()> {
+        self.sending = false;
         let (state, due) = match result {
             Delivery::Accepted => ("accepted", 0),
             Delivery::Uncertain => return Ok(()),
@@ -234,7 +239,7 @@ pub(super) async fn dispatch(service: &Service, apns: Option<Apns>) -> Result<()
     let wake = service.store.lock().await.push.wake.clone();
     loop {
         let next = {
-            let store = service.store.lock().await;
+            let mut store = service.store.lock().await;
             if store.stopping.is_some() {
                 Next::Wait(Duration::from_secs(3600))
             } else {
@@ -289,7 +294,7 @@ mod tests {
         Ok(ledger.claim().await?.unwrap().id)
     }
 
-    async fn next(queue: &Outbox, time: i64) -> Result<Attempt> {
+    async fn next(queue: &mut Outbox, time: i64) -> Result<Attempt> {
         let Next::Send(item) = queue.claim(time).await? else {
             anyhow::bail!("Expected a ready alert");
         };
@@ -298,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_handoff_only_alerts_for_the_owner_result() -> Result<()> {
-        let (_, mut ledger, _, queue) = setup().await?;
+        let (_, mut ledger, _, mut queue) = setup().await?;
         queue.register(PHONE, Some("01")).await?;
         let owner = ledger.accept("batch", "/qualify demo").await?;
         let sales = ledger
@@ -309,13 +314,71 @@ mod tests {
         assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
         assert_eq!(ledger.claim().await?.unwrap().id, owner.id);
         ledger.finish(owner.id, "attention", "Needs review").await?;
-        assert_eq!(next(&queue, now()?).await?.job, owner.id);
+        assert_eq!(next(&mut queue, now()?).await?.job, owner.id);
         Ok(())
     }
 
     #[tokio::test]
+    async fn owner_stop_waits_only_for_an_in_flight_alert() -> Result<()> {
+        use super::super::{Request, Response, Store, invitations::Invitations, receive, send};
+        use meeseeks::memory::Notebook;
+        use tokio::net::{UnixListener, UnixStream};
+
+        let (db, ledger, devices, push) = setup().await?;
+        push.register(PHONE, Some("01")).await?;
+        let service = Arc::new(Service {
+            hindsight: None,
+            indexing: Default::default(),
+            endpoint: None,
+            store: tokio::sync::Mutex::new(Store {
+                ledger,
+                notes: Notebook::open(db.clone()).await?,
+                invitations: Invitations::open(db).await?,
+                devices,
+                push,
+                active: Default::default(),
+                stopping: None,
+            }),
+            work: Default::default(),
+            changed: tokio::sync::watch::channel(()).0,
+            device_waiters: tokio::sync::Semaphore::new(super::super::gateway::MAX_WAITERS),
+        });
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let path = dir.path().join("core.sock");
+        let listener = UnixListener::bind(&path)?;
+        let check = async {
+            for (request, outcome) in [("one", Delivery::Accepted), ("two", Delivery::Uncertain)] {
+                let attempt = {
+                    let mut store = service.store.lock().await;
+                    let id = start(&mut store.ledger, request).await?;
+                    store.ledger.finish(id, "complete", "synthetic").await?;
+                    next(&mut store.push, now()?).await?
+                };
+                assert_eq!(service.handle(Request::Status, None).await?["active"], true);
+                let mut owner = UnixStream::connect(&path).await?;
+                send(&mut owner, &Request::Stop, 1024).await?;
+                let response: Response = receive(&mut owner, 1024).await?;
+                assert!(response.unwrap_err().contains("active"));
+                {
+                    let mut store = service.store.lock().await;
+                    store.push.record(&attempt, outcome, now()?).await?;
+                }
+                assert_eq!(
+                    service.handle(Request::Status, None).await?["active"],
+                    false
+                );
+            }
+            Ok(())
+        };
+        tokio::select! {
+            result = service.listen(listener) => result,
+            result = tokio::time::timeout(Duration::from_secs(5), check) => result?,
+        }
+    }
+
+    #[tokio::test]
     async fn intentional_stops_and_expired_results_never_send() -> Result<()> {
-        let (_, mut ledger, _, queue) = setup().await?;
+        let (_, mut ledger, _, mut queue) = setup().await?;
         queue.register(PHONE, Some("01")).await?;
         let queued = ledger.accept("queued", "synthetic").await?;
         assert!(ledger.cancel_queued(queued.id).await?);
@@ -332,7 +395,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_committed_terminal_jobs_create_alerts() -> Result<()> {
-        let (db, mut ledger, devices, queue) = setup().await?;
+        let (db, mut ledger, devices, mut queue) = setup().await?;
         let now = now()?;
         queue.register(PHONE, Some("abba")).await?;
         queue.register(MAC, Some("bead")).await?;
@@ -345,7 +408,7 @@ mod tests {
         ledger.finish(id, "complete", "synthetic").await?;
         ledger.accept("one", "synthetic").await?;
         devices.revoke(PHONE).await?;
-        let first = next(&queue, now).await?;
+        let first = next(&mut queue, now).await?;
         assert_eq!(
             (&*first.device, first.job, first.kind),
             (MAC, id, Alert::Complete)
@@ -373,21 +436,23 @@ mod tests {
         assert!(matches!(queue.claim(now).await?, Next::Wait(_)));
         let interrupted = start(&mut ledger, "two").await?;
         ledger.recover().await?;
-        let reopened = Outbox::open(db.clone(), true).await?;
-        let second = next(&reopened, now).await?;
+        let mut reopened = Outbox::open(db.clone(), true).await?;
+        let second = next(&mut reopened, now).await?;
         assert_eq!((second.job, second.kind), (interrupted, Alert::Attention));
         // A process exit after dispatch leaves the result unknown.
-        let reopened = Outbox::open(db.clone(), true).await?;
+        let mut reopened = Outbox::open(db.clone(), true).await?;
         assert!(matches!(reopened.claim(now).await?, Next::Wait(_)));
         Ok(())
     }
 
     #[tokio::test]
-    async fn offline_reset_drops_push_registrations_and_alerts_but_keeps_results() -> Result<()> {
+    async fn offline_reset_holds_unfinished_work_without_alerts_and_keeps_results() -> Result<()> {
         use crate::state::State;
+        use meeseeks_device::Agent;
+
         let dir = tempfile::tempdir()?;
         let home = dir.path().canonicalize()?;
-        let id = {
+        let (id, running, queued, cursor) = {
             let state = State::open(&home).await?;
             let mut ledger = Ledger::open(state.db.clone()).await?;
             let devices = Devices::open(state.db.clone()).await?;
@@ -396,17 +461,36 @@ mod tests {
             queue.register(PHONE, Some("abba")).await?;
             let id = start(&mut ledger, "one").await?;
             ledger.finish(id, "complete", "synthetic").await?;
-            id
+            let running = start(&mut ledger, "two").await?;
+            let queued = ledger
+                .accept_for(Agent::Sales, "three", "synthetic", None)
+                .await?;
+            let cursor = ledger.events(0, 10).await?.last().unwrap().seq;
+            (id, running, queued.id, cursor)
         };
         {
             let state = State::open(&home).await?;
-            let queue = Outbox::open(state.db.clone(), true).await?;
-            assert_eq!(next(&queue, now()?).await?.job, id);
+            let mut queue = Outbox::open(state.db.clone(), true).await?;
+            assert_eq!(next(&mut queue, now()?).await?.job, id);
         }
+        super::super::reset_devices(&home).await?;
         super::super::reset_devices(&home).await?;
         let state = State::open(&home).await?;
         let mut ledger = Ledger::open(state.db.clone()).await?;
         assert_eq!(ledger.get(id).await?.unwrap().output, "synthetic");
+        for (agent, request, original) in [
+            (Agent::Sales, "three", queued),
+            (Agent::Chad, "two", running),
+        ] {
+            let replay = ledger.accept_for(agent, request, "synthetic", None).await?;
+            assert_eq!(replay.id, original);
+            assert_eq!(replay.status, "attention");
+            assert!(!replay.output.is_empty());
+            assert!(ledger.claim_for(agent).await?.is_none());
+        }
+        let changes = ledger.changes(cursor).await?.changes;
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().all(|c| c.job.status == "attention"));
         for table in ["push_targets", "push_outbox"] {
             let mut rows = state.db.query(format!("SELECT 1 FROM {table}"), ()).await?;
             assert!(rows.next().await?.is_none());
@@ -417,18 +501,18 @@ mod tests {
     #[tokio::test]
     async fn token_refresh_rotation_opt_out_and_disable_respect_current_registration() -> Result<()>
     {
-        let (db, mut ledger, devices, queue) = setup().await?;
+        let (db, mut ledger, devices, mut queue) = setup().await?;
         let now = now()?;
         assert!(queue.register(PHONE, Some("invalid")).await.is_err());
         queue.register(PHONE, Some("01")).await?;
         let id = start(&mut ledger, "one").await?;
         ledger.finish(id, "complete", "synthetic").await?;
-        let first = next(&queue, now).await?;
+        let first = next(&mut queue, now).await?;
         queue.register(PHONE, Some("01")).await?;
         queue.record(&first, Delivery::InvalidToken, now).await?;
         let id = start(&mut ledger, "two").await?;
         ledger.finish(id, "failed", "synthetic").await?;
-        let fresh = next(&queue, now).await?;
+        let fresh = next(&mut queue, now).await?;
         assert_eq!(fresh.kind, Alert::Failed);
         queue.record(&fresh, Delivery::InvalidToken, now).await?;
         let id = start(&mut ledger, "three").await?;
@@ -454,26 +538,26 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_retries_survive_reopening_but_ambiguous_work_never_replays() -> Result<()> {
-        let (db, mut ledger, _, queue) = setup().await?;
+        let (db, mut ledger, _, mut queue) = setup().await?;
         queue.register(PHONE, Some("01")).await?;
         let id = start(&mut ledger, "one").await?;
         ledger.finish(id, "complete", "synthetic").await?;
         let retry = Delivery::RetryAfter(Duration::from_secs(60));
         let now = now()?;
-        let first = next(&queue, now).await?;
+        let first = next(&mut queue, now).await?;
         queue.record(&first, retry, now).await?;
-        let queue = Outbox::open(db, true).await?;
+        let mut queue = Outbox::open(db, true).await?;
         assert!(matches!(queue.claim(now + 59).await?, Next::Wait(_)));
         for attempt in 1..=2 {
             let due = now + attempt * 60;
-            queue.record(&next(&queue, due).await?, retry, due).await?;
+            let item = next(&mut queue, due).await?;
+            queue.record(&item, retry, due).await?;
         }
         assert!(matches!(queue.claim(now + 180).await?, Next::Wait(_)));
         let id = start(&mut ledger, "two").await?;
         ledger.finish(id, "failed", "synthetic").await?;
-        queue
-            .record(&next(&queue, now).await?, Delivery::Uncertain, now)
-            .await?;
+        let item = next(&mut queue, now).await?;
+        queue.record(&item, Delivery::Uncertain, now).await?;
         assert!(matches!(queue.claim(now + 300).await?, Next::Wait(_)));
         Ok(())
     }

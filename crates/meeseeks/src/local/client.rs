@@ -40,7 +40,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks device DIR logout     Revoke this device and clear its cache
   meeseeks start | serve [--https PORT]  Enable HTTPS only on 127.0.0.1
   meeseeks serve --listen IP:PORT --host HOST   Serve paired devices at an explicit address
-  meeseeks reset-devices         Invalidate all device credentials after an offline restore
+  meeseeks reset-devices         Revoke devices and hold unfinished jobs after an offline restore
   meeseeks status | stop         Inspect the service or stop it while idle
   meeseeks chat --agent NAME      Use chad or sales on the running service
   meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)
@@ -52,6 +52,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
   meeseeks memory recall AGENT QUESTION        Preview relevant notes
   meeseeks memory index SCOPE TOPIC VERSION    Index one revision in Hindsight
   meeseeks memory search AGENT QUESTION        Search with Hindsight and local notes
+  meeseeks memory banks                       Reserve bank IDs with the service stopped
   meeseeks jobs                  List the latest 20 receipts
   meeseeks job N | wait N        Read job details or wait for the answer
   meeseeks events [AFTER] [--follow]    Replay status changes from a cursor";
@@ -73,6 +74,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         let id = pairing::join(Path::new(file), Path::new(dir)).await?;
         println!("{}", serde_json::json!({"id":id}));
         return Ok(());
+    }
+    if let ["memory", "gate", file] = &args[..] {
+        hindsight::gate::run(Path::new(file)).await;
     }
     let home = State::home()?;
     private_home(&home)?;
@@ -147,6 +151,14 @@ pub async fn run(args: &[String]) -> Result<()> {
         ["stop"] => exchange(home, Request::Stop).await?,
         ["jobs"] => exchange(home, Request::Jobs { agent: None }).await?,
         ["report", id] => exchange(home, Request::Report { id: id.parse()? }).await?,
+        ["memory", "banks"] => {
+            let path = std::env::var_os("MEESEEKS_HINDSIGHT_CONFIG")
+                .context("Configure Hindsight before reserving banks.")?;
+            let client = hindsight::Client::open(Path::new(&path), home)?;
+            let state = State::open(home).await?;
+            let mut notes = meeseeks::memory::Notebook::open(state.db.clone()).await?;
+            json!(notes.reserve_banks(&client.destination).await?)
+        }
         ["memory", rest @ ..] => exchange(home, memory_request(rest)?).await?,
         ["job", id] => {
             exchange(
@@ -234,7 +246,9 @@ fn memory_request(args: &[&str]) -> Result<Request> {
             agent: agent.parse()?,
             question: question.to_string(),
         },
-        _ => bail!("Use memory set, retire, list, recall, index or search. See meeseeks help."),
+        _ => bail!(
+            "Use memory set, retire, list, recall, index, banks or search. See meeseeks help."
+        ),
     })
 }
 

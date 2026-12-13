@@ -559,11 +559,59 @@ impl Device {
             .db
             .execute(
                 "UPDATE outbox SET job=?1 WHERE request=?2 AND agent=?3 AND (job IS NULL OR job=?1)
-             AND NOT EXISTS (SELECT 1 FROM inbox WHERE job=?1 AND agent<>?3)",
+             AND NOT EXISTS (SELECT 1 FROM inbox WHERE job=?1)",
                 (id, request, agent.id()),
             )
             .await?;
-        ensure!(matched == 1, "Receipt does not match the pending message.");
+        if matched == 1 {
+            return Ok(());
+        }
+        // The event may have won the race. Older clients also left a pending row in this case.
+        let tx = self.db.unchecked_transaction().await?;
+        let row = tx
+            .query(
+                "SELECT result FROM inbox WHERE job=?1 AND agent=?2 AND result IS NOT NULL",
+                (id, agent.id()),
+            )
+            .await?
+            .next()
+            .await?
+            .context("Receipt does not match the pending message.")?;
+        let job: Job = serde_json::from_str(&row.get::<String>(0)?)?;
+        ensure!(
+            job.id == id && job.request == request && job.agent == agent,
+            "Unexpected receipt."
+        );
+        Self::reconcile_outbox(&tx, &job).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn reconcile_outbox(tx: &Connection, job: &Job) -> Result<()> {
+        // A prior submit receipt has already released the image. Otherwise the
+        // queued attachment must match before the event can confirm this send.
+        let request = job.request.as_str();
+        let mut conflict = tx.query(
+            "SELECT 1 FROM inbox WHERE job=?1 AND (agent<>?2 OR json_extract(result,'$.request')<>?3)
+             UNION ALL SELECT 1 FROM outbox o LEFT JOIN attachments a ON a.request=o.request
+             WHERE (o.job=?1 AND o.request<>?3)
+                OR (o.request=?3 AND (o.agent<>?2 OR o.prompt<>?4
+                    OR (o.job IS NOT NULL AND o.job<>?1)
+                    OR (o.job IS NULL AND (a.request IS NOT NULL)<>?5))) LIMIT 1",
+            (job.id, job.agent.id(), request, job.prompt.as_str(), job.has_image),
+        ).await?;
+        ensure!(
+            conflict.next().await?.is_none(),
+            "Job does not match the conversation."
+        );
+        drop(conflict);
+        let removed = tx
+            .execute("DELETE FROM outbox WHERE request=?1", [request])
+            .await?;
+        if removed == 1 && job.has_image {
+            tx.execute("DELETE FROM attachments WHERE request=?1", [request])
+                .await?;
+        }
         Ok(())
     }
 
@@ -681,19 +729,7 @@ impl Device {
             );
             let result = serde_json::to_string(&job)?;
             let agent = job.agent.id();
-            let mut conflict = tx
-                .query(
-                    "SELECT 1 FROM inbox WHERE job=?1 AND agent<>?2
-                 UNION ALL SELECT 1 FROM outbox
-                 WHERE (request=?3 AND (agent<>?2 OR job<>?1)) OR (job=?1 AND request<>?3) LIMIT 1",
-                    (job.id, agent, job.request.as_str()),
-                )
-                .await?;
-            ensure!(
-                conflict.next().await?.is_none(),
-                "Job does not match the conversation."
-            );
-            drop(conflict);
+            Self::reconcile_outbox(&tx, &job).await?;
             tx.execute(
                 "UPDATE inbox SET result=NULL WHERE job=?1 AND result IS NOT NULL",
                 [job.id],
@@ -702,11 +738,6 @@ impl Device {
             tx.execute(
                 "INSERT INTO inbox(seq,job,status,result,agent) VALUES(?1,?2,?3,?4,?5)",
                 (change.seq, job.id, job.status, result, agent),
-            )
-            .await?;
-            tx.execute(
-                "DELETE FROM outbox WHERE request=?1 AND job=?2",
-                (job.request, job.id),
             )
             .await?;
         }
@@ -1060,9 +1091,132 @@ mod tests {
         Ok(())
     }
 
+    fn pixel(dir: &Path) -> Result<std::path::PathBuf> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let pic = dir.join("pixel.png");
+        fs::write(&pic, STANDARD.decode(PIXEL)?)?;
+        Ok(pic)
+    }
+
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    #[tokio::test]
+    async fn only_a_matching_event_before_its_receipt_releases_an_attachment() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        let device = Device::open(&dir).await?;
+        let prompt = "/qualify demo";
+        let queued = device.enqueue(prompt, Some(&pixel(home.path())?)).await?;
+        drop(device);
+        let device = Device::open(&dir).await?;
+        assert!(device.pending(Commands::default()).await?.is_none());
+        let event = |agent, prompt: &str, has_image| Change {
+            seq: 1,
+            job: Job {
+                id: 8,
+                request: queued["request"].as_str().unwrap().into(),
+                agent,
+                prompt: prompt.into(),
+                status: "failed".into(),
+                output: batch::IMAGE.into(),
+                has_image,
+            },
+        };
+        let mut conflict = event(Agent::Chad, prompt, true);
+        conflict.seq = 2;
+        conflict.job.request = "other".into();
+        for page in [
+            vec![event(Agent::Sales, prompt, true)],
+            vec![event(Agent::Chad, "Different", true)],
+            vec![event(Agent::Chad, prompt, false)],
+            vec![event(Agent::Chad, prompt, true), conflict],
+        ] {
+            assert!(device.apply(page).await.is_err());
+            assert_eq!(device.cursor().await?, 0);
+            let pending = serde_json::to_value(device.pending(Commands::ALL).await?.unwrap())?;
+            assert_eq!(pending["request"], queued["request"]);
+            assert_eq!(pending["image"], format!("data:image/png;base64,{PIXEL}"));
+        }
+        device.apply(vec![event(Agent::Chad, prompt, true)]).await?;
+        assert!(device.pending(Commands::ALL).await?.is_none());
+        assert!(device.busy_agents().await?.is_empty());
+        let mut images = device.db.query("SELECT 1 FROM attachments", ()).await?;
+        assert!(images.next().await?.is_none());
+        drop(images);
+        assert!(!device.retire(Default::default()).await?);
+        assert!(
+            !fs::read_dir(home.path())?
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("unsent-"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_event_before_its_receipt_accepts_only_the_original_acknowledgment() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        let device = Device::open(&dir).await?;
+        device.remember_agents(&Agent::ALL).await?;
+        let queued = device
+            .enqueue_for(Agent::Sales, "/recall region", None)
+            .await?;
+        let request = queued["request"].as_str().unwrap();
+        device
+            .apply(vec![Change {
+                seq: 1,
+                job: Job {
+                    id: 8,
+                    request: request.into(),
+                    agent: Agent::Sales,
+                    prompt: "/recall region".into(),
+                    status: "complete".into(),
+                    output: "Florida".into(),
+                    has_image: false,
+                },
+            }])
+            .await?;
+        assert!(device.busy_agents().await?.is_empty());
+        let receipt = json!({"request":request,"id":8,"agent":"sales"});
+        device.acknowledge(request, receipt.clone()).await?;
+        assert!(device.busy_agents().await?.is_empty());
+        // An older client could leave the local row alongside the accepted event.
+        for previous in [None, Some(8)] {
+            device.db.execute(
+                "INSERT INTO outbox(request,prompt,agent,job) VALUES(?1,'/recall region','sales',?2)",
+                (request, previous),
+            ).await?;
+            device.acknowledge(request, receipt.clone()).await?;
+            assert!(device.busy_agents().await?.is_empty());
+        }
+        assert!(device.pending(Commands::ALL).await?.is_none());
+        for wrong in [
+            json!({"request":request,"id":9,"agent":"sales"}),
+            json!({"request":request,"id":8,"agent":"chad"}),
+        ] {
+            assert!(device.acknowledge(request, wrong).await.is_err());
+        }
+        let second = device
+            .enqueue_for(Agent::Sales, "/recall region", None)
+            .await?;
+        let other = second["request"].as_str().unwrap();
+        assert!(
+            device
+                .acknowledge(other, json!({"request":other,"id":8,"agent":"sales"}))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(device.pending(Commands::ALL).await?.unwrap())?["request"],
+            other
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn revoked_device_preserves_only_unacknowledged_local_work() -> Result<()> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("device");
         pairing::local(&dir, temp.path())?;
@@ -1072,9 +1226,7 @@ mod tests {
         device
             .acknowledge(id, json!({"request":id, "id":1}))
             .await?;
-        let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-        let pic = temp.path().join("pixel.png");
-        fs::write(&pic, STANDARD.decode(pixel)?)?;
+        let pic = pixel(temp.path())?;
         let queued = device.enqueue("Please check", Some(&pic)).await?;
         assert!(device.retire(Default::default()).await?);
         assert!(!dir.join("cache.db").exists());
@@ -1090,7 +1242,7 @@ mod tests {
         let saved: Value = read_private(&files[0].path())?;
         assert_eq!(saved["request"], queued["request"]);
         assert_eq!(saved["prompt"], "Please check");
-        assert_eq!(saved["image"], format!("data:image/png;base64,{pixel}"));
+        assert_eq!(saved["image"], format!("data:image/png;base64,{PIXEL}"));
         Ok(())
     }
 

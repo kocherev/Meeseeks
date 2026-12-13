@@ -18,14 +18,15 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
 soft-glass = { git = "https://github.com/kocherev/soft-glass-rune", rev = "3d013dbefff8bc076f0e44b4631969b264a4f5f7" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 dispatch2 = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-objc2 = "0.6"
-dispatch2 = "0.3"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSObject", "NSString", "NSSet", "NSArray", "NSData", "NSEnumerator",

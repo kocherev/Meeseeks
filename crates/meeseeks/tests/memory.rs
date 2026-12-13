@@ -1,5 +1,5 @@
 use anyhow::Result;
-use meeseeks::memory::Notebook;
+use meeseeks::memory::{Hits, Notebook};
 use meeseeks_device::Agent;
 use turso::{Builder, Database};
 
@@ -161,7 +161,6 @@ async fn longer_topics_win_and_retiring_an_override_restores_the_shared_fact() -
 #[tokio::test]
 async fn search_hits_must_match_the_bank_the_current_version_and_an_explicit_index_request()
 -> Result<()> {
-    use meeseeks::memory::Hits;
     let db = database().await?;
     let mut notes = Notebook::open(db.connect()?).await?;
     let shared = notes
@@ -247,6 +246,61 @@ async fn search_hits_must_match_the_bank_the_current_version_and_an_explicit_ind
 }
 
 #[tokio::test]
+async fn a_private_override_skips_shared_search_until_it_is_retired() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let shared = notes.set("company", "region", 0, Some("Shared")).await?;
+    let publication = notes.approve_index("company", "region", 1, "first").await?;
+    notes.confirm_index(&publication).await?;
+    let hits = Hits {
+        destination: "first".into(),
+        company: vec![shared.id.clone()],
+        ..Hits::default()
+    };
+    let banks = [None, Some(publication.bank)];
+    let question = "Where do we work?";
+    notes.set("sales", "region", 0, Some("Private")).await?;
+    assert_eq!(notes.banks(Agent::Chad, "first").await?, banks);
+    assert_eq!(notes.banks(Agent::Sales, "first").await?, [None, None]);
+    assert!(
+        notes
+            .search(Agent::Sales, question, &hits)
+            .await?
+            .is_empty()
+    );
+    notes.set("sales", "region", 1, None).await?;
+    assert_eq!(notes.banks(Agent::Sales, "first").await?, banks);
+    assert_eq!(notes.search(Agent::Sales, question, &hits).await?, [shared]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_revisions_cannot_crowd_out_a_later_current_match() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let mut hits = Hits {
+        destination: "first".into(),
+        ..Hits::default()
+    };
+    for (topic, version) in (1..=10).map(|v| ("region", v)).chain([("industry", 1)]) {
+        let value = format!("{topic} {version}");
+        notes.set("sales", topic, version - 1, Some(&value)).await?;
+        let publication = notes
+            .approve_index("sales", topic, version, "first")
+            .await?;
+        notes.confirm_index(&publication).await?;
+        hits.agent.push(publication.document);
+    }
+    let result = notes
+        .search(Agent::Sales, "Where do we work?", &hits)
+        .await?;
+    assert_eq!(result.len(), 2);
+    assert_eq!((result[0].key.as_str(), result[0].revision), ("region", 10));
+    assert_eq!(result[1].key, "industry");
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_same_company_scope_uses_distinct_banks_on_two_independent_profiles() -> Result<()> {
     let db = database().await?;
     let mut original = Notebook::open(db.connect()?).await?;
@@ -294,5 +348,63 @@ async fn a_retry_or_server_restart_cannot_grant_more_permission_for_a_queued_sea
     assert!(!ledger.allows_lookup(legacy.id, "first").await?);
     assert!(!ledger.allows_lookup(permitted.id, "second").await?);
     assert!(ledger.allows_lookup(permitted.id, "first").await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_agents_keep_room_for_shared_results_after_local_validation() -> Result<()> {
+    let db = database().await?;
+    let mut notebook = Notebook::open(db.connect()?).await?;
+    let mut publish = async |scope: &str, key: &str| -> Result<String> {
+        notebook.set(scope, key, 0, Some(scope)).await?;
+        let item = notebook.approve_index(scope, key, 1, "first").await?;
+        notebook.confirm_index(&item).await?;
+        Ok(item.document)
+    };
+    let shared = publish("company", "closing-time").await?;
+    let mut candidates = Vec::new();
+    for agent in Agent::ALL {
+        for key in ["lead", "rate", "handoff"] {
+            candidates.push(publish(agent.id(), key).await?);
+        }
+    }
+    let hits = Hits {
+        destination: "first".into(),
+        agent: candidates.clone(),
+        company: [candidates, vec![shared]].concat(),
+    };
+    for agent in Agent::ALL {
+        let selected = notebook
+            .search(agent, "When does the office close?", &hits)
+            .await?;
+        let scopes: Vec<_> = selected.iter().map(|n| n.scope.as_str()).collect();
+        assert_eq!(scopes, [agent.id(), "company", agent.id()]);
+        let exact = notebook.search(agent, "Closing time", &hits).await?;
+        assert_eq!(exact[0].scope, "company");
+        assert_eq!(exact.iter().filter(|n| n.key == "closing-time").count(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reserving_banks_does_not_publish_notes_or_enable_search() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    notes.set("sales", "region", 0, Some("Private")).await?;
+    let ids = notes.reserve_banks("server").await?;
+    drop(notes);
+    let mut notes = Notebook::open(db.connect()?).await?;
+    assert_eq!(ids, notes.reserve_banks("server").await?);
+    assert_eq!(ids.len(), Agent::ALL.len() + 1);
+    let other = notes.reserve_banks("replacement").await?;
+    assert!(other.iter().all(|id| !ids.contains(id)));
+    for (agent, id) in Agent::ALL.into_iter().zip(&ids) {
+        assert!(id.ends_with(&format!("-{}", agent.id())));
+        assert_eq!(notes.banks(agent, "server").await?, [None, None]);
+    }
+    assert!(ids.last().unwrap().ends_with("-company"));
+    let intent = notes.approve_index("sales", "region", 1, "server").await?;
+    assert!(ids.contains(&intent.bank));
+    assert!(!intent.indexed);
     Ok(())
 }

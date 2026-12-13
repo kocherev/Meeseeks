@@ -472,6 +472,43 @@ fn the_picker_inserts_reviewable_text_and_limits_image_preview_size() {
 }
 
 #[test]
+fn focus_and_visibility_resume_a_stalled_client_once() {
+    use std::{sync::mpsc, time::Duration};
+    use tokio::{net::UnixListener, time::timeout};
+
+    let home = tempfile::tempdir().unwrap();
+    meeseeks_device::pairing::local(&home.path().join("device"), home.path()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let listener = UnixListener::bind(home.path().join("device.sock")).unwrap();
+        let (tx, snapshots) = mpsc::channel();
+        let mut rt = open(393., 852., 0);
+        let session = Session::start(home.path().to_owned(), move |view| {
+            let _ = tx.send(view);
+        });
+        let path = session.path_updates();
+        rt.state.session = Some(session);
+        let limit = Duration::from_secs(3);
+        let initial = snapshots.recv_timeout(limit).unwrap();
+        rt.update(|s, tx| s.update(initial, tx));
+        let _first = timeout(limit, listener.accept()).await.unwrap().unwrap();
+        path(true);
+        path(false);
+        rt.update(|s, tx| s.resume(false, tx));
+        let quiet = Duration::from_millis(300);
+        assert!(timeout(quiet, listener.accept()).await.is_err());
+
+        rt.update(|s, tx| s.resume(true, tx));
+        let _second = timeout(limit, listener.accept()).await.unwrap().unwrap();
+        rt.update(|s, tx| s.resume(true, tx));
+        assert!(timeout(quiet, listener.accept()).await.is_err());
+    });
+}
+
+#[test]
 fn offline_client_loads_older_matches_and_commits_one_send_before_restart() {
     use meeseeks_device::{Change, Device, Job, pairing};
     use std::{sync::mpsc, time::Duration};

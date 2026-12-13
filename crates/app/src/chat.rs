@@ -53,6 +53,7 @@ pub enum Page {
 #[derive(Default)]
 pub struct Chat {
     pub session: Option<Session>,
+    pub _network: Option<crate::network::Monitor>,
     pub latest: Snapshot,
     pub loaded: bool,
     pub draft: TextEdit,

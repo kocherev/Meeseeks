@@ -68,6 +68,35 @@ async fn interleaved_history_keeps_one_cursor_and_limits_each_agent_separately()
 }
 
 #[tokio::test]
+async fn a_replayed_command_replaces_the_local_row_before_its_receipt() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("device");
+    pairing::local(&dir, home.path())?;
+    let device = Device::open(&dir).await?;
+    device.remember_agents(&Agent::ALL).await?;
+    let prompt = "/recall region";
+    let queued = device.enqueue_for(Agent::Sales, prompt, None).await?;
+    drop(device);
+
+    let device = Device::open(&dir).await?;
+    let mut event = change(1, 7, "sales", "complete");
+    event.job.request = queued["request"].as_str().unwrap().into();
+    event.job.prompt = prompt.into();
+    assert!(!device.apply(vec![event]).await?);
+    drop(device);
+
+    let device = Device::open(&dir).await?;
+    let jobs = device.timeline_for(Agent::Sales, 10).await?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].request, queued["request"]);
+    assert_eq!(jobs[0].id, 7);
+    assert_eq!(jobs[0].status, "complete");
+    assert!(device.busy_agents().await?.is_empty());
+    assert!(device.timeline(10).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn upgrade_preserves_legacy_work_and_isolates_equal_drafts_after_reopen() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = home.path().join("device");
