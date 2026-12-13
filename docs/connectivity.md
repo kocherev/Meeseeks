@@ -47,6 +47,18 @@ Reactions have a separate revision stream. Store a set, replace or clear operati
 
 The [replay library](../crates/replay/src/lib.rs) implements the ordering decision in rule 4. Local conversation recovery and remote job delivery need separate tests.
 
+## Check offline questions and recovery
+
+Run `cargo test --locked -p meeseeks --test restart`. The [paired note test](../crates/meeseeks/tests/support/memory.rs) stops a local server, queues the same question for two agents on separate test clients and changes an approved note before delivery. Each agent must use the current notes for its role. Both devices must recover the exact saved replies after another restart, with one model turn per request. This test uses a synthetic runtime.
+
+To measure the read path separately, use an idle, synchronized test device. Close its app first. Use a device directory that has already opened with this client version. The reader opens the cache under the device lock and can run a schema migration.
+
+```sh
+cargo run --locked -p meeseeks-device --example measure_reads -- "$DEVICE_DIR"
+```
+
+The [reader](../crates/device/examples/measure_reads.rs) checks for new events and live text at the current cursor. It measures 100 reads with a reused client and 100 that each open a new client and cache. It does not submit the queue or call a model. Record the path, sample count, failures and latency in microseconds. Report a changed conversation as an interrupted measurement. Measure sending, screen rendering and network changes separately.
+
 ## Demonstration across devices
 
 - Send a synthetic two-minute job from iPhone. Drop the reply after the server commits. Retry, lock the phone and switch from Wi-Fi to cellular. On Mac, observe one job in the same thread.

@@ -311,5 +311,10 @@ fn a_missed_lookup_explains_how_to_search_again_without_exposing_internal_errors
         settle(&mut rt);
         assert!(contains(&rt, title));
         assert!(rt.presented("edit-local-1").is_some());
+        assert!(rt.accessibility_action("edit-local-1", Action::Click, None));
+        settle(&mut rt);
+        assert_eq!(rt.state.draft.text, "/recall onboarding");
+        assert!(rt.state.pending.is_none());
+        assert_eq!(rt.state.latest.jobs.len(), 1);
     }
 }
