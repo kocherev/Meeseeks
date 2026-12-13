@@ -1,15 +1,27 @@
 //! Pixel probes from the 362 px browser canvases, in local head coordinates.
 use std::{fs, io::Cursor, process::Command};
 
-fn capture(scene: &str) -> Vec<u8> {
-    let dir = std::env::temp_dir().join(format!("studio-{}-{scene}", std::process::id()));
+fn capture(scene: &str, switch: bool) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("studio-{}-{scene}-{switch}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("frame.png");
-    let result = Command::new(env!("CARGO_BIN_EXE_meeseeks-studio"))
-        .args(["--scale", "1", "--scene", scene, "--snap"])
-        .arg(&path)
-        .output()
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_meeseeks-studio"));
+    cmd.args(["--scale", "1", "--scene", scene, "--snap"])
+        .arg(&path);
+    let script = dir.join("switch.json");
+    if switch {
+        fs::write(
+            &script,
+            r#"{"events":[{"t":0.12,"type":"tap","key":"Compare","hold":0.06}]}"#,
+        )
         .unwrap();
+        cmd.args(["--frames", "12", "--fps", "25", "--script"])
+            .arg(&script);
+    }
+    let result = cmd.output().unwrap();
+    if switch {
+        fs::remove_file(script).unwrap();
+    }
     let bytes = fs::read(&path);
     if bytes.is_ok() {
         fs::remove_file(&path).unwrap();
@@ -36,7 +48,7 @@ fn capture(scene: &str) -> Vec<u8> {
 #[ignore = "Requires a working Rune GPU adapter"]
 fn eyes_follow_the_volume_and_keep_their_gap_and_contact_shadow() {
     for scene in ["still", "tilt", "half", "blink", "wink"] {
-        let frame = capture(scene);
+        let frame = capture(scene, false);
         for left in [89, 509] {
             let pixel = |x: usize, y: usize| frame.as_chunks::<4>().0[(144 + y) * 960 + left + x];
             let ivory = |x, y| {
@@ -77,6 +89,20 @@ fn eyes_follow_the_volume_and_keep_their_gap_and_contact_shadow() {
                 let blue = |y| (149..161).map(|x| pixel(x, y)[2] as u32).sum::<u32>() / 12;
                 assert!(blue(221) + 12 < blue(230), "closed eye lost its shadow");
             }
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires a working Rune GPU adapter"]
+fn compare_keeps_full_size_inside_transition_layers() {
+    let frame = capture("still", true);
+    for y in [263, 448] {
+        for x in [250, 436, 622] {
+            let width = (x - 75..x + 75)
+                .filter(|&u| frame[(960 * y + u) * 4 + 2] > 130)
+                .count();
+            assert!(width > 95, "{x},{y} only spans {width} pixels");
         }
     }
 }

@@ -174,6 +174,8 @@ impl Layout {
 fn character(s: &Studio, layout: Layout, i: usize) -> El {
     let (x, y, w) = layout.head(i);
     let f = &s.faces[i];
+    // Play and Compare can both be on screen while Rune blends the two layouts.
+    let mark = if layout.compare { i + 1 } else { 11 + i / 5 };
     let name = format!(
         "{} {}",
         FINISH[i / 5],
@@ -195,12 +197,11 @@ fn character(s: &Studio, layout: Layout, i: usize) -> El {
         })
         .size(w, w)
         .absolute(x, y)
-        .child(el().size(w, w).effect(i as u32 + 1).effect_data([
-            w,
-            f.angle[0],
-            f.angle[1],
-            s.color as f32,
-        ]))
+        .child(
+            el().size(w, w)
+                .effect(mark as u32)
+                .effect_data([w, i as f32, 0., 0.]),
+        )
         .on_key(move |s: &mut Studio, k, _| {
             let eye = match &k.key {
                 Key::Left => Some(0),

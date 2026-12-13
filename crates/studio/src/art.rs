@@ -21,6 +21,7 @@ use rune::{
 
 #[derive(Default)]
 pub struct Renderer(Option<Art>);
+const SLOTS: usize = 12;
 struct Art {
     format: w::TextureFormat,
     glass: w::RenderPipeline,
@@ -40,7 +41,7 @@ struct Art {
     slices: crate::slices::Slices,
     tuft: Tuft,
     anchors: [f32; 4],
-    slots: [Option<Slot>; 10],
+    slots: [Option<Slot>; SLOTS],
 }
 
 struct Surface {
@@ -184,16 +185,27 @@ impl Art {
             composite,
         }
     }
-    fn prepare(&mut self, f: &mut Frame<'_, Studio>, i: usize, rect: [f32; 4], width: f32) {
+    fn prepare(
+        &mut self,
+        f: &mut Frame<'_, Studio>,
+        slot_id: usize,
+        rect: [f32; 4],
+        payload: [f32; 4],
+    ) {
         let (d, q) = (f.device, f.queue);
         let [x, y, w, h] = rect;
+        let width = payload[0];
+        let i = payload[1] as usize;
         let scale = w.min(width * 2.).clamp(96., 768.).round() / 100.;
         let pixels = (126. * scale).ceil().min(1024.) as u32;
         let fur = i >= 5;
-        if self.slots[i].as_ref().is_none_or(|s| s.pixels != pixels) {
-            self.slots[i] = Some(self.slot(d, pixels, fur, scale));
+        if self.slots[slot_id]
+            .as_ref()
+            .is_none_or(|s| s.pixels != pixels)
+        {
+            self.slots[slot_id] = Some(self.slot(d, pixels, fur, scale));
         }
-        let slot = self.slots[i].as_mut().unwrap();
+        let slot = self.slots[slot_id].as_mut().unwrap();
         let model = &f.rt.state.faces[i];
         let color = f.rt.state.color;
         let [yaw, pitch] = model.angle;
@@ -310,13 +322,13 @@ impl Compositor<Studio> for Renderer {
             self.0 = Some(Art::new(f.device, f.queue, f.format));
         }
         let art = self.0.as_mut().unwrap();
-        let mut visible = [None; 10];
+        let mut visible = [None; SLOTS];
         for slot in f.effect_slots() {
-            visible[slot.mark as usize - 1] = Some((slot.rect, slot.data[0]));
+            visible[slot.mark as usize - 1] = Some((slot.rect, slot.data));
         }
         for (i, v) in visible.into_iter().enumerate() {
-            if let Some((rect, width)) = v {
-                art.prepare(f, i, rect, width);
+            if let Some((rect, payload)) = v {
+                art.prepare(f, i, rect, payload);
             } else {
                 art.slots[i] = None;
             }
@@ -331,6 +343,19 @@ impl Compositor<Studio> for Renderer {
         );
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             let slot = art.slots[site.mark as usize - 1].as_ref().unwrap();
+            // Rune composites transitions in a smaller target with its own origin.
+            if site.in_layer {
+                let [x, y, w, h] = site.instance.rect;
+                let [vw, vh] = site.size.map(|v| v as f32);
+                let rect = [
+                    (x - site.origin[0]) / vw,
+                    (y - site.origin[1]) / vh,
+                    w / vw,
+                    h / vh,
+                ];
+                f.queue
+                    .write_buffer(&slot.uniform, 3 * 16, bytemuck::cast_slice(&rect));
+            }
             pass.set_pipeline(&art.face);
             pass.set_bind_group(0, &slot.composite, &[]);
             pass.draw(0..6, 0..1);
