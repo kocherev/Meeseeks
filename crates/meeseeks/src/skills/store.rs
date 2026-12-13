@@ -27,6 +27,11 @@ impl Library {
         Ok(Self { db })
     }
 
+    /// Pin queued access without loading all editions and assignments.
+    pub async fn revision(&self) -> Result<i64> {
+        revision(&self.db).await
+    }
+
     pub async fn snapshot(&self, actor: Actor) -> Result<Snapshot> {
         let tx = self.db.unchecked_transaction().await?;
         let result = async {
