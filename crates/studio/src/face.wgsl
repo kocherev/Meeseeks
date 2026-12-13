@@ -73,15 +73,39 @@ fn gradient(a:vec4f,b:vec4f,c:vec4f,stop:f32,t:f32)->vec4f {
     return select(mix(b,c,(f-stop)/(1.-stop)),mix(a,b,f/stop),f<stop)/255.;
 }
 
-fn finish(p:vec2f,uv:vec2f,base:vec4f,fur:bool)->vec4f {
+// The crest is drawn at 12 texels per unit. Average the solid lobes over
+// the output pixel so the tips stay smooth as the head moves.
+fn flatCrest(uv:vec2f,px:f32)->f32 {
+    if any(uv<vec2f(0.)) || any(uv>vec2f(1.)) { return 0.; }
+    let step = px/vec2f(32.,25.)/3.;
+    var alpha = 0.;
+    for(var y=-1; y<=1; y++){
+        for(var x=-1; x<=1; x++){
+            let a = textureSampleLevel(crest,linear,uv+vec2f(f32(x),f32(y))*step,0.).a;
+            alpha += smoothstep(.65,.98,a);
+        }
+    }
+    return alpha/9.;
+}
+fn finish(p:vec2f,uv:vec2f,fur:bool,px:f32)->vec4f {
     let v = params.view;
     if fur {
+        let base = textureSampleLevel(coat,linear,uv,0.);
         let relative = p-(rotation()*vec3f(0.,-32.5,13.)).xy;
         let shadow = length(unroll(relative,v.x*.36)/vec2f(8.,8.*(.46-.2*v.z)));
         let tint = gradient(vec4f(18,22,45,204),vec4f(24,32,57,114),vec4f(24,38,84,0),.5,shadow);
         let tuft = textureSampleLevel(detail,linear,(relative+vec2f(22,26))/vec2f(44,36),0.);
         return over(over(base,vec4f(tint.rgb*tint.a,tint.a)),tuft);
     }
+    let a = textureSampleLevel(detail,linear,uv,0.).r;
+    let local = plane(p,params.anchors.y)+vec2f(0.,31.);
+    let crestUV = (local+vec2f(16.,20.))/vec2f(32.,25.);
+    if params.flags.z>0. {
+        let tuft = flatCrest(crestUV,px);
+        return over(vec4f(params.dye.rgb*a,a),vec4f(vec3f(1.,.42,.08)*tuft,tuft));
+    }
+    let hair = textureSampleLevel(crest,linear,crestUV,0.);
+    let base = textureSampleLevel(coat,linear,uv,0.);
     let blue = params.dye.a>0.;
     let t = (p.y+37.5)/72.;
     let tint = select(
@@ -97,9 +121,6 @@ fn finish(p:vec2f,uv:vec2f,base:vec4f,fur:bool)->vec4f {
     col = mix(col,rim.rgb,rim.a);
     let shine = unroll(q-vec2f(-.53+.15*v.x,-.71-.1*v.z),-.52+.15*v.x)/vec2f(.39,.098);
     col = mix(col,vec3f(1.),196./255.*max(0.,1.-length(shine)));
-    let a = textureSampleLevel(detail,linear,uv,0.).r;
-    let local = plane(p,params.anchors.y)+vec2f(0.,31.);
-    let hair = textureSampleLevel(crest,linear,(local+vec2f(16.,20.))/vec2f(32.,25.),0.);
     return over(vec4f(col*a,a),hair);
 }
 
@@ -206,7 +227,7 @@ fn sampleFace(uvScreen:vec2f,pixelWidth:f32)->vec4f {
 
     var c = vec4f(0.);
     if !overlay {
-        c = finish(p,uv,textureSampleLevel(coat,linear,uv,0.),fur);
+        c = finish(p,uv,fur,px);
     }
     let focus = params.lids.w>0.;
     let m = (plane(p,params.anchors.x)-vec2f(3.65,select(13.41,12.61,focus)))/select(vec2f(1.),vec2f(.72,.7),focus);

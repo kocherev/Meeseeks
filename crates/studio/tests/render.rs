@@ -133,3 +133,32 @@ fn working_has_clear_brows_and_a_small_smile_on_both_finishes() {
         assert!(lip(207) >= 2 + lip(188).max(lip(226)), "both corners lift");
     }
 }
+
+#[test]
+#[ignore = "Requires a working Rune GPU adapter"]
+fn flat_uses_the_selected_solid_color_and_keeps_the_tuft_and_eyes() {
+    let frame = capture("flat", false);
+    let pixel = |x: usize, y: usize| frame.as_chunks::<4>().0[(144 + y) * 960 + 89 + x];
+    for y in 170..223 {
+        for x in 100..132 {
+            let [r, g, b, _] = pixel(x, y);
+            assert!(
+                r.abs_diff(31) < 3 && g.abs_diff(124) < 3 && b.abs_diff(242) < 3,
+                "expected palette blue at {x}, {y}, got {r}, {g}, {b}"
+            );
+        }
+    }
+    let orange = (15..105)
+        .filter(|&y| {
+            (140..250).any(|x| {
+                let [r, g, b, _] = pixel(x, y);
+                r > 234 && g < 150 && b < 60
+            })
+        })
+        .count();
+    assert!(orange > 44, "missing orange tuft");
+    for x in [179, 235] {
+        let [r, g, b, _] = pixel(x, 204);
+        assert!(r > 190 && g > 190 && b > 160, "missing eye at {x}");
+    }
+}

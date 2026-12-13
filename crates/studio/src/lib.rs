@@ -11,7 +11,7 @@ mod slices;
 mod tuft;
 mod volume;
 
-pub use art::{Portrait, Renderer};
+pub use art::{Finish, Portrait, Renderer};
 pub use motion::{Face, Mode};
 pub const PALETTE: [(&str, &str); 8] = [
     ("Red", "#e44c46"),

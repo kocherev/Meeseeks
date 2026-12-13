@@ -18,7 +18,7 @@ This ports the Studio path through [Open Bot Avatar](https://github.com/DominikS
 The model is the four cubic curves of Studio's head at depth 10 with the eyes at x = 43 and 57. This implementation is specific to that shape. Studio draws its own raised eyelids, so the material passes have no sockets. It uses no browser or stored views.
 
 - Rust builds the outline, front and side sections, distance fields, surface nets and seeded fibers. The eye textures and crest paths are rasterized at startup.
-- Rune provides the window, events, scheduling and GPU device. The embedded WGSL shaders trace Glass and draw the layers and instanced strand ribbons for Fluffy. The portrait pass projects the smile and eyes. A lid change reuses the coat.
+- Rune provides the window, events, scheduling and GPU device. The embedded WGSL shaders trace Glass and draw the layers and instanced strand ribbons for Fluffy. Flat fills the same outline as Glass with the selected color and skips the shading pass. The portrait pass projects the smile and eyes. A lid change reuses the coat.
 - The browser and Rune use different path rasterizers and texture filters. Expect small differences at the silhouette, in individual fibers and around moving lids.
 
 ## Verification
@@ -35,6 +35,6 @@ target/release/meeseeks-studio --scene still --script gestures.json --scale 1 \
   --frames 200 --fps 25 --video-fps 25 --video /tmp/studio-gestures.mp4
 ```
 
-The GPU test starts the executable and reads its snapshots. Omit `-- --include-ignored` for CPU tests only. The fixed scenes are `still`, `turn`, `tilt`, `left`, `half`, `blink`, `wink`, `color` and `compare`. The gesture recording runs for eight seconds and includes two held winks, a gaze change and a blink.
+The GPU test starts the executable and reads its snapshots. Omit `-- --include-ignored` for CPU tests only. The fixed scenes are `still`, `working`, `flat`, `turn`, `tilt`, `left`, `half`, `blink`, `wink`, `color` and `compare`. Use `--scene flat` to compare the Flat and Fluffy portraits side by side. The gesture recording runs for eight seconds and includes two held winks, a gaze change and a blink.
 
 At 960 by 740 points the 362 point portraits start at (89, 144) and (509, 144). To compare against the browser, render the same canvas size and angles, composite each canvas over #161719 and compare these crops. Multiply coordinates by the device scale for Retina. Include the union of both silhouettes so a missing edge counts as an error.

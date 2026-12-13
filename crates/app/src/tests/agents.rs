@@ -246,7 +246,14 @@ fn sales_and_chad_restore_independent_character_choices_using_the_original_chad_
     let restored = settings::load_appearances(&file);
     assert_eq!(restored[&Agent::Sales].encode(), "Mug\nFlat\nAmber\n");
     assert_eq!(restored[&Agent::Chad].encode(), chad);
-    assert_eq!(std::fs::read_to_string(file).unwrap(), chad);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), chad);
+    tap(&mut rt, "agent-chad");
+    for key in ["profile", "face-24", "material-item-1", "color-4", "done"] {
+        select(&mut rt, key);
+    }
+    let restored = settings::load_appearances(&file);
+    assert_eq!(restored[&Agent::Chad].encode(), "Meeseeks\nFlat\nTeal\n");
+    assert_eq!(restored[&Agent::Sales].encode(), "Mug\nFlat\nAmber\n");
 }
 
 #[cfg(feature = "preview")]

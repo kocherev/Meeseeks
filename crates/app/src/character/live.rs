@@ -2,7 +2,7 @@ use crate::{
     chat::{Chat, Page},
     settings::Appearance,
 };
-use meeseeks_studio::{Face, Mode, Portrait, Renderer};
+use meeseeks_studio::{Face, Finish, Mode, Portrait, Renderer};
 use rune::{Compositor, El, Frame, Tx, WakeKey};
 use std::time::Duration;
 
@@ -83,7 +83,7 @@ impl Portraits {
                 Some(Portrait {
                     face,
                     color: look.color,
-                    fluffy: look.material == 0,
+                    finish: Finish::ALL[look.material],
                 })
             },
         ))

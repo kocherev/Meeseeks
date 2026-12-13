@@ -288,6 +288,10 @@ fn character_choices_round_trip_and_unknown_values_are_safe() {
         }
     );
     assert_eq!(Appearance::load(""), Appearance::default());
+    for &(name, _) in character::COLORS {
+        let saved = format!("Meeseeks\nFlat\n{name}\n");
+        assert_eq!(Appearance::load(&saved).encode(), saved);
+    }
 }
 
 #[test]
@@ -1487,7 +1491,7 @@ fn changing_the_finish_keeps_the_previous_grid_until_every_body_is_ready() {
 }
 
 #[test]
-fn switching_to_meeseeks_from_flat_preserves_the_other_tiles_until_fluffy_is_ready() {
+fn switching_to_meeseeks_keeps_flat_on_the_grid_preview_and_chat() {
     let (mut rt, _) = open_gallery(settings::Appearance::load("Chad\nFlat\nBlue"));
     let tiles = |rt: &Runtime<Chat>| {
         rt.effect_slots()
@@ -1497,16 +1501,24 @@ fn switching_to_meeseeks_from_flat_preserves_the_other_tiles_until_fluffy_is_rea
     };
     let flat = tiles(&rt);
     assert_eq!(flat.len(), character::CHARACTERS.len() + 1);
+    let finish = (character::COLORS.len() + 5) as f32;
+    assert!(flat.iter().all(|data| data[1] == finish));
     select(&mut rt, "face-24");
-    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFluffy\nBlue\n");
+    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFlat\nBlue\n");
     assert_eq!(tiles(&rt), flat);
+    assert_eq!(rt.effect_slots().next().unwrap().data[..2], [24., finish]);
+    select(&mut rt, "done");
+    assert!(rt.state.page == Page::Chat);
+    let portraits: Vec<_> = rt.effect_slots().map(|slot| slot.data).collect();
+    assert!(portraits.len() >= 2);
+    assert!(portraits.iter().all(|data| data[..2] == [24., finish]));
 }
 
 #[test]
 fn changing_faces_preserves_glass_and_color() {
     let mut rt = open(393., 852., 0);
     select(&mut rt, "profile");
-    select(&mut rt, "material-item-1");
+    select(&mut rt, "material-item-2");
     let glass = rt.state.appearance();
     assert_eq!(glass.encode(), "Meeseeks\nGlass\nBlue\n");
     assert_eq!(settings::Appearance::load(&glass.encode()), glass);
@@ -1545,10 +1557,14 @@ fn changing_faces_preserves_glass_and_color() {
         assert_eq!(settings::Appearance::load(&look.encode()), look);
     }
     assert!(!rt.accessibility_action("face-25", Action::Click, None));
-    assert!(!rt.accessibility_action("material-item-2", Action::Click, None));
+    assert!(!rt.accessibility_action("material-item-3", Action::Click, None));
     select(&mut rt, "face-0");
     select(&mut rt, "material-item-1");
     assert_eq!(rt.state.appearance().encode(), "Chad\nFlat\nTeal\n");
     select(&mut rt, "face-24");
+    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFlat\nTeal\n");
+    select(&mut rt, "material-item-0");
     assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFluffy\nTeal\n");
+    select(&mut rt, "material-item-1");
+    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFlat\nTeal\n");
 }
