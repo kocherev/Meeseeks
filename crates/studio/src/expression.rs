@@ -51,11 +51,42 @@ impl Mode {
         match self {
             Self::Idle | Self::Think => [0.; 4],
             Self::Listen => [9., 1.65, 2.8, 0.],
-            Self::Work => [7., 1.6, 0.6, -0.7],
+            Self::Work => [7.6, 1.5, 3.1, -0.12],
             Self::View => [3.8, 3.4, 0., 0.],
             Self::Reply => [11., 5.6, 3., -0.9],
             Self::Concern => [7., 1.6, -2.4, 0.],
             Self::Sleep => [6., 1.45, 1.8, 0.],
         }
     }
+}
+
+#[derive(Default)]
+pub(crate) struct Working {
+    since: Option<f64>,
+}
+
+impl Working {
+    pub fn sweep(&mut self, active: bool, now: f64) -> f32 {
+        if !active {
+            self.since = None;
+            return 0.;
+        }
+        let age = now - *self.since.get_or_insert(now);
+        let t = (age % 7.2 - 0.38) / 1.16;
+        if !(0.0..1.0).contains(&t) {
+            return 0.;
+        }
+        (t * t * (3. - 2. * t)) as f32
+    }
+}
+
+#[test]
+fn working_settles_between_sweeps_and_restarts_after_a_pause() {
+    let mut work = Working::default();
+    assert_eq!(work.sweep(true, 9.), 0.);
+    assert!((work.sweep(true, 9.96) - 0.5).abs() < 0.01);
+    assert_eq!(work.sweep(true, 11.), 0.);
+    assert!((work.sweep(true, 17.16) - 0.5).abs() < 0.01);
+    assert_eq!(work.sweep(false, 17.2), 0.);
+    assert_eq!(work.sweep(true, 17.21), 0.);
 }

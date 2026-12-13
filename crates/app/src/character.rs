@@ -146,7 +146,15 @@ pub fn avatar(
         Beat::new(2.2),
         Beat::new(3.6),
     ];
-    face.sequence(Sequence::new(TILT).fps(24.).repeating())
+    const WORK: &[Beat] = &[
+        Beat::new(0.),
+        Beat::new(0.35).rotate(0.052).translate(0., 0.65),
+        Beat::new(0.72).rotate(0.018).translate(0., -0.4),
+        Beat::new(1.04).rotate(0.04).translate(0., 0.38),
+        Beat::new(1.44),
+    ];
+    let beats = if mood == Mode::Work { WORK } else { TILT };
+    face.sequence(Sequence::new(beats).fps(24.).repeating())
 }
 
 #[cfg(test)]

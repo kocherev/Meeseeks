@@ -442,6 +442,10 @@ fn main() {
             poll: Some(Studio::poll),
             scenes: &[
                 ("still", |s| s.auto = false),
+                ("working", |s| {
+                    s.auto = false;
+                    s.faces.fill(Face::portrait(Mode::Work));
+                }),
                 ("compare", |s| {
                     s.compare = true;
                     s.auto = false

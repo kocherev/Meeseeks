@@ -77,6 +77,7 @@ struct Slot {
     uniform: w::Buffer,
     composite: w::BindGroup,
     coat: Option<Coat>,
+    work: crate::expression::Working,
 }
 
 struct Coat {
@@ -215,6 +216,7 @@ impl Art {
             uniform,
             composite,
             coat,
+            work: Default::default(),
         }
     }
 
@@ -247,7 +249,15 @@ impl Art {
         let slot = &mut self.slots[slot_id];
         let [yaw, pitch] = model.angle;
         let view = [yaw.sin(), yaw.cos(), pitch.sin(), pitch.cos()];
-        let e = model.eyes(width);
+        let mut e = model.eyes(width);
+        let sweep = slot
+            .work
+            .sweep(model.mode == Mode::Work && !f.rt.reduced_motion, f.rt.t);
+        if sweep > 0. {
+            // Follow the ribbon with the eyes. Keep the expensive coat at its resting angle.
+            e.origin[0] -= 1.65 * (sweep * std::f32::consts::TAU).sin();
+            e.origin[1] += 0.85 * (sweep * std::f32::consts::PI).sin();
+        }
         let rgb = if color == 5 {
             if fur { [0, 154, 252] } else { [0, 102, 255] }
         } else {
@@ -276,7 +286,7 @@ impl Art {
                 f32::from(fur),
                 f32::from(model.mode == Mode::Think),
             ],
-            [100. / w, f32::from(f.srgb_blend()), scale, 0.],
+            [100. / w, f32::from(f.srgb_blend()), scale, sweep],
             [
                 self.anchors[0],
                 self.anchors[1],
