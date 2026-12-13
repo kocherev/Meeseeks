@@ -1352,13 +1352,92 @@ fn saved_chad_uses_the_same_live_expression_layer_as_meeseeks() {
     );
 }
 
+fn select(rt: &mut Runtime<Chat>, key: &str) {
+    assert!(rt.accessibility_action(key, Action::Click, None), "{key}");
+    rt.frame(0.1);
+}
+
+fn open_gallery(look: settings::Appearance) -> (Runtime<Chat>, std::sync::mpsc::Receiver<()>) {
+    let mut rt = open(393., 852., 0);
+    let (wake, ready) = std::sync::mpsc::sync_channel(1);
+    rt.state.images = Some(ImageCache::new(std::sync::Arc::new(move || {
+        let _ = wake.try_send(());
+    })));
+    rt.state.looks.insert(rt.state.latest.agent, look);
+    select(&mut rt, "profile");
+    // No image wake has reached the view yet.
+    assert_eq!(rt.effect_slots().count(), 1, "show only the large preview");
+    rt.poll = Some(character::poll);
+    loop {
+        rt.frame(0.02);
+        let count = rt.effect_slots().count();
+        if count == character::CHARACTERS.len() + 2 {
+            break;
+        }
+        assert_eq!(count, 1, "never expose a partial grid");
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }
+    // Hold the next poll to model taps that arrive before the worker finishes.
+    rt.poll = None;
+    (rt, ready)
+}
+
+#[test]
+fn changing_the_finish_keeps_the_previous_grid_until_every_body_is_ready() {
+    let (mut rt, ready) = open_gallery(settings::Appearance::default());
+    select(&mut rt, "face-0");
+    let finishes = |rt: &Runtime<Chat>| {
+        rt.effect_slots()
+            .map(|slot| slot.data[1])
+            .collect::<Vec<_>>()
+    };
+    let initial = finishes(&rt);
+    select(&mut rt, "material-item-2");
+    select(&mut rt, "color-4");
+    assert_eq!(rt.state.appearance().encode(), "Chad\nGlass\nTeal\n");
+    assert_eq!(
+        finishes(&rt),
+        initial,
+        "do not replace the grid with loading tiles"
+    );
+    rt.poll = Some(character::poll);
+    let look = rt.state.appearance();
+    let finish = look.material * character::COLORS.len() + look.color;
+    let expected = vec![finish as f32; initial.len()];
+    loop {
+        rt.frame(0.02);
+        let visible = finishes(&rt);
+        if visible == expected {
+            break;
+        }
+        assert_eq!(visible, initial, "never paint a superseded finish");
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }
+}
+
+#[test]
+fn switching_to_meeseeks_from_flat_preserves_the_other_tiles_until_fluffy_is_ready() {
+    let (mut rt, _) = open_gallery(settings::Appearance::load("Chad\nFlat\nBlue"));
+    let tiles = |rt: &Runtime<Chat>| {
+        rt.effect_slots()
+            .skip(1)
+            .map(|slot| slot.data)
+            .collect::<Vec<_>>()
+    };
+    let flat = tiles(&rt);
+    assert_eq!(flat.len(), character::CHARACTERS.len() + 1);
+    select(&mut rt, "face-24");
+    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFluffy\nBlue\n");
+    assert_eq!(tiles(&rt), flat);
+}
+
 #[test]
 fn changing_faces_preserves_glass_and_color() {
     let mut rt = open(393., 852., 0);
-    let select = |rt: &mut Runtime<Chat>, key: &str| {
-        assert!(rt.accessibility_action(key, Action::Click, None), "{key}");
-        rt.frame(0.1);
-    };
     select(&mut rt, "profile");
     select(&mut rt, "material-item-1");
     let glass = rt.state.appearance();

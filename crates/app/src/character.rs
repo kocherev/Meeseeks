@@ -61,6 +61,50 @@ fn body(cache: &ImageCache, look: Appearance, mood: Mode) -> Image {
     cache.load_keyed(key, bytes)
 }
 
+fn headless() -> bool {
+    cfg!(feature = "preview") && rune::is_headless()
+}
+
+#[derive(Default)]
+pub struct Gallery {
+    ready: Option<Appearance>,
+    pending: Option<Appearance>,
+    bodies: Vec<Image>,
+}
+
+impl Gallery {
+    pub fn visible(&self, cache: Option<&ImageCache>, selected: Appearance) -> Option<Appearance> {
+        if cache.is_none() || headless() {
+            Some(selected)
+        } else {
+            self.ready
+        }
+    }
+
+    fn poll(&mut self, target: Option<(&ImageCache, Appearance)>) -> bool {
+        let Some((cache, look)) = target.filter(|_| !headless()) else {
+            if !self.bodies.is_empty() {
+                *self = Self::default();
+            }
+            return false;
+        };
+        let current = self.pending.or(self.ready);
+        if current.is_none_or(|c| (c.material, c.color) != (look.material, look.color)) {
+            // A second tap supersedes the pending finish. Keep the last complete grid on screen.
+            self.pending = Some(look);
+            self.bodies = (0..CHARACTERS.len())
+                .map(|character| body(cache, Appearance { character, ..look }, Mode::Idle))
+                .collect();
+        }
+        // Rune's cache keeps weak references. Hold the decoded bodies through the view commit.
+        if self.pending.is_some() && self.bodies.iter().all(Image::is_ready) {
+            self.ready = self.pending.take();
+            return true;
+        }
+        false
+    }
+}
+
 pub fn avatar(
     look: Appearance,
     cache: Option<&ImageCache>,
@@ -80,7 +124,8 @@ pub fn avatar(
                 PREVIEW.with(|c| body(c, look, mood))
             }
         };
-        if cache.is_none() || cfg!(feature = "preview") {
+        // Only a single-frame capture or a cache without a waker needs to wait.
+        if cache.is_none() || headless() {
             let _ = image.wait();
         }
         face = face.pixels(image.pixels());
