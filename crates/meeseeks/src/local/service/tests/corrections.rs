@@ -181,9 +181,12 @@ async fn no_follow_up_across_a_history_boundary_or_without_a_grant() -> Result<(
 }
 
 #[tokio::test]
-async fn an_automatic_price_change_cannot_replace_another_charge_or_customer() -> Result<()> {
+async fn a_chat_price_change_cannot_replace_another_charge_or_customer() -> Result<()> {
     for (original, proposed) in [
         (DECISION, "Actually, we charge $750 for renewal."),
+        (DECISION, "We charge €750 for onboarding."),
+        (DECISION, "We're lowering the onboarding fee to $750."),
+        (DECISION, "For Acme we charge $750 for onboarding."),
         ("We charge $500 for Acme onboarding.", RESULT),
         (
             "We charge $500 for onboarding for Client A.",
@@ -221,6 +224,19 @@ async fn an_automatic_price_change_cannot_replace_another_charge_or_customer() -
             .await?,
             "{original} => {proposed}"
         );
+        capture(&service, 1, false).await?;
+        let requested = proposed.strip_prefix("Actually, ").unwrap_or(proposed);
+        let prompt = format!("Update my memory: {requested}");
+        assert!(
+            !message(
+                &service,
+                &prompt,
+                None,
+                correct(requested, requested, "requested")
+            )
+            .await?,
+            "{original} => {prompt}"
+        );
         let store = service.store.lock().await;
         assert_eq!(
             store
@@ -233,6 +249,39 @@ async fn an_automatic_price_change_cannot_replace_another_charge_or_customer() -
             Some(original)
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_explicit_correction_preserves_the_customer_before_the_price() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = test_service(dir.path()).await?;
+    let original = "For Acme we charge $500 for onboarding.";
+    service
+        .store
+        .lock()
+        .await
+        .notes
+        .set("chad", "onboarding", 0, Some(original))
+        .await?;
+    let updated = "For Acme we charge $750 for onboarding.";
+    for (text, accepted) in [
+        ("For Beta we charge $750 for onboarding.", false),
+        (RESULT, false),
+        (updated, true),
+    ] {
+        let prompt = format!("Remember that {text}");
+        let call = correct(text, text, "requested");
+        assert_eq!(
+            send(&service, &prompt, 1, None, call).await?,
+            accepted,
+            "{text}"
+        );
+    }
+    let store = service.store.lock().await;
+    let saved = store.notes.get("chad", "onboarding").await?.unwrap();
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.text.as_deref(), Some(updated));
     Ok(())
 }
 

@@ -212,9 +212,6 @@ impl Notebook {
                     before.is_empty() || previous.is_some(),
                     "A forgotten topic needs an explicit request."
                 );
-                if let (Some(old), Action::Correct { text }) = (previous, action) {
-                    super::admission::check_change(old, text)?;
-                }
             }
             let change = prepare(scope, key, expected, &before, action, Some(origin))?;
             history::store(tx, &change, before.first(), Some((&operation, &digest))).await?;
@@ -272,6 +269,12 @@ fn prepare(
         }
         Action::Correct { text } => {
             ensure!(previous != Some(text.trim()), "The fact is unchanged.");
+            // Even for an explicit chat request, the model chooses the topic key.
+            if origin.is_some_and(|o| o.job.is_some())
+                && let Some(old) = previous
+            {
+                super::admission::check_change(old, text)?;
+            }
             ("correct", Some(text.trim()))
         }
         Action::Forget {} => ("forget", None),

@@ -1,5 +1,5 @@
-//! The model chooses a topic. An inferred change must still identify the
-//! same product, account and terms before replacing a price.
+//! A chat correction must identify the same product, account and terms
+//! before replacing a price.
 use super::words;
 use anyhow::{Context, Result, ensure};
 use std::cmp::Ordering;
@@ -8,6 +8,7 @@ pub(super) const CURRENCIES: [char; 3] = ['$', '£', '€'];
 
 struct Price {
     subject: String,
+    qualifier: Option<String>,
     currency: char,
     amount: u16,
     direction: Option<Ordering>,
@@ -23,6 +24,7 @@ pub(super) fn check_change(old: &str, new: &str) -> Result<()> {
     let new = parse(new)?.context("State the new price and subject.")?;
     ensure!(
         old.subject == new.subject
+            && old.qualifier == new.qualifier
             && old.currency == new.currency
             && new
                 .direction
@@ -51,7 +53,8 @@ fn parse(text: &str) -> Result<Option<Price>> {
     let prefix = prefix.trim_end().to_lowercase().replace('’', "'");
     let prefix = prefix.strip_prefix("actually, ").unwrap_or(&prefix);
     let mut direction = None;
-    let (subject, declared) = if [
+    let mut qualifier = None;
+    let (subject, declared) = if let Some(lead) = [
         " charge",
         " charging",
         " bill",
@@ -59,9 +62,25 @@ fn parse(text: &str) -> Result<Option<Price>> {
         " quote",
         " decided on",
     ]
-    .iter()
-    .any(|verb| prefix.ends_with(verb))
+    .into_iter()
+    .find_map(|verb| prefix.strip_suffix(verb))
     {
+        // A lead such as “For Acme we” limits the price to one customer.
+        if !matches!(
+            lead,
+            "we" | "we now"
+                | "we always"
+                | "we're"
+                | "we are"
+                | "i"
+                | "i now"
+                | "i always"
+                | "i'm"
+                | "i am"
+        ) && super::admission::completed_decision(lead) != Some("to")
+        {
+            qualifier = Some(lead.to_owned());
+        }
         (
             suffix.to_owned(),
             matches!(prefix, "we charge" | "we're charging" | "we are charging"),
@@ -121,6 +140,7 @@ fn parse(text: &str) -> Result<Option<Price>> {
     );
     Ok(Some(Price {
         subject: subject.into(),
+        qualifier,
         currency,
         amount: amount.parse()?,
         direction,
