@@ -1,7 +1,8 @@
 use anyhow::Result;
 use meeseeks::{
     ledger::{Ledger, ReminderPoll},
-    roster::{ProfileSeed, Registry},
+    roster::{ProfileSeed, Registry, Starter},
+    skills::{self, Actor, InitialSkill, Library},
 };
 use meeseeks_device::{
     Agent, AgentId,
@@ -452,5 +453,221 @@ async fn proposing_a_self_edit_does_not_change_the_current_soul_or_authorize_a_s
     registry.apply("chat.6", rev, &action).await?;
     assert!(registry.apply("chat.7", rev, &action).await.is_err());
     assert_eq!(registry.soul(chad, None).await?.text, "Proposed");
+    Ok(())
+}
+
+fn starter() -> InitialSkill {
+    InitialSkill {
+        expected_revision: 0,
+        id: "quote-comparison".into(),
+        version: "1.0.0".into(),
+        group: "Pricing".into(),
+    }
+}
+
+#[tokio::test]
+async fn starter_survives_restart_and_lost_reply_without_reassigning_a_removed_skill() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("core.db");
+    let quote = starter();
+    let grant = Starter {
+        main: Agent::Chad,
+        skill: &quote,
+        replay_only: false,
+    };
+    let action = create("Alex");
+    let saved = {
+        let db = Builder::new_local(path.to_str().unwrap()).build().await?;
+        let mut roster = registry(&db).await?;
+        let mut library = Library::open(db.connect()?).await?;
+        let (created, current, skill) = roster
+            .apply_with_starter("chat.4", 1, &action, Some(grant), |_| Ok(()))
+            .await?;
+        assert_eq!(current.revision, 2);
+        let receipt = skill.unwrap();
+        assert_eq!(receipt.actor, Some(Agent::Chad));
+        assert_eq!(receipt.agent, Some(created.agent));
+        assert_eq!(receipt.action, "add");
+        assert_eq!(receipt.revision, 1);
+        assert_eq!(receipt.enabled, Some(true));
+        let saved = library
+            .read(created.agent, &quote.id, &quote.version, &[])
+            .await?;
+        assert_eq!(saved.entry.group, "Pricing");
+        assert!(library.list(Agent::Chad, &[]).await?.is_empty());
+        assert_eq!(
+            library.audit(Actor::Owner, 10).await?,
+            std::slice::from_ref(&receipt)
+        );
+        library
+            .apply(
+                Actor::Owner,
+                "remove",
+                1,
+                &skills::Action::Remove {
+                    agent: created.agent,
+                    id: quote.id.clone(),
+                },
+            )
+            .await?;
+        (created, current, Some(receipt))
+    };
+    let db = Builder::new_local(path.to_str().unwrap()).build().await?;
+    let mut roster = registry(&db).await?;
+    let library = Library::open(db.connect()?).await?;
+    let replay = Starter {
+        replay_only: true,
+        ..grant
+    };
+    let restored = roster
+        .apply_with_starter("chat.4", 1, &action, Some(replay), |_| {
+            panic!("recreated workspace")
+        })
+        .await?;
+    assert_eq!(restored, saved);
+    for changed in [
+        InitialSkill {
+            group: "Other".into(),
+            ..starter()
+        },
+        InitialSkill {
+            expected_revision: 2,
+            ..starter()
+        },
+        InitialSkill {
+            id: "table-check".into(),
+            ..starter()
+        },
+    ] {
+        let altered = Starter {
+            skill: &changed,
+            ..grant
+        };
+        assert!(
+            roster
+                .apply_with_starter("chat.4", 1, &action, Some(altered), |_| Ok(()))
+                .await
+                .is_err()
+        );
+    }
+    assert!(roster.apply("chat.4", 1, &action).await.is_err());
+    db.connect()?
+        .execute(
+            "UPDATE skill_changes SET request='missing' WHERE revision=1",
+            (),
+        )
+        .await?;
+    assert!(
+        roster
+            .apply_with_starter("chat.4", 1, &action, Some(replay), |_| Ok(()))
+            .await
+            .is_err()
+    );
+    assert!(library.list(saved.0.agent, &[]).await?.is_empty());
+    assert_eq!(library.revision().await?, 2);
+    assert_eq!(roster.snapshot().await?, saved.1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn starter_failure_rolls_back_both_stores_and_receipts() -> Result<()> {
+    let db = database().await?;
+    let mut roster = registry(&db).await?;
+    let library = Library::open(db.connect()?).await?;
+    let initial = roster.snapshot().await?;
+    let empty = library.snapshot(Actor::Owner).await?;
+    let action = create("Alex");
+    let quote = starter();
+    let grant = Starter {
+        main: Agent::Chad,
+        skill: &quote,
+        replay_only: false,
+    };
+    let stale = InitialSkill {
+        expected_revision: 1,
+        ..starter()
+    };
+    let unknown = InitialSkill {
+        id: "shipping".into(),
+        ..starter()
+    };
+    let invalid = InitialSkill {
+        group: "x".repeat(49),
+        ..starter()
+    };
+    for denied in [
+        Starter {
+            main: Agent::Sales,
+            ..grant
+        },
+        Starter {
+            replay_only: true,
+            ..grant
+        },
+        Starter {
+            skill: &stale,
+            ..grant
+        },
+        Starter {
+            skill: &unknown,
+            ..grant
+        },
+        Starter {
+            skill: &invalid,
+            ..grant
+        },
+    ] {
+        assert!(
+            roster
+                .apply_with_starter("chat.8", 1, &action, Some(denied), |_| panic!(
+                    "unexpected workspace"
+                ))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        roster
+            .apply_with_starter(
+                "chat.8",
+                1,
+                &Action::SetMain { id: Agent::Chad },
+                Some(grant),
+                |_| Ok(())
+            )
+            .await
+            .is_err()
+    );
+    let fail = roster
+        .apply_with_starter("chat.8", 1, &action, Some(grant), |_| {
+            anyhow::bail!("Disk full")
+        })
+        .await;
+    assert_eq!(fail.unwrap_err().to_string(), "Disk full");
+    assert_eq!(roster.snapshot().await?, initial);
+    assert_eq!(library.snapshot(Actor::Owner).await?, empty);
+    assert!(library.audit(Actor::Owner, 10).await?.is_empty());
+    roster
+        .apply_with_starter("chat.8", 1, &action, Some(grant), |_| Ok(()))
+        .await?;
+    db.connect()?
+        .execute("UPDATE skill_editions SET content='corrupt'", ())
+        .await?;
+    let attempt = Starter {
+        skill: &stale,
+        ..grant
+    };
+    assert!(
+        roster
+            .apply_with_starter("chat.9", 2, &create("Sam"), Some(attempt), |_| panic!(
+                "unexpected workspace"
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(roster.snapshot().await?.agents.len(), 2);
+    assert_eq!(library.snapshot(Actor::Owner).await?.assignments.len(), 1);
+    assert_eq!(library.revision().await?, 1);
     Ok(())
 }
