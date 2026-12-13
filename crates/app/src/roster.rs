@@ -68,6 +68,14 @@ const CHEVRON: rune::Icon = rune::Icon::svg(
     r#"<svg viewBox="0 0 24 24"><path d="M9 4l8 8-8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
 
+pub fn bots(s: &Chat) -> impl Iterator<Item = Bot> {
+    Agent::ALL
+        .into_iter()
+        .map(Bot::Connected)
+        .chain((0..s.board.locals.len()).map(Bot::Local))
+        .filter(|id| id.available(s))
+}
+
 pub fn roster(s: &Chat, l: Layout, split: bool, width: f32) -> El {
     let inset = if split { 10. } else { 16. };
     let gap = if split { 7. } else { 10. };
@@ -79,11 +87,7 @@ pub fn roster(s: &Chat, l: Layout, split: bool, width: f32) -> El {
         .copied()
         .filter(|id| id.available(s))
         .collect();
-    let others = Agent::ALL
-        .into_iter()
-        .map(Bot::Connected)
-        .chain((0..s.board.locals.len()).map(Bot::Local))
-        .filter(|id| id.available(s) && !pinned.contains(id));
+    let others = bots(s).filter(|id| !pinned.contains(id));
     let heading = rune::TextStyle {
         size: l.body.size * if split { 1.18 } else { 1.32 },
         weight: 540.,
@@ -167,12 +171,7 @@ fn entry(s: &Chat, l: Layout, id: Bot, width: Option<f32>) -> El {
     let name = id.name(s);
     let active = id == s.bot();
     let look = id.look(s);
-    let state = match id {
-        Bot::Connected(a) if s.board.active.is_none() => mood(s, a),
-        _ if s.offscreen => Mode::Sleep,
-        _ if active && !s.draft.text.is_empty() => Mode::Listen,
-        _ => Mode::Idle,
-    };
+    let state = id.mood(s);
     let side = match (pinned, l.phone) {
         (true, true) => 60.,
         (true, false) => 46.,

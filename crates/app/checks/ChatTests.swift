@@ -307,6 +307,53 @@ final class ChatTests: XCTestCase {
     shot("secure")
   }
 
+  func testOneFinishForAllCharacters() throws {
+    open("roster")
+    let profile = app.buttons["profile"]
+    let chad = app.buttons["agent-chad"]
+    let pixel = app.buttons["agent-local-2"]
+    let meeseeks = app.buttons["face-24"]
+    let camera = app.buttons["face-12"]
+    let teal = app.buttons["color-4"]
+    let pink = app.buttons["color-7"]
+    let flat = app.buttons["material-item-1"]
+    let fluffy = app.buttons["material-item-0"]
+
+    guard wait(chad, "chad-roster") else { return }
+    chad.tap()
+    guard wait(profile, "chad-profile") else { return }
+    profile.tap()
+    guard wait(meeseeks, "chad-gallery") else { return }
+    flat.tap()
+    teal.tap()
+    XCTAssertTrue(meeseeks.isSelected && teal.isSelected && flat.isSelected)
+    try assertBodyVisible(meeseeks, solidTeal: true)
+    app.buttons["done"].tap()
+    app.buttons["back"].tap()
+    guard wait(pixel, "pixel-roster") else { return }
+    shot("flat-roster")
+
+    pixel.tap()
+    guard wait(profile, "pixel-profile") else { return }
+    profile.tap()
+    guard wait(camera, "pixel-gallery") else { return }
+    XCTAssertTrue(camera.isSelected && pink.isSelected && flat.isSelected)
+    shot("flat-pixel")
+    fluffy.tap()
+    XCTAssertTrue(camera.isSelected && pink.isSelected && fluffy.isSelected)
+    app.buttons["done"].tap()
+    app.buttons["back"].tap()
+    guard wait(chad, "chad-restored") else { return }
+    shot("fluffy-roster")
+
+    chad.tap()
+    guard wait(profile, "chad-profile-again") else { return }
+    profile.tap()
+    guard wait(meeseeks, "chad-gallery-again") else { return }
+    XCTAssertTrue(meeseeks.isSelected && teal.isSelected && fluffy.isSelected)
+    shot("fluffy-chad")
+  }
+
   func testRosterNavigation() {
     open("roster")
     let account = app.buttons["settings"]

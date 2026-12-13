@@ -47,7 +47,7 @@ pub struct Layout {
     pub body: TextStyle,
     pub label: TextStyle,
     pub opaque: bool,
-    sidebar: Option<f32>,
+    pub sidebar: Option<f32>,
     collapsed: bool,
     rail: Option<Rail>,
     usable: f32,

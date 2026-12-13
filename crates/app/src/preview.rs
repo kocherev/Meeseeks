@@ -198,17 +198,21 @@ pub const SCENES: &[Scene] = &[
     ("glass", |s| {
         chat(s);
         s.page = Page::Settings;
-        s.change_appearance(|look| look.material = 2);
+        s.change_material(2);
     }),
     ("flat", |s| {
         chat(s);
         s.page = Page::Settings;
-        s.change_appearance(|look| *look = settings::Appearance::load("Chad\nFlat\nRed"));
+        s.looks
+            .insert(Agent::Chad, settings::Appearance::load("Chad\nFlat\nRed"));
     }),
     ("chad", |s| {
         chat(s);
         s.page = Page::Settings;
-        s.change_appearance(|look| *look = settings::Appearance::load("Chad\nFluffy\nBlue"));
+        s.looks.insert(
+            Agent::Chad,
+            settings::Appearance::load("Chad\nFluffy\nBlue"),
+        );
     }),
     ("notes", |s| {
         chat(s);

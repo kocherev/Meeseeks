@@ -1565,6 +1565,12 @@ fn open_gallery(look: settings::Appearance) -> (Runtime<Chat>, std::sync::mpsc::
 #[test]
 fn changing_the_finish_keeps_the_previous_grid_until_every_body_is_ready() {
     let (mut rt, ready) = open_gallery(settings::Appearance::default());
+    rt.set_viewport((920., 750.), 2.);
+    rt.update(|s, _| {
+        s.latest.agents = Agent::ALL.to_vec();
+        s.latest.busy_agents = vec![Agent::Sales];
+    });
+    settle(&mut rt);
     select(&mut rt, "face-0");
     let finishes = |rt: &Runtime<Chat>| {
         rt.effect_slots()
@@ -1572,15 +1578,36 @@ fn changing_the_finish_keeps_the_previous_grid_until_every_body_is_ready() {
             .collect::<Vec<_>>()
     };
     let initial = finishes(&rt);
+    assert_eq!(
+        initial.len(),
+        character::CHARACTERS.len() + 4,
+        "include both sidebar portraits"
+    );
     select(&mut rt, "material-item-2");
     select(&mut rt, "color-4");
     assert_eq!(rt.state.appearance().encode(), "Chad\nGlass\nTeal\n");
     assert_eq!(
         finishes(&rt),
         initial,
-        "do not replace the grid with loading tiles"
+        "keep the sidebar and picker on the same complete set"
     );
-    rt.poll = Some(character::poll);
+    rt.poll = Some(|s, now, tx| {
+        let changed = character::poll(s, now, tx);
+        // The busy agent needs a different pose from the still picker tiles.
+        if changed && s.gallery.visible(s.images.as_ref(), s.appearance()) == Some(s.appearance()) {
+            let sales = roster::Bot::Connected(Agent::Sales).look(s);
+            let image = character::body(
+                s.images.as_ref().unwrap(),
+                sales,
+                roster::mood(s, Agent::Sales),
+            );
+            assert!(
+                image.is_ready(),
+                "the sidebar body must be ready before the new grid is shown"
+            );
+        }
+        changed
+    });
     let look = rt.state.appearance();
     let finish = look.material * character::COLORS.len() + look.color;
     let expected = vec![finish as f32; initial.len()];

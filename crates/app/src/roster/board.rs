@@ -1,5 +1,9 @@
-use crate::{chat::Chat, settings::Appearance};
+use crate::{
+    chat::{Chat, Page},
+    settings::{Appearance, Profile},
+};
 use meeseeks_device::Agent;
+use meeseeks_studio::Mode;
 use rune::{TextEdit, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -10,7 +14,7 @@ pub(crate) enum Bot {
 
 pub(crate) struct Local {
     pub name: String,
-    pub look: Appearance,
+    pub profile: Profile,
 }
 
 pub(crate) struct Board {
@@ -51,9 +55,25 @@ impl Bot {
     }
 
     pub fn look(self, s: &Chat) -> Appearance {
+        let mut look = s.appearance_for(self);
+        // Keep the sidebar on the same finish as the picker during an asynchronous swap.
+        if s.page == Page::Settings
+            && let Some(visible) = s.gallery.visible(s.images.as_ref(), look)
+        {
+            look.material = visible.material;
+            if self == s.bot() {
+                look.color = visible.color;
+            }
+        }
+        look
+    }
+
+    pub fn mood(self, s: &Chat) -> Mode {
         match self {
-            Self::Connected(a) => s.look(a),
-            Self::Local(i) => s.board.locals[i].look,
+            Self::Connected(a) if s.board.active.is_none() => super::mood(s, a),
+            _ if s.offscreen => Mode::Sleep,
+            _ if self == s.bot() && !s.draft.text.is_empty() => Mode::Listen,
+            _ => Mode::Idle,
         }
     }
 
@@ -81,7 +101,7 @@ impl Board {
         ] {
             board.locals.push(Local {
                 name: name.into(),
-                look: Appearance::load(&format!("{character}\nFluffy\n{color}")),
+                profile: Profile::named(character, color),
             });
         }
         board.pinned.extend([Bot::Local(0), Bot::Local(1)]);
@@ -178,9 +198,8 @@ impl Chat {
         let id = Bot::Local(index);
         self.board.locals.push(Local {
             name: self.board.name.text.trim().to_owned(),
-            look: Appearance {
+            profile: Profile {
                 character: index % crate::character::CHARACTERS.len(),
-                material: 0,
                 color: index % crate::character::COLORS.len(),
             },
         });

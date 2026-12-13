@@ -1,6 +1,8 @@
 # Character portraits
 
-Settings has 25 choices. The default for Chad is blue Fluffy Meeseeks with an orange tuft. The scalloped Chad is the next tile. Sales starts with teal Fluffy Sprout. Both agents remember their own character, color and finish by name. All 25 characters support eight colors and the Fluffy, Flat and Glass finishes. Changing the character keeps the selected color and finish.
+Settings has 25 characters and eight colors. Chad starts with blue Meeseeks and an orange tuft. The scalloped Chad is the next tile. Sales starts with teal Sprout. Each agent keeps its own character and color. The whole device uses one finish. Fluffy is the default. Choosing Flat, Fluffy or Glass from any chat changes every portrait, including new agents.
+
+The original `character` file stores the shared finish with Chad’s character and color. On older installations with different finishes, this file takes priority. If only Sales has a saved look, its finish applies to everyone. The files still use names so gallery order can change.
 
 [Studio](../../studio) draws the eyes, brows and mouth on every portrait. The sculpted Meeseeks and the original gallery face right. The gallery uses two body angles per finish and color. [character.rs](../src/character.rs) places each expression in its body’s 100-unit view box. The image cache shares bodies across expressions. All visible animated portraits share one blink timer. Picker tiles, sleeping portraits and Reduce Motion use still poses.
 
