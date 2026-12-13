@@ -93,18 +93,11 @@ final class ChatTests: XCTestCase {
     shot("returned")
   }
 
-  func testPortraitSelection() throws {
-    open("chat")
-    let profile = app.buttons["profile"]
-    guard wait(profile, "profile") else { return }
-    profile.tap()
-    let chad = app.buttons["face-0"]
-    guard wait(chad, "chad") else { return }
-    shot("initial-gallery")
-    // The controls and live eyes can exist even if the first frame lost its bodies.
-    let tile = try XCTUnwrap(chad.screenshot().image.cgImage)
+  // The controls and eyes can still appear when the gallery loses its bodies.
+  private func assertBodyVisible(_ button: XCUIElement) throws {
+    let tile = try XCTUnwrap(button.screenshot().image.cgImage)
     var pixels = [UInt8](repeating: 0, count: 16 * 16 * 4)
-    let blue = try pixels.withUnsafeMutableBytes { bytes in
+    let tinted = try pixels.withUnsafeMutableBytes { bytes in
       let context = try XCTUnwrap(CGContext(
         data: bytes.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -114,7 +107,19 @@ final class ChatTests: XCTestCase {
         Int(bytes[$0 + 2]) - Int(bytes[$0]) > 60
       }.count
     }
-    XCTAssertGreaterThan(blue, 40, "Chad is missing from the blue gallery")
+    XCTAssertGreaterThan(tinted, 40, "Missing body in \(button.identifier)")
+  }
+
+  func testPortraitSelection() throws {
+    open("chat")
+    let profile = app.buttons["profile"]
+    guard wait(profile, "profile") else { return }
+    profile.tap()
+    let chad = app.buttons["face-0"]
+    guard wait(chad, "chad") else { return }
+    shot("initial-gallery")
+    try assertBodyVisible(chad)
+    try assertBodyVisible(app.buttons["face-23"])
     chad.tap()
     let glass = app.buttons["material-item-2"]
     guard wait(glass, "glass") else { return }
@@ -122,6 +127,7 @@ final class ChatTests: XCTestCase {
     let teal = app.buttons["color-4"]
     teal.tap()
     shot("chad-glass")
+    try assertBodyVisible(app.buttons["face-23"])
     app.buttons["done"].tap()
     guard wait(profile, "chad-in-chat") else { return }
     shot("chad-chat")

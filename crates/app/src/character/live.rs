@@ -1,4 +1,7 @@
-use crate::{chat::Chat, settings::Appearance};
+use crate::{
+    chat::{Chat, Page},
+    settings::Appearance,
+};
 use meeseeks_studio::{Face, Mode, Portrait, Renderer};
 use rune::{Compositor, El, Frame, Tx, WakeKey};
 use std::time::Duration;
@@ -16,6 +19,12 @@ pub fn poll(s: &mut Chat, now: f64, tx: &mut Tx) -> bool {
     let changed = crate::preview::poll(s, now, tx);
     #[cfg(not(feature = "preview"))]
     let changed = false;
+    let gallery = s
+        .images
+        .as_ref()
+        .filter(|_| matches!(s.page, Page::Settings | Page::SignOut))
+        .map(|cache| (cache, s.appearance()));
+    let changed = s.gallery.poll(gallery) || changed;
     let Some(blink) = &mut s.blink else {
         return changed;
     };

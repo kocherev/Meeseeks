@@ -122,6 +122,7 @@ pub struct Chat {
     pub looks: HashMap<Agent, crate::settings::Appearance>,
     pub preferences: Option<PathBuf>,
     pub images: Option<ImageCache>,
+    pub gallery: crate::character::Gallery,
     pub blink: Option<crate::character::Blink>,
     pub attachment: Option<(ImageSource, Image)>,
     pub offscreen: bool,

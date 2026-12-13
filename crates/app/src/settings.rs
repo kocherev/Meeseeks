@@ -209,10 +209,19 @@ fn colors(s: &Chat, t: Theme) -> El {
     palette
 }
 
-fn faces(s: &Chat, t: Theme, width: f32) -> El {
-    let appearance = s.appearance();
+fn faces(s: &Chat, l: Layout, width: f32, finish: Option<Appearance>) -> El {
+    let t = l.t;
     let columns = ((width + 6.) / 50.).floor().clamp(1., 5.);
     let side = ((width + 6.) / columns).floor() - 6.;
+    let Some(appearance) = finish else {
+        let rows = (CHARACTERS.len() + 1).div_ceil(columns as usize);
+        return el()
+            .w_full()
+            .h((side.min(68.) + 6.) * rows as f32 - 6.)
+            .center()
+            .child(text("Loading characters…").font(l.label).color(t.ink_soft));
+    };
+    let selected = s.appearance().character;
     let mut gallery = row()
         .key("gallery")
         .gap(6.)
@@ -226,7 +235,7 @@ fn faces(s: &Chat, t: Theme, width: f32) -> El {
     for (i, name) in
         std::iter::once((MEESEEKS, "Meeseeks")).chain(CHARACTERS.iter().copied().enumerate())
     {
-        let chosen = appearance.character == i;
+        let chosen = selected == i;
         let mut face = appearance;
         face.select(i);
         gallery = gallery.child(
@@ -310,6 +319,10 @@ pub fn settings(s: &Chat, l: Layout) -> El {
             s.set_notifications(!s.latest.notifications)
         })
         .key("notifications");
+        let selected = s.appearance();
+        let finish = s.gallery.visible(s.images.as_ref(), selected);
+        let mut preview = finish.unwrap_or(selected);
+        preview.select(selected.character);
         pane = pane
             .child(
                 row()
@@ -317,7 +330,7 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                     .center_y()
                     .self_center()
                     .child(avatar(
-                        s.appearance(),
+                        preview,
                         s.images.as_ref(),
                         Mode::Idle,
                         "chosen",
@@ -333,7 +346,7 @@ pub fn settings(s: &Chat, l: Layout) -> El {
             )
             .child(materials(s, t))
             .child(colors(s, t))
-            .child(faces(s, t, width))
+            .child(faces(s, l, width, finish))
             .child(el().h(1.).w_full().fill(t.line))
             .child(
                 row()
