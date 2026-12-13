@@ -8,6 +8,24 @@ A skill is a set of reviewed instructions. Each edition has a source, ID, exact 
 | `decision-brief` | Explain a choice, its evidence and the strongest reason to choose differently. |
 | `table-check` | Check supplied rows, units, totals and missing values. |
 
+## Ask your main agent
+
+Try one change per message. For a new profile, create Sales first. Use the exact displayed agent name. These examples refer to a built-in edition.
+
+- “Install the quote-comparison skill for Sales in the Pricing group.”
+- “Disable quote comparison for Sales.”
+- “Enable quote comparison for Sales.”
+- “Assign quote comparison to Sales under Purchasing.”
+- “Remove quote comparison from Sales.”
+
+“Install table check” installs it in the shared library. “Add table check to Sales” installs and assigns it in General. Use “Uninstall table check” only after removing every assignment. For a separately reviewed edition, include an exact version and group, for example “Assign shipping v1.0.0 to Sales under Delivery.” Keep group spelling and capitalization. If Core cannot verify one clear change, use a shorter request or the owner controls.
+
+In Sales’ chat, ask it to use its quote comparison skill on two offers. It can list only enabled assignments with all required approvals. It loads the exact version on demand. The main agent can manage Sales’ assignments without reading Sales’ private feeds. Management follows the main role. A scheduled task, an attachment and an isolated specialist request grant no library access.
+
+The paired owner API uses [typed operations](../crates/device/src/library.rs) at context version 4 or later. A fresh text message records the policy revision known to the sending device. Older and queued messages keep their original access. A change to the roster, memory policy, installed library, assignments or connection policy expires earlier library access. Ordinary chat can still arrive. Refresh the client and send a new message to use the new policy.
+
+Revocation stops future reads. Earlier answers and material already sent to a model can remain in conversation history. Removing an assignment does not erase those records. Each turn allows twelve library calls and returns up to eight entries per page. The local catalog, policy checks and file lookups use no model. Reading instructions and interpreting a lookup in chat consumes model context.
+
 ## Manage the library from the terminal
 
 Run `meeseeks skills list` on the Core host. The JSON contains `catalog` and `snapshot`. Use `snapshot.revision` as the expected revision. Find the target ID with `meeseeks agents`.

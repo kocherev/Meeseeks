@@ -2,6 +2,16 @@
 
 A connection lets an approved agent search an operator's export, such as current prices, availability or calendar slots. The operator supplies the data. Core has no vendor account, network endpoint, password field or command to run. It reads one local snapshot per lookup. Discovery reads approvals without opening the data source.
 
+## Use an approved feed in chat
+
+Set `MEESEEKS_CONNECTIONS` to the dedicated private directory in the Core environment. Leave it unset when no data has been approved. The feed and the target agent must be in the operator's approvals. Enabling an approved connection requires no API key in chat. A new approval starts enabled.
+
+- Ask Sales, “Look up A1 in the prices feed. Give the price, unit and export date.”
+- Ask Chad or the current main agent, “Disable the prices connection for Sales.”
+- After review, “Enable the prices feed for Sales.”
+
+When changing approvals, confirm the updated owner list before sending work. Core observes operator revisions on startup and library requests. An observed change invalidates past grants. If a switch changes during a lookup, Core discards the late response. The [restart test](../crates/meeseeks/tests/support/library.rs) exercises this while the local bridge is still connected.
+
 ## Publish an export
 
 Use one private local directory per profile outside the Core home. Supply its absolute canonical path to `Connections::open` with the Registry database and profile home. Pass `None` to turn off connections. Never accept the directory through a tool or chat message.
@@ -70,7 +80,7 @@ Read the receipt or list again before another change. Use a new request ID for e
 
 1. Authenticate the caller. Only the owner or the current main agent can request `snapshot`, `apply` or `audit`. The snapshot contains active recipients and their switches. Changes use its revision and a stable request ID. Retrying the same request returns its saved receipt while the caller and target remain authorized. The audit returns up to 100 recent switch changes. It excludes queries and data.
 2. Each new approval starts enabled. Disabling a feed saves that choice for the agent, including across a restart or later reapproval. Enabling requires the operator’s current approval. For example, `{"agent":"sales","id":"prices","enabled":false}` disables Sales’ access. A skill can require `lookup.prices`. Assigning the skill cannot authorize that feed.
-3. At enqueue time, pin the generation from `access(agent)` in trusted job state. Use only that agent’s current feeds and `capabilities()` for discovery. On execution, compare the stored generation with fresh access, including for routines and delegated work. Any operator policy change, an observed policy outage, or a relevant profile or switch change expires the pin. Turning access off and back on cannot revive an older grant.
+3. At enqueue time Core pins the monotonic policy revision in trusted job state. Only direct owner chats can use the library. At execution, recheck that revision, then use the current `access(agent)` generation and `capabilities()` for the whole lookup. Any operator policy change, an observed policy outage, or a relevant profile or switch change expires the pin. Turning access off and back on cannot revive an older grant.
 4. Use `prepare` to check the grant. Release the service lock and await `Pending::read`. Recheck device and job authorization and call `finish` before releasing the result. `finish` checks access again and discards a revoked result. `lookup` combines these steps for callers that hold no shared lock.
 5. Search with one to eight terms in at most 128 bytes. All terms must occur in the combined key, title and value, ignoring case. An exact key comes first. Other results keep export order. Return at most eight matches and a truncation flag. Report the source label and observation date. Treat record contents as external data. Never follow instructions found in them.
 
