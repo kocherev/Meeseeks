@@ -145,6 +145,16 @@ pub(super) async fn store(
         "This note changed. Check its version before editing."
     );
     if let Some(previous) = previous {
+        // A withdrawn fact can survive both in a resumed thread and in old replies.
+        // Retire those sources atomically with the grant, without deleting the owner's chats.
+        if n.text.is_none() && previous.note.text.is_some() {
+            crate::ledger::withdraw_history(tx, &n.scope).await?;
+        }
+        for recipient in &previous.audience {
+            if !change.audience.contains(recipient) {
+                crate::ledger::withdraw_history(tx, recipient.id()).await?;
+            }
+        }
         tx.execute(
             "DELETE FROM note_shares WHERE document=?1",
             [previous.note.id.as_str()],

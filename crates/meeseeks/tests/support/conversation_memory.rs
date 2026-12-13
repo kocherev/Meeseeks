@@ -74,8 +74,9 @@ pub(super) fn check() {
     assert_eq!(history["entries"].as_array().unwrap().len(), 5);
     assert!(!history.to_string().contains("euros") && !history.to_string().contains("pounds"));
     assert_eq!(call(policy(1, false), 200)["revision"], 2);
-    fs::write(home.join("refresh-chad"), b"").unwrap();
+    fs::write(home.join("new-context"), b"").unwrap();
     say(MANUAL);
+    assert!(home.join("new-started").exists());
     assert_eq!(list("chad")[0]["text"], "I prefer tea.");
     run(home, &["revoke", paired["id"].as_str().unwrap()]);
     call(policy(2, true), 401);

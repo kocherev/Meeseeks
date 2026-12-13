@@ -29,6 +29,7 @@ pub struct State {
     pub runtime_home: Option<PathBuf>,
     pub instructions: String,
     pub thread_id: Option<String>,
+    pub context_revision: i64,
     policy: Option<String>,
     pub(crate) db: turso::Connection,
 }
@@ -180,11 +181,15 @@ impl Profile {
         } else {
             None
         };
+        meeseeks::ledger::install_history_limits(&db).await?;
         // Preserve the original Codex account and binding when opening a single-agent profile.
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS agent_threads (
                 agent TEXT PRIMARY KEY NOT NULL,
                 thread_id TEXT NOT NULL UNIQUE CHECK (length(thread_id) > 0)
+             );
+             CREATE TABLE IF NOT EXISTS thread_boundaries (
+                 thread_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0)
              );
              CREATE TABLE IF NOT EXISTS thread_policy (
                 thread_id TEXT PRIMARY KEY NOT NULL,
@@ -230,7 +235,8 @@ impl Profile {
             .registry
             .soul(agent, Some(identity.soul_revision))
             .await?;
-        let (thread_id, policy) = State::binding(&self.db, agent).await?;
+        let context_revision = meeseeks::ledger::context_revision(&self.db, agent).await?;
+        let (thread_id, policy) = State::binding(&self.db, agent, context_revision).await?;
         Ok(State {
             agent,
             identity: identity.clone(),
@@ -240,6 +246,7 @@ impl Profile {
             runtime_home: self.runtime_home.clone(),
             instructions: soul.text,
             thread_id,
+            context_revision,
             policy,
             db: self.db.clone(),
         })
@@ -314,11 +321,19 @@ impl State {
     async fn binding(
         db: &turso::Connection,
         agent: Agent,
+        revision: i64,
     ) -> Result<(Option<String>, Option<String>)> {
-        let row=db.query(
-            "SELECT a.thread_id,p.digest FROM agent_threads a LEFT JOIN thread_policy p ON a.thread_id=p.thread_id WHERE a.agent=?1",
-            [agent.id()]
-        ).await?.next().await?;
+        let row = db
+            .query(
+                "SELECT a.thread_id,p.digest FROM agent_threads a
+            LEFT JOIN thread_policy p ON a.thread_id=p.thread_id
+            LEFT JOIN thread_boundaries b ON a.thread_id=b.thread_id
+            WHERE a.agent=?1 AND coalesce(b.revision,0)=?2",
+                (agent.id(), revision),
+            )
+            .await?
+            .next()
+            .await?;
         match row {
             Some(row) => Ok((Some(row.get(0)?), row.get(1)?)),
             None => Ok((None, None)),
@@ -331,10 +346,21 @@ impl State {
 
     pub async fn remember(&mut self, id: &str, policy: &str) -> Result<()> {
         let tx = self.db.unchecked_transaction().await?;
+        if meeseeks::ledger::context_revision(&tx, self.agent).await? != self.context_revision {
+            tx.rollback().await?;
+            anyhow::bail!("Context changed while the conversation was opening.");
+        }
         if self.thread_id.is_none() {
+            // A withdrawal rotates the provider context. The local conversation stays intact.
             tx.execute(
-                "INSERT INTO agent_threads(agent,thread_id) VALUES (?1,?2)",
+                "INSERT INTO agent_threads(agent,thread_id) VALUES (?1,?2)
+                 ON CONFLICT(agent) DO UPDATE SET thread_id=excluded.thread_id",
                 [self.agent.id(), id],
+            )
+            .await?;
+            tx.execute(
+                "INSERT INTO thread_boundaries(thread_id,revision) VALUES(?1,?2)",
+                (id, self.context_revision),
             )
             .await?;
         }
@@ -357,6 +383,53 @@ mod tests {
     use super::*;
     use std::fs::TryLockError;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn withdrawn_history_cannot_reopen_a_warm_or_legacy_binding() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let home = dir.path().canonicalize()?;
+        let original = Profile::open(&home).await?;
+        let mut state = original.main().await?;
+        state.remember("before", "policy").await?;
+        original
+            .db
+            .execute("INSERT INTO bot VALUES('chief-of-staff','before')", ())
+            .await?;
+        assert_eq!(original.main().await?.thread_id.as_deref(), Some("before"));
+        let mut notes = meeseeks::memory::Notebook::open(original.db.clone()).await?;
+        notes.set("chad", "label", 0, Some("Blue")).await?;
+        notes.set("chad", "label", 1, None).await?;
+        drop(notes);
+        assert!(original.main().await?.thread_id.is_none());
+        assert!(state.remember("before", "new policy").await.is_err());
+        drop(state);
+        drop(original);
+        let reopened = Profile::open(&home).await?;
+        let mut fresh = reopened.main().await?;
+        assert!(fresh.thread_id.is_none());
+        fresh.remember("after", "updated").await?;
+        assert_eq!(reopened.main().await?.thread_id.as_deref(), Some("after"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn standalone_retirement_rotates_a_thread_without_any_ledger_jobs() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let home = dir.path().canonicalize()?;
+        let profile = Profile::open(&home).await?;
+        let mut notes = meeseeks::memory::Notebook::open(profile.db.clone()).await?;
+        let mut first = profile.main().await?;
+        first.remember("first", "policy").await?;
+        for (scope, thread) in [("company", "second"), ("chad", "third")] {
+            notes.set(scope, "label", 0, Some("Blue")).await?;
+            notes.set(scope, "label", 1, None).await?;
+            let mut next = profile.main().await?;
+            assert!(next.thread_id.is_none(), "Stale binding for {scope}");
+            next.remember(thread, "policy").await?;
+        }
+        assert_eq!(profile.main().await?.thread_id.as_deref(), Some("third"));
+        Ok(())
+    }
 
     #[test]
     fn only_the_last_profile_owner_releases_the_lock() -> Result<()> {

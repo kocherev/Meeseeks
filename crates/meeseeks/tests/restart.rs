@@ -217,7 +217,10 @@ fn server() {
         format!("sends-{key}")
     };
     let ephemeral = params["ephemeral"] == true;
-    let thread = if ephemeral {
+    let after_forget = home.join("new-context").exists() && key == "chad";
+    let thread = if after_forget {
+        "thread-new"
+    } else if ephemeral {
         "thread-review"
     } else if custom {
         custom_thread.as_str()
@@ -242,6 +245,10 @@ fn server() {
                     .unwrap()
                     .contains("Private chat canary")
             );
+        } else if after_forget && !home.join("new-started").exists() {
+            assert_eq!(opening["method"], "thread/start");
+            assert!(params["threadId"].is_null());
+            std::fs::write(home.join("new-started"), b"").unwrap();
         } else if std::fs::read_to_string(home.join(&log))
             .is_ok_and(|log| log.is_empty() || log.lines().any(|s| s != "selection"))
         {

@@ -76,6 +76,7 @@ impl Notebook {
              );",
         )
         .await?;
+        crate::ledger::install_history_limits(&db).await?;
         history::initialize(&db).await?;
         Ok(Self { db })
     }

@@ -190,7 +190,7 @@ impl Service {
             ),
             _ => None,
         };
-        let (origin, key) = match caller {
+        let (mut origin, key) = match caller {
             Caller::Chat(job, grant) => (
                 edit.source(job, grant, recipient)?,
                 format!("chat.{}", job.id),
@@ -222,6 +222,15 @@ impl Service {
                 )
             }
         };
+        if let Some(job) = origin.job {
+            origin.at_ms = store
+                .ledger
+                .job_time(job)
+                .await?
+                .context("Missing memory source time.")?
+                .checked_mul(1000)
+                .context("Invalid source time.")?;
+        }
         let result = store
             .notes
             .apply(
@@ -247,12 +256,45 @@ impl Service {
                 return Err(error);
             }
         };
+        let confirmation = match edit.action {
+            Action::Forget {} => Some(
+                "I forgot that saved memory. Your chat history and backups stay intact. Earlier messages in this conversation are no longer used as context.",
+            ),
+            Action::Undo {} => Some(
+                "I undid the last memory change. Earlier messages in this conversation are no longer used as context.",
+            ),
+            _ => None,
+        };
+        store.protect_memory(origin.job.zip(confirmation)).await?;
         self.changed.send_replace(());
         Ok(json!({"saved":true,"receipt":receipt,"automatic":origin.capture_revision.is_some()}))
     }
 }
 
 impl Store {
+    pub(in crate::local::service) fn memory_scope(&self, scope: &str) -> Result<()> {
+        if scope != "company" {
+            self.active_profile(scope.parse()?)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::local::service) async fn protect_memory(
+        &mut self,
+        confirmation: Option<(i64, &'static str)>,
+    ) -> Result<()> {
+        for (agent, active) in &mut self.active {
+            if self.ledger.context_revision(*agent).await? != active.context_revision {
+                active.withdraw(
+                    confirmation
+                        .filter(|(id, _)| *id == active.id)
+                        .map(|(_, text)| text),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::local::service) fn active_profile(
         &self,
         agent: Agent,

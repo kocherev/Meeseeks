@@ -700,7 +700,9 @@ impl Service {
                     version,
                     text,
                 } => {
+                    store.memory_scope(scope)?;
                     let note = store.notes.set(scope, key, *version, Some(text)).await?;
+                    store.protect_memory(None).await?;
                     return Ok(json!({"scope":scope, "key":key, "revision":note.revision}));
                 }
                 Request::MemoryRetire {
@@ -708,7 +710,9 @@ impl Service {
                     key,
                     version,
                 } => {
+                    store.memory_scope(scope)?;
                     let note = store.notes.set(scope, key, *version, None).await?;
+                    store.protect_memory(None).await?;
                     return Ok(
                         json!({"scope":scope, "key":key, "revision":note.revision, "retired":true}),
                     );
@@ -722,21 +726,20 @@ impl Service {
                     return self.index_note(scope, key, *version).await;
                 }
                 Request::MemorySearch { agent, question } => {
+                    store.active_profile(*agent)?;
                     drop(store);
                     let lookup = self.lookup(*agent, question, None).await?;
-                    let notes = self
-                        .store
-                        .lock()
-                        .await
-                        .notes
-                        .search(*agent, question, &lookup.hits)
-                        .await?;
+                    let store = self.store.lock().await;
+                    store.active_profile(*agent)?;
+                    let notes = store.notes.search(*agent, question, &lookup.hits).await?;
                     return Ok(json!({"notes": notes, "source":lookup.source}));
                 }
                 Request::MemoryList { scope } => {
+                    store.memory_scope(scope)?;
                     return Ok(serde_json::to_value(store.notes.list(scope).await?)?);
                 }
                 Request::MemoryRecall { agent, question } => {
+                    store.active_profile(*agent)?;
                     return Ok(serde_json::to_value(
                         store.notes.recall(*agent, question).await?,
                     )?);
@@ -827,8 +830,12 @@ impl Service {
             let identity = store.roster.profile(agent).context("Missing agent.")?;
             let main = store.roster.main == agent;
             let automatic_memory = store.policies.get(&agent).is_some_and(|p| p.enabled);
+            let context_revision = store.ledger.context_revision(agent).await?;
             if loaded.as_ref().is_some_and(|s| {
-                s.identity != *identity || s.main != main || s.automatic_memory != automatic_memory
+                s.identity != *identity
+                    || s.main != main
+                    || s.automatic_memory != automatic_memory
+                    || s.context_revision != context_revision
             }) {
                 drop(store);
                 loaded = None;
@@ -874,7 +881,7 @@ impl Service {
             } else {
                 None
             };
-            let (mut active, cancel) = Active::start(job.id);
+            let (mut active, cancel) = Active::start(job.id, context_revision);
             active.task_device = task.as_ref().and_then(|task| task.device.clone());
             if task.is_some() || meeseeks_device::recall::question(&job.prompt).is_some() {
                 active.withhold();
@@ -939,7 +946,16 @@ impl Service {
                 }
             };
             let mut store = self.store.lock().await;
-            if status == "complete"
+            if store.ledger.context_revision(agent).await? != state.context_revision {
+                // A completed provider turn can race a withdrawal. Never publish its stale text.
+                if let Some(message) = store.active.get(&agent).and_then(|a| a.withdrawal) {
+                    status = "complete";
+                    output = message.into();
+                } else {
+                    status = "failed";
+                    output = "The available memory changed during this request. Ask again to use the current information.".into();
+                }
+            } else if status == "complete"
                 && let Some(selection) = selected
             {
                 if let Some(reply) = selection.answer(&store.notes, &output).await? {
