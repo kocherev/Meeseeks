@@ -456,3 +456,26 @@ fn an_owner_can_correct_a_fact_without_dropping_the_account_name() {
         );
     }
 }
+
+#[test]
+fn temporary_discounts_do_not_replace_the_standing_price() {
+    for ending in [
+        "for a week",
+        "for two months",
+        "for 3 days",
+        "as a one-time discount",
+        "as a one time concession",
+        "only during the promotion",
+    ] {
+        check(
+            Decision,
+            &format!("We've decided to charge $500 for onboarding {ending}."),
+            false,
+        );
+    }
+    check(
+        Decision,
+        "We've decided to charge $500 for a one-time onboarding fee.",
+        true,
+    );
+}

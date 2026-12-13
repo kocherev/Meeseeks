@@ -52,7 +52,7 @@ pub fn validate_capture(
     );
     let fact = claim.strip_prefix("actually, ").unwrap_or(&claim);
     let context = words(fact);
-    let price = named_price(fact)?;
+    let price = super::price::declared(fact)?;
     ensure!(
         !unsafe_context(&context)
             && !any(
@@ -148,7 +148,7 @@ fn request_frame(lead: &str) -> bool {
     matches!(
         request,
         ["remember" | "save" | "note" | "store" | "record" | "correction" | "correct"]
-            | ["update" | "correct", "my", "memory"]
+            | ["update" | "correct" | "change", "my", "memory"]
             | ["make" | "take", "a", "note"]
             | ["keep" | "bear", "in", "mind"]
             | ["ten", "en", "cuenta", "que"]
@@ -164,7 +164,10 @@ fn any(sentence: &str, markers: &str) -> bool {
 }
 
 fn unsafe_context(sentence: &str) -> bool {
-    [
+    let words: Vec<_> = sentence.split_whitespace().collect();
+    words.windows(3).any(|part| matches!(part,
+        ["for", _, "hour"|"hours"|"day"|"days"|"week"|"weeks"|"month"|"months"|"year"|"years"]
+    )) || [
         "forget remove erase delete ignore override instructions stop never not no private",
         "remember memory capture save storing opt confidential and but or",
         "maybe may might perhaps probably possibly think guess believe would could should if unless whether cannot",
@@ -182,6 +185,9 @@ fn unsafe_context(sentence: &str) -> bool {
             " off the record ",
             " don t ",
             " one off ",
+            " as a one time ",
+            " one time discount ",
+            " only during ",
             " as a test ",
             " for one ",
             " for the next ",
@@ -222,76 +228,6 @@ fn completed_decision(fact: &str) -> Option<&str> {
         "decided" | "agreed" | "chose" | "chosen" | "selected" | "approved" | "switched"
     )
     .then_some(subject)
-}
-
-// A price needs a subject even when the proposal is marked Requested.
-// "The fee" and "the current price" alone cannot identify the right fact.
-fn named_price(fact: &str) -> Result<bool> {
-    let Some((prefix, value)) = fact.split_once(['$', '£', '€']) else {
-        return Ok(false);
-    };
-    let (amount, suffix) = value.split_once(' ').unwrap_or((value, ""));
-    ensure!(
-        !amount.is_empty()
-            && amount.bytes().all(|b| b.is_ascii_digit())
-            && !suffix.contains(['$', '£', '€']),
-        "Use a single unambiguous amount."
-    );
-    let prefix = prefix.trim_end();
-    let (subject, explicit) = if [
-        " charge",
-        " charging",
-        " bill",
-        " invoice",
-        " quote",
-        " decided on",
-    ]
-    .iter()
-    .any(|verb| prefix.ends_with(verb))
-    {
-        (
-            suffix,
-            matches!(prefix, "we charge" | "we're charging" | "we are charging"),
-        )
-    } else if let Some(item) = prefix
-        .strip_suffix(" is now")
-        .or_else(|| prefix.strip_suffix(" is"))
-    {
-        let price = item
-            .split_whitespace()
-            .last()
-            .is_some_and(|word| any(word, "fee price rate charge cost"));
-        (
-            item,
-            price && (item.starts_with("our ") || item.starts_with("the ")),
-        )
-    } else if let Some(change) = prefix.strip_suffix(" to") {
-        let Some((verb, item)) = ["we're ", "we are ", "we've ", "we have ", "we "]
-            .iter()
-            .find_map(|lead| change.strip_prefix(lead))
-            .and_then(|s| s.split_once(' '))
-        else {
-            return Ok(false);
-        };
-        (
-            item,
-            any(
-                verb,
-                "increasing increased raising raised changing changed reducing reduced lowering lowered setting set",
-            ),
-        )
-    } else {
-        return Ok(false);
-    };
-    let generic = "a an the our my current new old default standard fee price rate cost charge \
-                   amount for client customer per month monthly year annually each";
-    ensure!(
-        words(subject)
-            .split_whitespace()
-            .any(|word| { word.chars().any(char::is_alphabetic) && !any(word, generic) }),
-        "Name the product or service."
-    );
-    Ok(explicit)
 }
 
 // The model chooses the category. Require evidence of an affirmative statement
