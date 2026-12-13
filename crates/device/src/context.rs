@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 pub const HISTORY: u8 = 2;
 pub const DELEGATION: u8 = 3;
 pub const CAPABILITIES: u8 = 4;
-pub const VERSION: u8 = CAPABILITIES;
+pub const COMPUTER: u8 = 5;
+pub const VERSION: u8 = COMPUTER;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Policy {

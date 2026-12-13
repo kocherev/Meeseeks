@@ -38,7 +38,7 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         grant,
         Grant {
-            version: 4,
+            version: 5,
             roster_revision: None,
             capability_revision: Some(3),
             capture_revision: Some(2)
@@ -61,7 +61,7 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         settings.grant(id),
         Some(Grant {
-            version: 4,
+            version: 5,
             roster_revision: None,
             capability_revision: Some(3),
             capture_revision: None
@@ -756,5 +756,32 @@ async fn memory_pages_are_ephemeral_and_a_conflict_preserves_the_owner_request()
         assert_eq!(reply.agent,Agent::Chad);
         assert!(matches!(reply.result,Err(OwnerError::Conflict)));
     }).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_library_access_cannot_become_a_computer_grant() -> Result<()> {
+    let mut server = Server::start().await?;
+    server.reply.lock().unwrap()["context"]["version"] = json!(4);
+    let device = server.device().await?;
+    device.sync(false).await?;
+    device.queue("Check the price").await?;
+    drop(device);
+    server.reply.lock().unwrap()["context"]["version"] = json!(5);
+    let device = server.device().await?;
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(sent[0]["context"]["version"], 4);
+    assert_eq!(sent[0]["context"]["capability_revision"], 3);
+    device
+        .enqueue_for(Agent::Sales, "Use your computer", None)
+        .await?;
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(
+        sent[0]["context"],
+        json!({"version":5,"capability_revision":3})
+    );
+    assert!(sent[0].get("agent_tools").is_none());
     Ok(())
 }

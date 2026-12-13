@@ -89,11 +89,11 @@ impl Snapshot {
     }
 
     pub fn supports_library(&self) -> bool {
-        self.supports_context(4)
+        self.supports_context(crate::context::CAPABILITIES)
     }
 
     pub fn supports_computer(&self) -> bool {
-        self.supports_context(5)
+        self.supports_context(crate::context::COMPUTER)
     }
 
     /// A cold-start tap can arrive before the current APNs registration is ready.
