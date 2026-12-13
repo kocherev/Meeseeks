@@ -498,6 +498,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cronp"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc5ce48e8069c1fb23161c335738ecc96ccdf296761324ad5c2c8719e40a0025"
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1542,6 +1548,7 @@ version = "0.0.8"
 dependencies = [
  "anyhow",
  "axum",
+ "cronp",
  "hyper",
  "hyper-util",
  "jiff 0.2.43",
