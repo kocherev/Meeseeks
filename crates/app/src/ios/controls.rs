@@ -369,7 +369,15 @@ impl Draft {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Search,
+    Invitation,
+    AgentName,
+}
+
 struct SingleLine {
+    field: Field,
     panel: Retained<UIVisualEffectView>,
     text: Retained<UITextField>,
     pair: Option<Retained<UIButton>>,
@@ -424,7 +432,8 @@ fn secure_entry(text: &UITextField) -> Option<bool> {
 
 // UITextInputTraits setters are optional. UIKit can forward them without exposing
 // a method on UITextField that objc2 can verify. Leave unsupported keyboard hints alone.
-fn configure_field(text: &UITextField, secure: bool) -> bool {
+fn configure_field(text: &UITextField, field: Field) -> bool {
+    let secure = field == Field::Invitation;
     let class = text.class();
     if secure && secure_entry(text) != Some(true) {
         return false;
@@ -449,27 +458,27 @@ fn configure_field(text: &UITextField, secure: bool) -> bool {
         text.setSmartInsertDeleteType(UITextSmartInsertDeleteType::No);
     }
     if accepts(sel!(setReturnKeyType:)) {
-        text.setReturnKeyType(if secure {
-            UIReturnKeyType::Go
-        } else {
-            UIReturnKeyType::Search
+        text.setReturnKeyType(match field {
+            Field::Invitation => UIReturnKeyType::Go,
+            Field::AgentName => UIReturnKeyType::Done,
+            Field::Search => UIReturnKeyType::Search,
         });
     }
     true
 }
 
 impl SingleLine {
-    fn new(mtm: MainThreadMarker, secure: bool) -> Self {
+    fn new(mtm: MainThreadMarker, field: Field) -> Self {
         let panel = glass(mtm, 25.);
         let text = UITextField::new(mtm);
         text.setFont(Some(&body_font()));
         text.setAdjustsFontForContentSizeCategory(true);
-        let ready = configure_field(&text, secure);
+        let ready = configure_field(&text, field);
         text.setEnabled(ready);
         text.setClearButtonMode(UITextFieldViewMode::WhileEditing);
         let content = panel.contentView();
         content.addSubview(&text);
-        let pair = secure.then(|| {
+        let pair = (field == Field::Invitation).then(|| {
             disc(
                 mtm,
                 "pair",
@@ -485,6 +494,7 @@ impl SingleLine {
             panel,
             text,
             pair,
+            field,
             ready,
         }
     }
@@ -517,8 +527,14 @@ impl SingleLine {
             button.setEnabled(value.is_some_and(|text| !text.is_empty()));
         } else if self.text.markedTextRange().is_none() {
             let query = value.map(|text| text.to_string()).unwrap_or_default();
+            let field = self.field;
             update(move |chat, tx| {
-                if chat.page == Page::Search && chat.query.text != query {
+                if field == Field::AgentName && chat.board.naming {
+                    chat.board.name = TextEdit::new(query);
+                } else if field == Field::Search
+                    && chat.page == Page::Search
+                    && chat.query.text != query
+                {
                     chat.query = TextEdit::new(query);
                     chat.query_changed(tx);
                 }
@@ -553,8 +569,11 @@ impl SingleLine {
             });
         } else {
             self.changed();
-            update(|chat, _| {
-                if chat.page == Page::Search {
+            let field = self.field;
+            update(move |chat, tx| {
+                if field == Field::AgentName {
+                    chat.create_bot(tx);
+                } else if chat.page == Page::Search {
                     chat.search_history();
                 }
             });
@@ -728,14 +747,15 @@ impl Control {
     ) -> Self {
         let host = UIView::new(mtm);
         let item = match model {
-            Model::Button { .. } => Item::Action(
+            Model::Profile(_) | Model::Button { .. } => Item::Action(
                 UIButton::buttonWithType(UIButtonType::System, mtm),
                 action.expect("button action"),
             ),
             Model::Switch(_) => Item::Toggle(UISwitch::new(mtm), action.expect("switch action")),
             Model::Draft(model) => Item::Message(Draft::new(mtm, model.origin)),
-            Model::Search(_) => Item::Single(SingleLine::new(mtm, false)),
-            Model::Invitation { .. } => Item::Single(SingleLine::new(mtm, true)),
+            Model::AgentName => Item::Single(SingleLine::new(mtm, Field::AgentName)),
+            Model::Search(_) => Item::Single(SingleLine::new(mtm, Field::Search)),
+            Model::Invitation { .. } => Item::Single(SingleLine::new(mtm, Field::Invitation)),
         };
         let target = Target::new(mtm, item);
         target.connect();
@@ -880,6 +900,13 @@ impl Control {
                 button.setConfiguration(Some(&config));
                 button.setEnabled(*enabled);
             }
+            (Item::Action(button, _), Model::Profile(name)) => {
+                label(mtm, button, self.key, name);
+                let config = UIButtonConfiguration::plainButtonConfiguration(mtm);
+                config.setBaseForegroundColor(Some(&UIColor::labelColor()));
+                config.setCornerStyle(UIButtonConfigurationCornerStyle::Large);
+                button.setConfiguration(Some(&config));
+            }
             (Item::Toggle(toggle, _), Model::Switch(enabled)) => {
                 label(mtm, toggle, self.key, "Notifications");
                 toggle.sizeToFit();
@@ -889,6 +916,12 @@ impl Control {
                 }
             }
             (Item::Message(editor), Model::Draft(model)) => editor.apply(mtm, model),
+            (Item::Single(field), Model::AgentName) => {
+                field.layout(mtm, bounds.size, self.key, "Agent name", true);
+                if first {
+                    field.text.becomeFirstResponder();
+                }
+            }
             (Item::Single(field), Model::Search(query)) => {
                 field.layout(mtm, bounds.size, self.key, "Search messages", true);
                 if first {

@@ -117,11 +117,15 @@ impl Chat {
     }
 
     pub fn appearance(&self) -> Appearance {
-        self.look(self.latest.agent)
+        self.bot().look(self)
     }
 
     pub fn change_appearance(&mut self, update: impl FnOnce(&mut Appearance)) {
         if self.blocked() || self.page != Page::Settings {
+            return;
+        }
+        if let Some(i) = self.board.active {
+            update(&mut self.board.locals[i].look);
             return;
         }
         let agent = self.latest.agent;
@@ -327,8 +331,20 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                     .child(
                         col()
                             .gap(2.)
-                            .child(text(s.latest.agent.name()).font(l.heading()).color(t.ink))
-                            .child(text(s.latest.agent.role()).font(l.body).color(t.ink_soft)),
+                            .child(
+                                text(s.bot().name(s).to_owned())
+                                    .font(l.heading())
+                                    .color(t.ink),
+                            )
+                            .child(
+                                text(if s.board.active.is_some() {
+                                    "Local preview"
+                                } else {
+                                    s.latest.agent.role()
+                                })
+                                .font(l.body)
+                                .color(t.ink_soft),
+                            ),
                     ),
             )
             .child(materials(s, t))

@@ -1,7 +1,7 @@
 use crate::{character::avatar, chat::Chat, view::Layout};
 use meeseeks_device::Agent;
 use meeseeks_studio::Mode;
-use rune::{Current, El, ScrollSpec, col, row, text};
+use rune::{Current, El, col, row, text};
 
 /// The caller has already removed both safe areas, including any status rail.
 pub fn sidebar_width(usable_width: f32, ios: bool) -> Option<f32> {
@@ -10,7 +10,7 @@ pub fn sidebar_width(usable_width: f32, ios: bool) -> Option<f32> {
     let preferred: f32 = if ios {
         320.
     } else {
-        (usable_width * 0.25).round().clamp(196., 300.)
+        (usable_width * 0.26).round().clamp(218., 300.)
     };
     (usable_width >= 700.).then(|| preferred.min(usable_width - DIVIDER - MIN_CHAT))
 }
@@ -60,16 +60,67 @@ pub fn activity_label(mode: Mode) -> Option<&'static str> {
     }
 }
 
+mod board;
+pub(crate) use board::{Board, Bot};
+
+const CHEVRON: rune::Icon = rune::Icon::svg(
+    "agent-chevron",
+    r#"<svg viewBox="0 0 24 24"><path d="M9 4l8 8-8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+
 pub fn roster(s: &Chat, l: Layout, split: bool, width: f32) -> El {
-    let tiles = Agent::ALL
+    let inset = if split { 10. } else { 16. };
+    let gap = if split { 7. } else { 10. };
+    let card_width = (width - inset * 2. - gap) / 2.;
+    let pinned: Vec<_> = s
+        .board
+        .pinned
+        .iter()
+        .copied()
+        .filter(|id| id.available(s))
+        .collect();
+    let others = Agent::ALL
         .into_iter()
-        .filter(|agent| s.available(*agent))
-        .map(|agent| tile(s, l, split, width, agent));
-    let entries = if split {
-        col().w_full().gap(4.)
-    } else {
-        row().w_full().flex_wrap().gap(10.)
+        .map(Bot::Connected)
+        .chain((0..s.board.locals.len()).map(Bot::Local))
+        .filter(|id| id.available(s) && !pinned.contains(id));
+    let heading = rune::TextStyle {
+        size: l.body.size * if split { 1.18 } else { 1.32 },
+        weight: 540.,
+        line_height: l.body.line_height * 1.4,
+        ..l.body
     };
+    let mut cards = col().key("pinned").w_full().shrink_by(0.).gap(gap).child(
+        text("Agents")
+            .font(heading)
+            .color(l.t.ink)
+            .pl(4.)
+            .py(if split { 6. } else { 12. }),
+    );
+    if pinned.is_empty() {
+        cards = cards.child(empty_zone(l, "Drag here to pin"));
+    }
+    for pair in pinned.chunks(2) {
+        cards = cards.child(
+            row()
+                .w_full()
+                .gap(gap)
+                .children(pair.iter().map(|&id| entry(s, l, id, Some(card_width)))),
+        );
+    }
+    let mut rows = col().key("unpinned").w_full().shrink_by(0.).grow(1.).child(
+        text("Unpinned")
+            .font(l.label)
+            .color(l.t.ink_soft)
+            .pl(5.)
+            .pt(if split { 18. } else { 24. })
+            .pb(5.),
+    );
+    let mut others = others.peekable();
+    if others.peek().is_none() {
+        rows = rows.child(empty_zone(l, "Drag here to unpin"));
+    }
+    rows = rows.children(others.map(|id| entry(s, l, id, None)));
     col()
         .key("roster")
         .role("navigation")
@@ -77,77 +128,160 @@ pub fn roster(s: &Chat, l: Layout, split: bool, width: f32) -> El {
         .w(width)
         .grow(1.)
         .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .px(if split { 10. } else { 16. })
-        .pt(if split { 4. } else { 12. })
-        .pb(16.)
-        .child(entries.children(tiles))
+        .px(inset)
+        .pb(14.)
+        .scroll(rune::ScrollSpec::default())
+        .child(zone(s, l, cards, true))
+        .child(zone(s, l, rows, false))
 }
 
-fn tile(s: &Chat, l: Layout, split: bool, width: f32, agent: Agent) -> El {
+fn empty_zone(l: Layout, label: &str) -> El {
+    row()
+        .w_full()
+        .min_h(64.)
+        .center()
+        .radius(14.)
+        .fill(l.t.ink.alpha(0.035))
+        .child(text(label).font(l.label).color(l.t.ink_soft).wrap())
+}
+
+fn zone(s: &Chat, l: Layout, node: El, pinned: bool) -> El {
+    let node = if s
+        .board
+        .lifted
+        .is_some_and(|id| s.board.pinned.contains(&id) != pinned)
+    {
+        node.radius(16.)
+            .fill(l.t.ink.alpha(0.045))
+            .border(1., l.t.ink.alpha(0.16))
+    } else {
+        node
+    };
+    node.on_payload_drop_as(move |s: &mut Chat, id: &Bot, _, tx| s.move_bot(*id, pinned, tx))
+}
+
+fn entry(s: &Chat, l: Layout, id: Bot, width: Option<f32>) -> El {
     let t = l.t;
-    let state = mood(s, agent);
-    let side = if split { 44. } else { 64. };
-    let portrait = avatar(
-        s.look(agent),
-        s.images.as_ref(),
-        state,
-        &format!("face-{}", agent.id()),
-        side,
-        t,
-    )
+    let pinned = width.is_some();
+    let key = id.key();
+    let name = id.name(s);
+    let active = id == s.bot();
+    let look = id.look(s);
+    let state = match id {
+        Bot::Connected(a) if s.board.active.is_none() => mood(s, a),
+        _ if s.offscreen => Mode::Sleep,
+        _ if active && !s.draft.text.is_empty() => Mode::Listen,
+        _ => Mode::Idle,
+    };
+    let side = match (pinned, l.phone) {
+        (true, true) => 60.,
+        (true, false) => 46.,
+        (false, true) => 40.,
+        (false, false) => 34.,
+    };
+    let font = rune::TextStyle {
+        weight: if active { 560. } else { 450. },
+        ..l.body
+    };
+    let label = text(name.to_owned()).font(font).color(t.ink).a11y_hidden();
+    let portrait = if s.board.lifted == Some(id) {
+        rune::el()
+            .size(side, side)
+            .radius(side / 2.)
+            .fill(t.ink.alpha(0.05))
+    } else {
+        avatar(
+            look,
+            s.images.as_ref(),
+            state,
+            &format!("face-{key}"),
+            side,
+            t,
+        )
+    }
     .shrink_by(0.);
-    let name = text(agent.name()).font(l.body).color(t.ink).a11y_hidden();
-    let activity = activity_label(state);
-    let mut tile = if split {
-        let mut labels = col().w(0.).min_w(0.).grow(1.).gap(2.).child(name);
-        if activity.is_some() || l.label.size * 8. <= width - side - 46. {
-            let role = activity.unwrap_or(agent.role());
-            labels = labels.child(
-                text(role)
-                    .font(l.label)
-                    .color(t.ink_soft)
-                    .wrap()
+    let mut node = if let Some(width) = width {
+        let mut card = col()
+            .w(width)
+            .py(10.)
+            .px(if l.phone { 13. } else { 10. })
+            .gap(5.)
+            .radius(16.)
+            .fill(if active {
+                t.ink.alpha(if t.is_dark() { 0.105 } else { 0.073 })
+            } else if t.is_dark() {
+                t.ink.alpha(0.036)
+            } else {
+                rune::Color::WHITE.alpha(0.78)
+            })
+            .border(0.7, t.ink.alpha(0.045))
+            .child(portrait)
+            .child(label.w_full().truncate());
+        if !t.is_dark() {
+            card = card.shadow(1., 4., t.ink.alpha(0.035));
+        }
+        card
+    } else {
+        let mut row = row()
+            .w_full()
+            .min_h(side + 14.)
+            .center_y()
+            .gap(10.)
+            .px(6.)
+            .radius(12.)
+            .child(portrait)
+            .child(label.w(0.).grow(1.).min_w(0.).truncate())
+            .child(
+                rune::icon(&CHEVRON, 14.)
+                    .color(t.ink.alpha(0.32))
                     .a11y_hidden(),
             );
+        if active {
+            row = row.fill(t.item_highlight);
         }
-        row()
-            .w_full()
-            .center_y()
-            .px(10.)
-            .py(8.)
-            .gap(10.)
-            .radius(14.)
-            .child(portrait)
-            .child(labels)
-    } else {
-        col()
-            .w(((width - 42.) * 0.5).clamp(92., 120.))
-            .py(12.)
-            .gap(8.)
-            .items_center()
-            .radius(20.)
-            .child(portrait)
-            .child(name)
+        row
     };
-    tile = tile
-        .key(format!("agent-{}", agent.id()))
+    if let Some(activity) = activity_label(state) {
+        node = node.description_static(activity);
+    }
+    if active {
+        node = node.current(Current::Page);
+    }
+    if s.board.lifted == Some(id) {
+        node = node.fill(t.fill_press);
+    }
+    let status = if pinned { "Pinned" } else { "Unpinned" };
+    let node = node
+        .key(key)
         .role("button")
-        .label(format!("{}, {}", agent.name(), agent.role()))
+        .label(format!("{name}, {status}"))
         .focusable(true)
-        .focus_ring(2., 2., t.ring)
+        .focus_ring(2., 1., t.ring)
         .shrink_by(0.)
-        .press_scale(if t.reduced_motion { 1. } else { 0.96 })
+        .hover_fill(t.fill_hover)
         .press_fill(t.fill_press)
-        .on_press_tx(move |s: &mut Chat, tx| s.select(agent, tx));
-    if let Some(label) = activity {
-        tile = tile.description_static(label);
+        .on_press_tx(move |s: &mut Chat, tx| s.open_bot(id, tx))
+        .on_secondary_press(move |s: &mut Chat, _, tx| s.move_bot(id, !pinned, tx))
+        .drag_payload(id);
+    // On touch, let Rune move the preview without rebuilding the scroll surface.
+    if cfg!(target_os = "ios") {
+        return node
+            .drag_preview(move |s: &Chat| {
+                avatar(
+                    look,
+                    s.images.as_ref(),
+                    Mode::Idle,
+                    "lifted-character",
+                    66.,
+                    t,
+                )
+            })
+            .drag_ghost_offset(0., -12.)
+            .drag_preview_opacity(1.);
     }
-    if split && agent == s.latest.agent {
-        tile.current(Current::Page).fill(t.item_highlight)
-    } else {
-        tile.hover_fill(t.fill_hover)
-    }
+    node.drag_preview(|_: &Chat| rune::el().size(1., 1.))
+        .on_payload_drag_start(move |s: &mut Chat, _, _| s.board.lifted = Some(id))
+        .on_payload_drag_end(|s: &mut Chat, _, _| s.board.lifted = None)
 }
 
 #[cfg(test)]

@@ -13,6 +13,8 @@ Choose the narrowest match below. Read just its SKILL.md from the repository roo
 
 Follow the repository's approval and proof rules. For Rune, translate relevant interaction principles using native APIs. Keep web, Expo, Sonner and Swift recipes scoped to their actual platforms. Use Emil for motion by default and Jakub for static polish. Keep the existing design system when suggestions conflict.
 
+Reuse [conversation navigation](../../../docs/design.md#conversation-navigation) for pinned agent blocks, unpinned rows, the account circle and fixed sidebar toggle. Keep message history out of the roster. Use native iOS controls and preserve the distinction between a swipe to scroll and a hold to pick up a character. Check the `roster` and `chat` scenes, with Reduce Transparency on and off. Use the shared eased backdrop behind both chat headers and only the iOS composer. Verify the Mac thread stops above the composer, and check the iOS safe area and both transitions while scrolling.
+
 ## Select by task
 
 Emil Kowalski · author folder **emilkowalski**

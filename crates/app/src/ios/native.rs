@@ -31,6 +31,8 @@ pub(super) struct DraftModel {
 
 #[derive(PartialEq)]
 pub(super) enum Model {
+    Profile(String),
+    AgentName,
     Switch(bool),
     Button {
         label: String,
@@ -247,6 +249,23 @@ pub fn render(s: &Chat, build: impl FnOnce() -> El) -> El {
 }
 
 fn slot(key: &'static str, model: Model, action: Option<Action>) -> El {
+    slot_on(el(), key, model, action)
+}
+
+pub(crate) fn profile(node: El, label: String) -> El {
+    slot_on(
+        node.a11y_hidden(),
+        "profile",
+        Model::Profile(label),
+        Some(Chat::show_settings),
+    )
+}
+
+pub(crate) fn agent_name() -> El {
+    slot("agent-name", Model::AgentName, None)
+}
+
+fn slot_on(node: El, key: &'static str, model: Model, action: Option<Action>) -> El {
     let rect = CANVAS.with_borrow_mut(|canvas| {
         let existing = canvas.slots.iter_mut().find(|slot| {
             slot.key == key
@@ -276,7 +295,7 @@ fn slot(key: &'static str, model: Model, action: Option<Action>) -> El {
         });
         rect
     });
-    el().key(key).drawn_rect_into(&rect)
+    node.key(key).drawn_rect_into(&rect)
 }
 
 pub fn draft(

@@ -1,3 +1,4 @@
+use meeseeks_studio::Mode;
 pub(crate) mod composer;
 mod pairing;
 
@@ -10,12 +11,15 @@ use crate::{
     settings::settings,
     thread,
 };
-use meeseeks_studio::Mode;
 use rune::{Cx, El, Icon, TextStyle, Tx, col, el, row, text};
 #[cfg(not(target_os = "ios"))]
 use rune::{icon, text_input};
 use soft_glass::{Theme, icons};
 
+const SIDEBAR: Icon = Icon::svg(
+    "sidebar",
+    r#"<svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/></g></svg>"#,
+);
 const SEARCH: Icon = Icon::svg(
     "find",
     r#"<svg viewBox="0 0 24 24"><path d="M20 20l-4.8-4.8M10.5 3a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>"#,
@@ -24,9 +28,13 @@ const BACK: Icon = Icon::svg(
     "back",
     r#"<svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/></svg>"#,
 );
-const SETTINGS: Icon = Icon::svg(
-    "settings",
-    r#"<svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M10 2h4l.8 2.6 1.6.9 2.6-.6 2 3.4-1.9 2.1v3.2l1.9 2.1-2 3.4-2.6-.6-1.6.9L14 22h-4l-.8-2.6-1.6-.9-2.6.6-2-3.4 1.9-2.1v-3.2L3 8.3l2-3.4 2.6.6 1.6-.9Z"/><circle cx="12" cy="12" r="3.4"/></g></svg>"#,
+const CONFIRM: Icon = Icon::svg(
+    "confirm-agent",
+    r#"<svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>"#,
+);
+const ACCOUNT: Icon = Icon::svg(
+    "account",
+    r#"<svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c.4-3.5 3.1-5.6 7.5-5.6s7.1 2.1 7.5 5.6"/></g></svg>"#,
 );
 #[derive(Clone, Copy)]
 pub struct Layout {
@@ -39,15 +47,23 @@ pub struct Layout {
     pub label: TextStyle,
     pub opaque: bool,
     sidebar: Option<f32>,
+    collapsed: bool,
     rail: Option<Rail>,
     usable: f32,
+    pane: f32,
+    pub top: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Edge {
+    Header,
+    Dock,
 }
 
 #[derive(Clone, Copy)]
 struct Rail {
     x: f32,
     top: f32,
-    bottom: f32,
 }
 
 impl Rail {
@@ -71,16 +87,12 @@ impl Rail {
         #[cfg(target_os = "ios")]
         let top = top.max(crate::ios::status_bottom() + 12.);
         let bottom = height - bottom.max(keyboard) - 10.;
-        (bottom - top >= 104.).then_some(Self {
-            x: x - 22.,
-            top,
-            bottom,
-        })
+        (bottom - top >= 104.).then_some(Self { x: x - 22., top })
     }
 }
 
 impl Layout {
-    fn new(cx: &Cx<Chat>, paired: bool) -> Self {
+    fn new(cx: &Cx<Chat>, paired: bool, sidebar_hidden: bool) -> Self {
         let t = soft_glass::theme_for(cx);
         let (width, height) = cx.window_size();
         let safe = cx.safe_area();
@@ -94,6 +106,8 @@ impl Layout {
         } else {
             None
         };
+        let collapsed = sidebar.is_some() && sidebar_hidden && rail.is_none();
+        let sidebar = sidebar.filter(|_| !collapsed);
         let pane = usable - sidebar.map_or(0., |w| w + 1.);
         let small = phone || pane < 540.;
         let width = (pane - if small { 24. } else { 56. }).clamp(180., 740.);
@@ -107,7 +121,7 @@ impl Layout {
         let label = TextStyle {
             size: if phone { 14. } else { 13. } * scale,
             line_height: 19. * scale,
-            ..t.text_body
+            ..body
         };
         Self {
             t,
@@ -119,7 +133,10 @@ impl Layout {
             label,
             rail,
             sidebar,
+            collapsed,
             usable,
+            pane,
+            top,
             opaque: cx.system_reduced_transparency(),
         }
     }
@@ -145,15 +162,73 @@ impl Layout {
                 (1., t.bg.alpha(0.91)),
             ]
         } else {
-            [
-                (0., rune::Color::WHITE.alpha(0.88)),
-                (1., t.bg_sunken.alpha(0.79)),
-            ]
+            [(0., rune::Color::WHITE.alpha(0.91)), (1., t.bg.alpha(0.80))]
         };
         let surface = node
             .backdrop_blur(12.)
             .linear_gradient(t.glass.angle, stops);
-        t.glass_edge.iter().copied().fold(surface, El::box_shadow)
+        surface
+            .border(0.7, t.ink.alpha(if t.is_dark() { 0.10 } else { 0.055 }))
+            .shadow(
+                2.,
+                7.,
+                rune::Color::BLACK.alpha(if t.is_dark() { 0.16 } else { 0.055 }),
+            )
+    }
+
+    fn paper(self) -> rune::Color {
+        if self.t.is_dark() {
+            self.t.bg
+        } else {
+            self.t.bg.mix(rune::Color::WHITE, 0.62)
+        }
+    }
+
+    fn sidebar_color(self) -> rune::Color {
+        if self.t.is_dark() {
+            self.t.bg_sunken
+        } else {
+            self.t.bg.mix(self.t.bg_sunken, 0.27)
+        }
+    }
+
+    pub(crate) fn jump_height(self) -> f32 {
+        if cfg!(target_os = "ios") { 44. } else { 34. }
+    }
+
+    pub fn blur_dock(self) -> bool {
+        self.phone && !self.compact && !self.opaque
+    }
+
+    fn edge(self, node: El, edge: Edge) -> El {
+        if self.opaque || self.compact || (matches!(edge, Edge::Dock) && !self.blur_dock()) {
+            return node.fill(self.paper());
+        }
+        // Each clip eases only its own backdrop. The controls stay sharp, and
+        // the second pass samples the softened text instead of a sharp copy.
+        let band = |key, reach: f32, ramp: f32, sigma, tint| {
+            let (side, top, bottom, ease_top, ease_bottom) = match edge {
+                Edge::Header => (0., -self.top, -reach, 0., ramp),
+                Edge::Dock => ((self.width - self.pane) / 2., -reach, 0., ramp, 0.),
+            };
+            el().pin(Some(side), Some(top), Some(side), Some(bottom))
+                .paint_order(-1)
+                .a11y_hidden()
+                .clip_fade(0., ease_top, 0., ease_bottom)
+                .child(
+                    el().key(key)
+                        .w_full()
+                        .h_full()
+                        .backdrop_blur(sigma)
+                        .fill(self.paper().alpha(tint)),
+                )
+        };
+        let (outer, inner) = match edge {
+            Edge::Header => ("header-blur", "header-core"),
+            Edge::Dock => ("dock-blur", "dock-core"),
+        };
+        node.child(band(outer, 12., 34., 1.6, 0.10))
+            .child(band(inner, -2., 44., 4., 0.62))
     }
 
     pub fn header_height(self) -> f32 {
@@ -186,7 +261,7 @@ impl Layout {
         {
             let _ = symbol;
             let t = self.t;
-            let side = self.field_height();
+            let side = if self.phone { 44. } else { 34. };
             self.glass(
                 el().key(key)
                     .role("button")
@@ -205,12 +280,36 @@ impl Layout {
         }
     }
 
-    fn settings(self) -> El {
+    fn toggle_sidebar(self) -> El {
+        self.button(
+            "toggle-sidebar",
+            "Toggle sidebar",
+            &SIDEBAR,
+            "sidebar.left",
+            true,
+            |s, _| {
+                s.sidebar_hidden = !s.sidebar_hidden;
+            },
+        )
+    }
+
+    fn add_bot(self) -> El {
+        self.button(
+            "add-agent",
+            "Create agent",
+            &composer::ADD,
+            "plus",
+            true,
+            Chat::start_bot,
+        )
+    }
+
+    fn account(self) -> El {
         self.button(
             "settings",
-            "Settings",
-            &SETTINGS,
-            "gearshape",
+            "Account settings",
+            &ACCOUNT,
+            "person",
             true,
             Chat::show_settings,
         )
@@ -247,12 +346,21 @@ pub fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
 }
 
 fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
-    let mut l = Layout::new(cx, s.latest.paired);
+    let mut l = Layout::new(
+        cx,
+        s.latest.paired,
+        s.sidebar_hidden && s.page != Page::Roster,
+    );
     l.t.reduced_motion |= s.offscreen;
     let t = l.t;
     let [top, right, bottom, left] = cx.safe_area();
     let chrome = cx.chrome_insets();
-    let root = col().key("canvas").w_full().h_full().fill(t.bg);
+    let roster_only = s.latest.paired && s.page == Page::Roster && l.sidebar.is_none();
+    let root = col().key("canvas").w_full().h_full().fill(if roster_only {
+        l.sidebar_color()
+    } else {
+        l.paper()
+    });
     let mut panes = row()
         .w_full()
         .h_full()
@@ -277,16 +385,15 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
     if !s.latest.paired {
         return root.child(panes.child(pairing(s, l)));
     }
-    let roster_only = s.page == Page::Roster && l.sidebar.is_none();
     if roster_only || l.sidebar.is_some() {
         panes = panes.child(agents(s, l, chrome));
         if !roster_only {
-            panes = panes.child(el().w(1.).h_full().fill(t.line));
+            panes = panes.child(el().w(1.).h_full().fill(t.ink.alpha(0.035)));
         }
     }
     if !roster_only {
         let pane = col()
-            .key(format!("conversation-{}", s.latest.agent.id()))
+            .key(format!("conversation-{}", s.bot().key()))
             .on_mount(|s: &mut Chat, _| {
                 // Keep the active conversation when the window folds again.
                 if s.page == Page::Roster {
@@ -311,23 +418,41 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
         panes = panes.child(pane);
     }
     let mut root = root.child(panes);
-    if let Some(rail) = l.rail {
-        let chat = !roster_only && matches!(s.page, Page::Roster | Page::Chat);
-        if chat {
-            let mut y = rail.top;
-            if l.sidebar.is_none() {
-                root = root.child(l.back().absolute(rail.x, y));
-                y += 54.;
-            }
-            if !s.latest.jobs.is_empty() {
-                root = root.child(l.search().absolute(rail.x, y));
-            }
-            if rail.bottom - y >= 104. {
-                root = root.child(l.settings().absolute(rail.x, rail.bottom - 44.));
-            }
-        } else if roster_only {
-            root = root.child(l.settings().absolute(rail.x, rail.bottom - 44.));
-        }
+    if l.rail.is_none() && (l.sidebar.is_some() || l.collapsed) {
+        root = root.child(
+            l.toggle_sidebar()
+                .absolute(
+                    left + chrome.leading + if l.phone { 64. } else { 10. },
+                    top.max(chrome.top)
+                        + (l.header_height() - if l.phone { 44. } else { 34. }) / 2.,
+                )
+                .paint_order(4),
+        );
+    }
+    if let Some(rail) = l.rail
+        && !roster_only
+        && l.sidebar.is_none()
+        && s.page == Page::Chat
+    {
+        root = root.child(l.back().absolute(rail.x, rail.top));
+    }
+    // Center the desktop portrait on the cursor, even when the drag began on the label.
+    if let Some(id) = s.board.lifted
+        && let Some([x, y]) = cx.active_app_drag().and_then(|drag| drag.pointer())
+    {
+        root = root.child(
+            avatar(
+                id.look(s),
+                s.images.as_ref(),
+                Mode::Idle,
+                "lifted-character",
+                68.,
+                t,
+            )
+            .absolute(x - 34., y - if l.phone { 68. } else { 42. })
+            .frame_motion(rune::Anim::INSTANT)
+            .paint_order(10),
+        );
     }
     let root = root.children(reactions::menu(s, l));
     if s.blocked() { root.inert() } else { root }
@@ -336,33 +461,115 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
 fn agents(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
     let split = l.sidebar.is_some();
     let width = l.sidebar.unwrap_or(l.usable);
-    let mut pane = col().key("agents-pane").w(width).h_full();
-    if split {
-        pane = pane.fill(l.t.bg_sunken);
-        #[cfg(target_os = "macos")]
-        if !l.opaque {
-            pane = pane.system_material(rune::SystemMaterial::Sidebar);
+    let mut pane = col()
+        .key("agents-pane")
+        .w(width)
+        .h_full()
+        .fill(l.sidebar_color());
+    let account = !matches!(s.page, Page::Settings | Page::SignOut);
+    let mut bar = row()
+        .w_full()
+        .h(l.header_height())
+        .shrink_by(0.)
+        .window_drag()
+        .center_y()
+        .pl(chrome.leading + 14.)
+        .pr(14. + chrome.trailing);
+    if l.phone && account {
+        bar = bar.child(l.account());
+    }
+    bar = bar.child(el().grow(1.));
+    if cfg!(feature = "preview")
+        && s.session.is_none()
+        && matches!(s.page, Page::Chat | Page::Roster)
+    {
+        if s.board.naming {
+            bar = bar.child(l.button(
+                "cancel-agent",
+                "Cancel",
+                &icons::X,
+                "xmark",
+                true,
+                |s, tx| {
+                    s.board.naming = false;
+                    tx.blur();
+                },
+            ));
+        } else {
+            bar = bar.child(l.add_bot());
         }
     }
-    if l.rail.is_none() {
-        let mut bar = row()
-            .w_full()
-            .h(l.header_height())
-            .window_drag()
-            .center_y()
-            .pl(chrome.leading + 12.)
-            .pr(12. + chrome.trailing)
-            .justify_end();
-        if !matches!(s.page, Page::Settings | Page::SignOut) {
-            bar = bar.child(l.settings());
-        }
-        pane = pane.child(bar);
+    pane = pane.child(bar);
+    if s.board.naming {
+        pane = pane.child(agent_name(s, l));
     }
     pane = pane.child(roster::roster(s, l, split, width));
+    if !l.phone && account {
+        pane = pane.child(
+            row()
+                .w_full()
+                .shrink_by(0.)
+                .pl(12.)
+                .pb(14.)
+                .child(l.account()),
+        );
+    }
     if !split && let Some(message) = notice(s, l) {
         pane = pane.child(col().w_full().px(12.).pb(12.).child(message));
     }
     pane
+}
+
+fn agent_name(s: &Chat, l: Layout) -> El {
+    #[cfg(target_os = "ios")]
+    let field = crate::ios::agent_name().h(44.).w(0.).grow(1.);
+    #[cfg(not(target_os = "ios"))]
+    let field = l.glass(
+        row()
+            .w(0.)
+            .grow(1.)
+            .h(38.)
+            .px(12.)
+            .radius(19.)
+            .center_y()
+            .child(
+                text_input(&s.board.name, l.body)
+                    .key("agent-name")
+                    .single_line()
+                    .label("Agent name")
+                    .placeholder("Agent name", l.t.ink_soft)
+                    .color(l.t.ink)
+                    .caret(l.t.ink, l.t.accent_soft)
+                    .w_full()
+                    .on_edit(|s: &mut Chat| &mut s.board.name)
+                    .on_submit(Chat::create_bot),
+            ),
+    );
+    let valid = s.board.valid_name();
+    let mut group = col().w_full().px(12.).pb(8.).shrink_by(0.).gap(4.).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.)
+            .child(field)
+            .child(l.button(
+                "create-agent",
+                "Create agent",
+                &CONFIRM,
+                "checkmark",
+                valid,
+                Chat::create_bot,
+            )),
+    );
+    if !valid && !s.board.name.text.trim().is_empty() && !s.board.name.is_composing() {
+        group = group.child(
+            text("Choose a unique name up to 32 characters.")
+                .font(l.label)
+                .color(l.t.ink_soft)
+                .wrap(),
+        );
+    }
+    group
 }
 
 fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
@@ -380,14 +587,7 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
         .pl(pad + leading)
         .pr(pad + chrome.trailing)
         .window_drag();
-    let bar = if l.compact || l.opaque {
-        bar
-    } else {
-        bar.linear_gradient(
-            std::f32::consts::PI,
-            [(0., t.bg), (0.48, t.bg.alpha(0.85)), (1., t.bg.alpha(0.))],
-        )
-    };
+    let bar = l.edge(bar, Edge::Header);
     if s.page == Page::Search {
         return bar
             .key("search-bar")
@@ -427,7 +627,7 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
     }
     let mut start = row().key("leading").w(0.).grow(1.).center_y();
     let end = el().key("trailing").w(0.).grow(1.);
-    if l.rail.is_none() && l.sidebar.is_none() {
+    if l.rail.is_none() && l.sidebar.is_none() && !l.collapsed {
         start = start.child(l.back());
     }
     let center = match l.compact.then(|| notice(s, l)).flatten() {
@@ -460,36 +660,32 @@ fn profile(s: &Chat, l: Layout) -> El {
 
 fn portrait_button(s: &Chat, l: Layout, status: &str) -> El {
     let t = l.t;
-    let name = s.latest.agent.name();
+    let name = s.bot().name(s);
     let mut labels = col().items_center().child(
-        text(name)
+        text(name.to_owned())
             .font(TextStyle {
                 size: 14.,
-                weight: 600.,
-                ..t.text_control
+                weight: 550.,
+                ..l.label
             })
             .color(t.ink),
     );
     if !status.is_empty() {
         labels = labels.child(text(status).font(l.label).color(t.ink_soft));
     }
-    l.glass(
+    let label = if status.is_empty() {
+        format!("{name} settings")
+    } else {
+        format!("{name}, {status}, settings")
+    };
+    let portrait = l.glass(
         row()
-            .key("profile")
-            .role("button")
-            .label(if status.is_empty() {
-                format!("{name} settings")
-            } else {
-                format!("{name}, {status}, settings")
-            })
-            .focusable(true)
             .center()
             .gap(5.)
             .h(l.field_height())
             .pl(5.)
             .pr(12.)
             .radius(l.field_height() / 2.)
-            .focus_ring(2., 2., t.ring)
             .child(avatar(
                 s.appearance(),
                 s.images.as_ref(),
@@ -498,9 +694,20 @@ fn portrait_button(s: &Chat, l: Layout, status: &str) -> El {
                 28.,
                 t,
             ))
-            .child(labels)
-            .on_press_tx(Chat::show_settings),
-    )
+            .child(labels),
+    );
+    #[cfg(target_os = "ios")]
+    return crate::ios::profile(portrait, label);
+    #[cfg(not(target_os = "ios"))]
+    portrait
+        .key("profile")
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_ring(2., 1., t.ring)
+        .hover_fill(t.fill_hover)
+        .press_fill(t.fill_press)
+        .on_press_tx(Chat::show_settings)
 }
 
 #[cfg(target_os = "ios")]

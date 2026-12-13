@@ -141,6 +141,11 @@ impl Chat {
         if self.blocked() {
             return true;
         }
+        if self.board.naming && ev.key == Key::Escape {
+            self.board.naming = false;
+            tx.blur();
+            return true;
+        }
         match ev.key {
             Key::Escape if self.picker.is_some() => self.picker = None,
             Key::Command('f') if self.latest.paired => self.show_search(tx),

@@ -40,14 +40,19 @@ fn list(s: &Chat, l: Layout) -> El {
     let above = if l.compact || l.opaque {
         0.
     } else {
-        l.header_height()
+        l.header_height() + l.top
     };
-    let below =
-        if searching || l.compact || s.attachment.is_some() || !s.at_bottom || help::visible(s) {
-            0.
-        } else {
-            l.field_height() + 8.
-        };
+    let below = if searching || !l.blur_dock() || s.attachment.is_some() || help::visible(s) {
+        0.
+    } else {
+        l.field_height()
+            + 8.
+            + if s.at_bottom {
+                0.
+            } else {
+                l.jump_height() + 8.
+            }
+    };
     let mut list = col()
         .mt(-above)
         .mb(-below)
@@ -59,7 +64,6 @@ fn list(s: &Chat, l: Layout) -> El {
         .scroll(ScrollSpec {
             stick_bottom: !searching,
         })
-        .scroll_edge_fade(10.)
         .child(rune::el().h(above).shrink_by(0.).sticky_top(0.));
     if s.latest.has_more {
         let label = if s.requested_older.is_some() {
@@ -184,15 +188,15 @@ fn list(s: &Chat, l: Layout) -> El {
 
 fn owner_bubble(prompt: &str, has_image: bool, l: Layout) -> El {
     let t = l.t;
-    let owner_width = (l.width * 0.88).min(560.);
+    let owner_width = (l.width * 0.82).min(560.);
     let mut owner = col()
         .self_end()
         .max_w(owner_width)
-        .px(15.)
-        .py(9.)
-        .radius(20.)
+        .px(13.)
+        .py(8.)
+        .radius(16.)
         .gap(5.)
-        .fill(t.ink);
+        .fill(t.ink.mix(t.bg, if t.is_dark() { 0.08 } else { 0.014 }));
     if has_image {
         owner = owner.child(
             row()
@@ -217,14 +221,14 @@ fn owner_bubble(prompt: &str, has_image: bool, l: Layout) -> El {
 fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
     let t = l.t;
     let prompt = owner_prompt(job);
-    let mut pair = col().w_full().gap(12.).py(12.);
+    let mut pair = col().w_full().gap(10.).py(10.);
     if let Some(prompt) = prompt {
         let owner = owner_bubble(prompt, job.has_image, l);
         pair = reactions::append(pair, owner, l, job, Side::User);
     }
     if let Some(reply) = job.reply() {
         let words = reply.trim_end();
-        let width = (l.width * if l.small { 0.96 } else { 0.9 }).min(640.);
+        let width = (l.width * if l.small { 0.92 } else { 0.86 }).min(640.);
         let rich = words.contains(['\n', '*', '_', '`', '[', '|', '#', '~'])
             && prompt.is_some_and(|text| reminder::body(text).is_none());
         let content = if rich {
@@ -267,8 +271,8 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
         };
         let bubble = reply_surface(col(), l)
             .self_start()
-            .px(15.)
-            .py(9.)
+            .px(13.)
+            .py(8.)
             .transition(Transition::asymmetric(entrance, Transition::identity()))
             .transition_motion(
                 Curve::tween(t.dur, Easing::cubic(x1, y1, x2, y2)),
@@ -335,7 +339,7 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
 }
 
 fn reply_surface(node: El, l: Layout) -> El {
-    node.radius(20.)
+    node.radius(16.)
         .fill(l.t.ink.alpha(if l.t.is_dark() { 0.075 } else { 0.052 }))
 }
 
@@ -366,6 +370,6 @@ fn typing(l: Layout, job: &Message) -> El {
         .h(l.body.line_height + 18.)
         .center_y()
         .gap(4.)
-        .px(15.)
+        .px(13.)
         .children(dots)
 }

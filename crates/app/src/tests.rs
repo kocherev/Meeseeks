@@ -684,12 +684,14 @@ fn folded_duo_uses_the_free_rail_and_opens_both_panes_without_losing_the_draft()
     assert!((fx - cx).abs() < 1.);
     assert!((fy - cy).abs() < 1. && (fy + fh - cy - ch).abs() < 1.);
     assert!(fx >= 8. && cx + cw <= 382. && cw >= 300.);
-    let [gear, gy, gw, gh] = rect(&rt, "settings");
-    assert!(gear >= 382. && gear + gw <= 466. && gw >= 44.);
-    assert!((gy + gh / 2. - cy - ch / 2.).abs() < 1.);
-    let [x, y, w, _] = rect(&rt, "search");
+    assert!(rt.presented("settings").is_none());
+    assert!(rt.presented("search").is_none());
+    let [x, y, w, _] = rect(&rt, "back");
     assert!(x >= 382. && x + w <= 466. && y >= 232.);
     tap(&mut rt, "back");
+    let [ax, ay, aw, ah] = rect(&rt, "settings");
+    assert!(ax < 24. && ay < 24. && aw >= 44. && ah >= 44.);
+    assert!(rt.presented("search").is_none());
     rect(&rt, "roster");
     assert!(rt.presented("message").is_none());
     tap(&mut rt, "settings");
@@ -734,7 +736,7 @@ fn desktop_has_a_roster_and_frosted_controls_with_a_solid_accessibility_fallback
                 .unwrap();
             assert_eq!(
                 item.backdrop_blur > 0.,
-                !reduced && !matches!(key, "file" | "send"),
+                !reduced && matches!(key, "profile" | "settings"),
                 "{key}"
             );
         }
@@ -1120,12 +1122,16 @@ fn a_complete_reply_arrives_in_one_bubble_and_does_not_replay_on_refresh() {
         "The reply should settle upwards"
     );
     assert!(rt.presented("typing-local-2").is_none());
-    assert_eq!(
-        rt.elements()
-            .iter()
-            .filter(|el| el.text.as_deref() == Some(result))
-            .count(),
-        1
+    let thread_left = rect(&rt, "thread")[0];
+    let (messages, previews): (Vec<_>, Vec<_>) = rt
+        .elements()
+        .into_iter()
+        .filter(|el| el.text.as_deref() == Some(result))
+        .partition(|el| el.rect[0] >= thread_left);
+    assert_eq!(messages.len(), 1);
+    assert!(
+        previews.is_empty(),
+        "A reply belongs only in the conversation"
     );
     settle(&mut rt);
     let (at_rest, alpha) = rt.presented("chad-local-2").unwrap();

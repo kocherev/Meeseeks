@@ -4,6 +4,20 @@ Meeseeks is a messaging app. Keep replies in leading bubbles and the user's mess
 
 Start with the Soft Glass version in [the app lockfile](../crates/app/Cargo.lock). Use its theme, typography, icons and controls where they fit. Keep product behavior in Meeseeks. Use native controls when the platform owns editing, input methods or accessibility. Keep selection neutral and use one material per group of controls.
 
+## Conversation navigation
+
+Use the [roster](../crates/app/src/roster.rs) and [shared toolbar](../crates/app/src/view.rs) wherever people choose an agent. Keep messages inside conversations. On wide windows the roster sits beside the conversation. Anchor the fold control to the window so it stays under the pointer through both states. On narrow screens, Back opens the roster.
+
+- Keep the account circle at the top left on iOS and bottom left on Mac. Use a single background through the phone safe areas. The only action on the right of the roster is **+** for creating an agent in the local preview. Give the name field native editing, reject duplicate or empty names, and allow Cancel or Escape.
+- Use the same portrait and name in two forms. Pinned agents occupy two columns of softly rounded blocks. Unpinned agents fill one scrollable list with smaller portraits and a disclosure chevron. Use neutral selection. Preserve the bot identity across moves. Keep both drop targets available even when one is empty.
+- Use Rune's typed drag payload on each agent. A quick swipe scrolls. Hold to pick up the character on touch or drag directly with a pointer. Release in the other section to move it. Cancel or release outside to preserve the arrangement. Secondary click toggles pinning on Mac. Leave the current draft alone throughout.
+- Use `Layout::button` for toolbar actions. UIKit owns symbol buttons, the profile and the name field on iOS. Keep scrolling and character dragging in the same gesture system. Give each target one accessible label with its name and pin status.
+- Center the agent pill above the conversation. Use soft gray incoming bubbles and charcoal outgoing bubbles in light mode, each with a 16-point radius, 13-point horizontal padding and 8-point vertical padding.
+- Use `Layout::edge` behind the header on both platforms and behind the composer on iOS only. On Mac, stop the thread above the composer and preserve the capsule shape without sampling the background. On iOS, carry the top material through the status area and span the chat width at the bottom. Keep the first and last messages clear of controls at rest.
+- Soften passing text progressively with two local backdrop passes. Start 12 points inside the conversation with a 1.6-point blur and 10% paper tint over a 34-point ramp. Start the second pass 2 points inside the toolbar with a 4-point blur and 62% tint over 44 points. Ease each mask at both ends. Keep controls outside the masks. Use solid paper in compact height or with Reduce Transparency.
+
+The `roster` and `chat` previews start with ten agents and four pins. Local examples and newly created bots live in the preview session and cannot send jobs. Check both directions of drag, cancellation, creation, switching drafts and folding the sidebar.
+
 ## Message composer
 
 Use [the composer](../crates/app/src/view/composer.rs) for a conversation with one draft and one send action. Mount it once below history with the current chat and layout. Keep notices, jump-to-latest and attachment previews outside the field. Search and pairing have different submission rules and keep their own fields.

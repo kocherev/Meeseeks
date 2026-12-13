@@ -114,6 +114,8 @@ pub struct Chat {
     pub matches: Option<Rc<[usize]>>,
     pub search_all: bool,
     pub page: Page,
+    pub board: crate::roster::Board,
+    pub sidebar_hidden: bool,
     pub picker: Option<crate::reactions::Picker>,
     #[cfg(target_os = "ios")]
     pub editor_height: f32,
@@ -151,6 +153,7 @@ impl Chat {
             self.settings_from_roster = false;
         }
         if !data.paired && self.latest.paired {
+            self.board = Default::default();
             if failed {
                 self.keep_local_text();
             }
@@ -460,6 +463,7 @@ impl Chat {
     pub fn can_send(&self) -> bool {
         self.latest.paired
             && !self.blocked()
+            && self.board.active.is_none()
             && self.available(self.latest.agent)
             && self.pending.is_none()
             && self

@@ -236,6 +236,41 @@ final class ChatTests: XCTestCase {
     shot("secure")
   }
 
+  func testRosterNavigation() {
+    open("roster")
+    let account = app.buttons["settings"]
+    let add = app.buttons["add-agent"]
+    let chad = app.buttons["agent-chad"]
+    let pixel = app.buttons["agent-local-2"]
+    guard wait(pixel, "pixel"), wait(chad, "chad") else { return }
+    XCTAssertFalse(app.buttons["search"].exists)
+    XCTAssertFalse(app.buttons["recent-0"].exists)
+    XCTAssertTrue(account.isHittable)
+    XCTAssertLessThan(account.frame.minX, add.frame.minX)
+    XCTAssertLessThan(account.frame.maxY, chad.frame.minY)
+    XCTAssertEqual(chad.frame.minY, app.buttons["agent-sales"].frame.minY, accuracy: 1)
+    shot("bots")
+    pixel.press(forDuration: 0.75, thenDragTo: chad)
+    guard wait(pixel, "pinned") else { return }
+    XCTAssertTrue(pixel.label.contains("Pinned"))
+    shot("pinned")
+    pixel.press(forDuration: 0.75, thenDragTo: app.buttons["agent-local-3"])
+    XCTAssertTrue(pixel.label.contains("Unpinned"))
+    shot("unpinned")
+    add.tap()
+    let name = app.textFields["agent-name"]
+    guard wait(name, "agent-name") else { return }
+    name.typeText("Willow")
+    app.buttons["create-agent"].tap()
+    let willow = app.buttons["agent-local-8"]
+    guard wait(willow, "created") else { return }
+    XCTAssertTrue(willow.label.contains("Willow"))
+    shot("created")
+    willow.tap()
+    guard wait(app.textViews["message"], "willow-draft") else { return }
+    XCTAssertTrue(app.textViews["message"].label.contains("Willow"))
+  }
+
   func testRoster() {
     open("roster")
     let tile = app.buttons["agent-chad"]

@@ -270,6 +270,7 @@ fn active_turn(s: &mut Chat, activity: Activity) {
 }
 
 fn chat(s: &mut Chat) {
+    s.board = crate::roster::Board::examples();
     s.apply(conversation(Agent::Chad));
 }
 
