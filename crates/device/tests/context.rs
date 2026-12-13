@@ -16,6 +16,8 @@ use std::{
 };
 use tokio::{sync::mpsc, time::timeout};
 
+#[path = "context/computer.rs"]
+mod computer;
 #[path = "context/library.rs"]
 mod library;
 
@@ -151,15 +153,10 @@ impl Server {
                 status = StatusCode::UNAUTHORIZED;
             } else if response.get("context").is_none() && body.get("context_revision").is_some() {
                 status = StatusCode::UNPROCESSABLE_ENTITY;
-            } else if matches!(body["op"].as_str(), Some("memory_owner" | "library_owner")) {
+            } else if let Some(key) = body["op"].as_str().and_then(|op| op.strip_suffix("_owner")) {
                 if response["conflict"] == true {
                     status = StatusCode::CONFLICT;
                 }
-                let key = if body["op"] == "memory_owner" {
-                    "memory"
-                } else {
-                    "library"
-                };
                 response = response[key].take();
             } else if body["op"] == "submit" {
                 if response["reject"] == true {

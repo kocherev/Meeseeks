@@ -2,6 +2,7 @@
 mod agent;
 pub use agent::{AgentId, AgentId as Agent};
 pub mod batch;
+pub mod computer;
 pub mod connections;
 pub mod context;
 pub mod image;
@@ -125,6 +126,21 @@ pub const FRAGMENT_LIMIT: usize = 64 * 1024;
 // A control byte in a live fragment may take six bytes in JSON.
 pub const CHANGES_LIMIT: usize = RESPONSE_LIMIT - 6 * FRAGMENT_LIMIT - 48 * 1024;
 
+// Serde otherwise ignores extra fields on internally tagged unit variants.
+fn no_arguments<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(input).map(|_| ())
+}
+
+fn valid_request_id(request: &str) -> bool {
+    (1..=110).contains(&request.len())
+        && request
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 fn no_agent_tools(level: &u8) -> bool {
     *level == 0
 }
@@ -221,6 +237,11 @@ pub enum Request {
         request: String,
         expected_revision: i64,
         package: serde_json::Value,
+    },
+    ComputerOwner {
+        request: String,
+        agent: Agent,
+        operation: computer::Operation,
     },
     Roster,
     RosterEdit {

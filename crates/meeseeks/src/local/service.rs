@@ -382,6 +382,9 @@ impl Service {
                         .import_skill(&mut store, request, *expected_revision, package)
                         .await;
                 }
+                Request::ComputerOwner { .. } => {
+                    anyhow::bail!("Update Core to inspect agent computers.")
+                }
                 Request::AgentSoul { agent, revision } => {
                     return Ok(serde_json::to_value(
                         store.profile.registry.soul(*agent, *revision).await?,
