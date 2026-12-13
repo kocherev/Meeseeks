@@ -4,7 +4,7 @@ use crate::{
     state::State,
     turn,
 };
-use meeseeks::ledger::{Job, Ledger, ReminderAction, ReminderPoll, ReminderReply};
+use meeseeks::ledger::{Job, Ledger, ReminderAction, ReminderPoll, ReminderReply, Task};
 use meeseeks::memory::Notebook;
 use meeseeks_device::{Agent, batch};
 use serde::Deserialize;
@@ -36,6 +36,26 @@ struct Store {
 }
 
 impl Store {
+    async fn authorize_task(&mut self, run: i64) -> Result<Option<Task>> {
+        let (status, reason) = match self.ledger.task(run).await? {
+            None => (
+                "attention",
+                "I couldn’t verify permission for this task. Check the schedule before trying again.",
+            ),
+            Some(Task {
+                device: Some(ref device),
+                ..
+            }) if !self.devices.active(device).await? => (
+                "failed",
+                "The device that scheduled this task is no longer paired. Review the paused task on a paired device.",
+            ),
+            task => return Ok(task),
+        };
+        self.ledger.finish(run, status, reason).await?;
+        self.push.wake();
+        Ok(None)
+    }
+
     async fn revoke(&self, id: &str) -> Result<Value> {
         let result = self.devices.revoke(id).await?;
         // The worker may be opening its conversation between claim and turn/start.
@@ -636,18 +656,11 @@ impl Service {
                 continue;
             };
             let task = if job.request.starts_with(meeseeks_device::reminder::TASK) {
-                let task = store.ledger.task(job.id).await?;
-                if let Some(device) = &task.device
-                    && !store.devices.active(device).await?
-                {
-                    store.ledger.finish(
-                        job.id, "failed",
-                        "The device that scheduled this task is no longer paired. Review the paused task on a paired device."
-                    ).await?;
-                    store.push.wake();
+                let Some(task) = store.authorize_task(job.id).await? else {
+                    self.reminders.notify_one();
                     self.changed.send_replace(());
                     continue;
-                }
+                };
                 Some(task)
             } else {
                 None
@@ -685,7 +698,12 @@ impl Service {
                     self.execute(&mut state, runtime, input, active, cancel)
                         .await
                 }
-                notes::Prepared::Prompt(question) => {
+                notes::Prepared::Prompt(mut question) => {
+                    if let Some(condition) = task.as_ref().and_then(|t| t.only_if.as_ref()) {
+                        question.to_mut().push_str(&format!(
+                            "\nOnly notify if {condition}\nIf the condition is false, reply with exactly NO_UPDATE. If you cannot check, explain why."
+                        ));
+                    }
                     let input = Input {
                         text: &question,
                         image: image.as_deref(),
@@ -716,15 +734,14 @@ impl Service {
                 }
             }
             if let Some(task) = task {
-                if status == "complete" && task.held {
-                    output.push_str(&format!(
-                        "\nI paused task {}. I couldn’t find its next time.",
-                        task.schedule
-                    ));
-                }
+                store
+                    .ledger
+                    .finish_task(job.id, &task, status, output)
+                    .await?;
                 self.reminders.notify_one();
+            } else {
+                store.ledger.finish(job.id, status, &output).await?;
             }
-            store.ledger.finish(job.id, status, &output).await?;
             if status == "failed" && store.active.get(&agent).is_some_and(|a| *a.cancel.borrow()) {
                 store.push.suppress(job.id).await?;
             } else {

@@ -784,7 +784,14 @@ impl Device {
                     && (job.status != "complete" || !job.output.is_empty()),
                 "Invalid job snapshot."
             );
-            let result = serde_json::to_string(&job)?;
+            ensure!(
+                !change.hidden
+                    || (job.status == "complete" && job.request.starts_with(reminder::TASK)),
+                "Only completed scheduled checks can be hidden."
+            );
+            let result = (!change.hidden)
+                .then(|| serde_json::to_string(&job))
+                .transpose()?;
             let agent = job.agent.id();
             Self::reconcile_outbox(&tx, &job).await?;
             tx.execute(
@@ -1132,6 +1139,7 @@ mod tests {
                 .is_err()
         );
         let event = |agent| Change {
+            hidden: false,
             seq: 1,
             job: Job {
                 id: 8,
@@ -1266,6 +1274,7 @@ mod tests {
         let device = Device::open(&dir).await?;
         assert!(device.pending(Commands::default()).await?.is_none());
         let event = |agent, prompt: &str, has_image| Change {
+            hidden: false,
             seq: 1,
             job: Job {
                 id: 8,
@@ -1320,6 +1329,7 @@ mod tests {
         let request = queued["request"].as_str().unwrap();
         device
             .apply(vec![Change {
+                hidden: false,
                 seq: 1,
                 job: Job {
                     id: 8,

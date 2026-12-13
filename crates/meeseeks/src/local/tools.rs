@@ -41,6 +41,7 @@ impl ServerHandler for Reminders {
                 "action":{"type":"string","enum":["list","create","task","update","pause","resume","cancel"]},
                 "id":{"type":"integer","minimum":1,"description":"Required for changes to an existing schedule."},
                 "when":{"type":"string","description":"in 10m (s/m/h/d), at <RFC3339 with offset>, every 15m (minimum 1m), daily, weekdays or mon..sun followed by HH:MM and IANA zone, or cron <5 fields> <IANA zone>. Required for create and task."},
+                "only_if":{"type":"string","description":"For a conditional task, say when to notify. Omit for routine reports. Update with an empty string to notify every run."},
                 "message":{"type":"string","description":"For create, text to deliver. For task, work to perform at execution. One line, up to 512 bytes."}
             }
         });

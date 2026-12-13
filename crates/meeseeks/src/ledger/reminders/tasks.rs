@@ -1,20 +1,22 @@
 //! A scheduled occurrence is an ordinary job in its owner's queue. Only the
 //! original chat request can authorize a run. The run gets no scheduling tools.
 use super::{Connection, Ledger, Result};
-use anyhow::Context;
+use anyhow::ensure;
 
 pub struct Task {
     pub schedule: i64,
     pub device: Option<String>,
     pub held: bool,
+    pub only_if: Option<String>,
 }
 
 impl Ledger {
-    pub async fn task(&self, run: i64) -> Result<Task> {
-        let row = self
+    pub async fn task(&self, run: i64) -> Result<Option<Task>> {
+        let Some(row) = self
             .db
             .query(
-                "SELECT t.job, a.device, r.paused FROM scheduled_tasks t
+                "SELECT t.job, a.device, r.paused,c.only_if FROM scheduled_tasks t
+             LEFT JOIN task_conditions c ON c.job=t.job
              JOIN reminders r ON t.job=r.job
              JOIN reminder_actions a ON a.job=t.authority AND a.tasks=1
              JOIN jobs source ON source.id=a.job
@@ -25,13 +27,75 @@ impl Ledger {
             .await?
             .next()
             .await?
-            .context("Missing scheduled task permission.")?;
-        Ok(Task {
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Task {
             schedule: row.get(0)?,
             device: row.get(1)?,
             held: row.get::<i64>(2)? == 1,
-        })
+            only_if: row.get(3)?,
+        }))
     }
+
+    /// A conditional check can complete without producing a message. The job
+    /// remains auditable and its terminal event still advances every cursor.
+    pub async fn finish_task(
+        &mut self,
+        run: i64,
+        task: &Task,
+        status: &str,
+        mut output: String,
+    ) -> Result<()> {
+        if status == "complete" {
+            let quiet = task.only_if.is_some() && output.trim() == "NO_UPDATE";
+            if quiet && !task.held {
+                let tx = self.db.unchecked_transaction().await?;
+                quiet_result(&tx, run, "No update.").await?;
+                tx.commit().await?;
+                return Ok(());
+            }
+            if task.held {
+                if quiet {
+                    output.clear();
+                }
+                output.push_str(&format!(
+                    "\nI paused task {}. I couldn’t find its next time.",
+                    task.schedule
+                ));
+            }
+        }
+        self.finish(run, status, &output).await
+    }
+}
+
+pub(super) async fn set_condition(db: &Connection, id: i64, condition: &str) -> Result<()> {
+    if condition.is_empty() {
+        db.execute("DELETE FROM task_conditions WHERE job=?1", [id])
+            .await?;
+    } else {
+        db.execute(
+            "INSERT INTO task_conditions(job,only_if) VALUES(?1,?2)
+            ON CONFLICT(job) DO UPDATE SET only_if=excluded.only_if",
+            (id, condition),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn quiet_result(db: &Connection, run: i64, note: &str) -> Result<()> {
+    db.execute("INSERT INTO quiet_runs(run) VALUES(?1)", [run])
+        .await?;
+    let changed = db
+        .execute(
+            "UPDATE jobs SET status='complete',output=?1 WHERE id=?2
+         AND request GLOB 'reminder:task:*' AND status IN ('queued','running')",
+            (note, run),
+        )
+        .await?;
+    ensure!(changed == 1, "Expected an unfinished scheduled task.");
+    Ok(())
 }
 
 fn prompt(schedule: i64, text: &str) -> String {
@@ -91,7 +155,7 @@ pub(super) async fn withdraw(db: &Connection, schedule: i64) -> Result<()> {
             [schedule],
         )
         .await?;
-        db.execute("UPDATE jobs SET status='failed', output='The schedule changed before this task started.' WHERE id=?1",[run]).await?;
+        quiet_result(db, run, "Withdrawn before the task started.").await?;
     }
     Ok(())
 }

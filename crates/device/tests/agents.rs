@@ -148,3 +148,38 @@ async fn upgrade_preserves_legacy_work_and_isolates_equal_drafts_after_reopen() 
     assert_eq!(device.read_draft(Agent::Sales).await?, "new");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_quiet_check_advances_the_cursor_without_displacing_a_real_reply() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("device");
+    pairing::local(&dir, home.path())?;
+    let device = Device::open(&dir).await?;
+    let tick = |seq: i64, status: &str, hidden: bool| {
+        serde_json::from_value::<Change>(json!({
+            "seq":seq,"hidden":hidden, "job":{
+                "id":2,"agent":"sales","request":"reminder:task:10:10:22000",
+                "prompt":"Check at noon","status":status,"output":"No update."
+            }
+        }))
+        .unwrap()
+    };
+    device
+        .apply(vec![
+            change(1, 1, "sales", "complete"),
+            tick(2, "running", false),
+        ])
+        .await?;
+    assert_eq!(device.busy_agents().await?, [Agent::Sales]);
+    device.apply(vec![tick(3, "complete", true)]).await?;
+    drop(device);
+    let device = Device::open(&dir).await?;
+    assert_eq!(device.cursor().await?, 3);
+    assert_eq!(device.timeline_for(Agent::Sales, 1).await?[0].id, 1);
+    assert!(device.busy_agents().await?.is_empty());
+    assert!(device.apply(vec![tick(4, "failed", true)]).await.is_err());
+    assert_eq!(device.cursor().await?, 3);
+    device.apply(vec![change(4, 3, "chad", "complete")]).await?;
+    assert_eq!(device.timeline(1).await?[0].id, 3);
+    Ok(())
+}

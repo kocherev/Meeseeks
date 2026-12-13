@@ -223,7 +223,10 @@ async fn a_clock_change_crash_or_slow_worker_cannot_duplicate_an_occurrence() ->
         ReminderPoll::Queued(agent)
     );
     let run = ledger.claim_for(agent).await?.unwrap();
-    assert_eq!(ledger.task(run.id).await?.device.as_deref(), Some("phone"));
+    assert_eq!(
+        ledger.task(run.id).await?.unwrap().device.as_deref(),
+        Some("phone")
+    );
     assert_eq!(
         ledger.poll_reminders(3 * 86_400_000).await?,
         ReminderPoll::WaitUntil(None)
@@ -449,8 +452,59 @@ async fn an_accepted_deadline_runs_even_if_the_next_one_is_out_of_range() -> Res
         ReminderPoll::Queued(agent)
     );
     let run = ledger.claim_for(agent).await?.unwrap();
-    assert!(ledger.task(run.id).await?.held);
+    assert!(ledger.task(run.id).await?.unwrap().held);
     ledger.finish(run.id, "complete", "Report").await?;
     assert_eq!(ledger.reminder_counts().await?, (0, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn conditional_tasks_keep_their_rule_through_list_edit_and_restart() -> Result<()> {
+    let db = Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let agent = Agent::Sales;
+    let (id,receipt)=schedule(&mut ledger,agent,"ask",json!({
+        "action":"task","when":"every 2m","message":"Summarize decisions.","only_if":"A date changed."
+    }),1000).await?;
+    assert!(matches!(receipt, ReminderReply::Confirm(_)));
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let (_, list) = schedule(&mut ledger, agent, "list", json!({"action":"list"}), 1200).await?;
+    assert!(matches!(list,ReminderReply::Confirm(s) if s.contains("A date changed.")));
+    schedule(
+        &mut ledger,
+        agent,
+        "edit",
+        json!({"action":"update","id":id,"only_if":"There is a new decision."}),
+        2000,
+    )
+    .await?;
+    let (_, list) = schedule(&mut ledger, agent, "show", json!({"action":"list"}), 2200).await?;
+    assert!(
+        matches!(list,ReminderReply::Confirm(s) if s.contains("There is a new decision.") && !s.contains("A date changed."))
+    );
+    let (_, bad) = schedule(
+        &mut ledger,
+        agent,
+        "bad",
+        json!({"action":"update","id":id,"only_if":"More\nthan one line."}),
+        2400,
+    )
+    .await?;
+    assert!(matches!(bad, ReminderReply::Reject(_)));
+    schedule(
+        &mut ledger,
+        agent,
+        "clear",
+        json!({"action":"update","id":id,"only_if":""}),
+        2600,
+    )
+    .await?;
+    let (_, list) = schedule(&mut ledger, agent, "again", json!({"action":"list"}), 2800).await?;
+    assert!(matches!(list,ReminderReply::Confirm(s) if !s.contains("There is a new decision.")));
+    assert_eq!(
+        ledger.poll_reminders(121_000).await?,
+        ReminderPoll::Queued(agent)
+    );
     Ok(())
 }

@@ -573,6 +573,7 @@ fn offline_client_loads_older_matches_and_commits_one_send_before_restart() {
             .map(|seq| {
                 let m = job(seq as usize);
                 Change {
+                    hidden: false,
                     seq,
                     job: Job {
                         agent: Agent::Chad,

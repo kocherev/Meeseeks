@@ -32,11 +32,15 @@ pub enum ReminderAction {
     Task {
         when: String,
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        only_if: Option<String>,
     },
     Update {
         id: i64,
         when: Option<String>,
         message: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        only_if: Option<String>,
     },
     Pause {
         id: i64,
@@ -215,16 +219,38 @@ async fn apply(
     use ReminderAction::*;
     match action {
         List {} => list(db, agent, tasks).await.map(Reply::Confirm),
-        Create { when, message } => create(db, id, agent, when, message, now, false).await,
+        Create { when, message } => {
+            create(db, id, agent, when, message, now, Delivery::Message).await
+        }
         Task { .. } if !tasks => Ok(Reply::Reject(
             "Send a new message from an updated app to schedule work.",
         )),
-        Task { when, message } => create(db, id, agent, when, message, now, true).await,
+        Task {
+            when,
+            message,
+            only_if,
+        } => {
+            create(
+                db,
+                id,
+                agent,
+                when,
+                message,
+                now,
+                Delivery::Turn(only_if.as_deref()),
+            )
+            .await
+        }
         Update { id: target, .. }
         | Pause { id: target }
         | Resume { id: target }
         | Cancel { id: target } => edit(db, agent, action, *target, now, tasks.then_some(id)).await,
     }
+}
+
+enum Delivery<'a> {
+    Message,
+    Turn(Option<&'a str>),
 }
 
 async fn create(
@@ -234,8 +260,13 @@ async fn create(
     when: &str,
     message: &str,
     now: i64,
-    task: bool,
+    delivery: Delivery<'_>,
 ) -> Result<Reply> {
+    if let Delivery::Turn(Some(condition)) = delivery
+        && !schedule::valid_text(condition)
+    {
+        return Ok(Reply::Reject(reminder::INVALID));
+    }
     let spec = match schedule::resolve(when, message, now) {
         Ok(spec) => spec,
         Err(reason) => return Ok(Reply::Reject(reason)),
@@ -258,14 +289,20 @@ async fn create(
         (id, spec.due, spec.repeat, spec.text),
     )
     .await?;
-    if task {
-        db.execute(
-            "INSERT INTO scheduled_tasks(job,authority) VALUES(?1,?1)",
-            [id],
-        )
-        .await?;
-    }
-    let kind = if task { "Task" } else { "Reminder" };
+    let kind = match delivery {
+        Delivery::Message => "Reminder",
+        Delivery::Turn(condition) => {
+            db.execute(
+                "INSERT INTO scheduled_tasks(job,authority) VALUES(?1,?1)",
+                [id],
+            )
+            .await?;
+            if let Some(condition) = condition {
+                tasks::set_condition(db, id, condition).await?;
+            }
+            "Task"
+        }
+    };
     Ok(Reply::Confirm(format!(
         "{kind} {id} set · {}",
         schedule::display(spec.due, spec.repeat)
@@ -275,8 +312,9 @@ async fn create(
 async fn list(db: &Connection, agent: &str, tasks: bool) -> Result<String> {
     let mut rows = db
         .query(
-            "SELECT r.job,r.due,r.rule,r.message,r.paused,t.job IS NOT NULL
+            "SELECT r.job,r.due,r.rule,r.message,r.paused,t.job IS NOT NULL,c.only_if
              FROM reminders r JOIN jobs j ON j.id=r.job LEFT JOIN scheduled_tasks t ON t.job=r.job
+             LEFT JOIN task_conditions c ON c.job=r.job
              WHERE j.agent=?1 AND (?2=1 OR t.job IS NULL) ORDER BY r.paused,r.due,r.job",
             (agent, i64::from(tasks)),
         )
@@ -296,7 +334,11 @@ async fn list(db: &Connection, agent: &str, tasks: bool) -> Result<String> {
         } else {
             ""
         };
-        lines.push(format!("{id} · {kind}{state}{due} · {text}"));
+        let mut line = format!("{id} · {kind}{state}{due} · {text}");
+        if let Some(condition) = row.get::<Option<String>>(6)? {
+            line.push_str(&format!(" · Only notify if {condition}"));
+        }
+        lines.push(line);
     }
     Ok(if lines.is_empty() {
         if tasks {
@@ -336,7 +378,17 @@ async fn edit(
     let task = row.get::<i64>(4)? == 1;
     let kind = if task { "task" } else { "reminder" };
     let receipt = match action {
-        Update { when, message, .. } => {
+        Update {
+            when,
+            message,
+            only_if,
+            ..
+        } => {
+            if let Some(condition) = only_if
+                && (!task || (!condition.is_empty() && !schedule::valid_text(condition)))
+            {
+                return Ok(Reply::Reject(reminder::INVALID));
+            }
             let text = match message {
                 Some(text) => text.as_str(),
                 None => &row.get::<String>(3)?,
@@ -347,7 +399,7 @@ async fn edit(
                     Err(reason) => return Ok(Reply::Reject(reason)),
                 };
                 (spec.due, spec.repeat.map(String::from))
-            } else if message.is_some() && schedule::valid_text(text) {
+            } else if (message.is_some() || only_if.is_some()) && schedule::valid_text(text) {
                 (row.get(0)?, row.get(1)?)
             } else {
                 return Ok(Reply::Reject(reminder::INVALID));
@@ -357,6 +409,9 @@ async fn edit(
                 (due, rule.as_deref(), text, id),
             )
             .await?;
+            if let Some(condition) = only_if {
+                tasks::set_condition(db, id, condition).await?;
+            }
             let state = if paused { " (still paused)" } else { "" };
             format!(
                 "Updated {kind} {id}{state} · {}",
@@ -408,7 +463,7 @@ async fn edit(
                 message: Some(text),
                 ..
             } => tasks::revise(db, id, text).await?,
-            Resume { .. } => {}
+            Update { when: None, .. } | Resume { .. } => {}
             _ => tasks::withdraw(db, id).await?,
         }
         if matches!(action, Update { .. }) || (paused && matches!(action, Resume { .. })) {

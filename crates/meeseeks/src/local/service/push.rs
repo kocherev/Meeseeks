@@ -57,6 +57,7 @@ impl Outbox {
              WHEN OLD.status='running' AND NEW.status IN ('complete','attention','failed')
              AND EXISTS (SELECT 1 FROM push_targets WHERE enabled=1)
              AND NEW.request NOT GLOB 'sales:*'
+             AND NOT EXISTS (SELECT 1 FROM quiet_runs WHERE run=NEW.id)
              AND (NEW.status!='complete' OR NOT EXISTS
                  (SELECT 1 FROM reminder_actions WHERE job=NEW.id AND used=1)) BEGIN
                 DELETE FROM push_outbox WHERE created < unixepoch() - 86400;
@@ -415,6 +416,7 @@ mod tests {
                 &ReminderAction::Task {
                     when: "in 1m".into(),
                     message: "Write a brief.".into(),
+                    only_if: None,
                 },
                 1000,
             )
@@ -437,6 +439,65 @@ mod tests {
         );
         assert_eq!(ledger.get(alert.job).await?.unwrap().agent, agent);
         assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_negative_check_can_suppress_a_result() -> Result<()> {
+        use meeseeks::ledger::ReminderAction;
+        let agent = meeseeks_device::Agent::Chad;
+        for (condition, status, answer, hidden) in [
+            (Some("A date changed."), "complete", "NO_UPDATE\n", true),
+            (None, "complete", "NO_UPDATE", false),
+            (Some("A date changed."), "complete", "A date moved.", false),
+            (Some("A date changed."), "failed", "NO_UPDATE", false),
+            (
+                Some("A date changed."),
+                "attention",
+                "Check the last run.",
+                false,
+            ),
+        ] {
+            let (db, mut ledger, _, queue) = setup().await?;
+            queue.register(PHONE, Some("02")).await?;
+            let id = ledger
+                .accept_chat(agent, "ask", "Watch for changes", None, true)
+                .await?
+                .id;
+            ledger.claim().await?;
+            ledger
+                .apply_reminder(
+                    id,
+                    &ReminderAction::Task {
+                        when: "every 1m".into(),
+                        message: "Read the project notes.".into(),
+                        only_if: condition.map(Into::into),
+                    },
+                    1000,
+                )
+                .await?;
+            ledger.finish(id, "complete", "Scheduled.").await?;
+            ledger.poll_reminders(61000).await?;
+            let run = ledger.claim().await?.unwrap();
+            let task = ledger.task(run.id).await?.unwrap();
+            assert_eq!(task.only_if.as_deref(), condition);
+            ledger
+                .finish_task(run.id, &task, status, answer.into())
+                .await?;
+            let mut queue = Outbox::open(db.clone(), true).await?;
+            let status = ledger.get(run.id).await?.unwrap();
+            assert_eq!(status.output, if hidden { "No update." } else { answer });
+            let events = ledger.changes(0).await?.changes;
+            assert_eq!(
+                events.iter().filter(|c| c.hidden).count(),
+                usize::from(hidden)
+            );
+            assert_eq!(events.last().unwrap().hidden, hidden);
+            if !hidden {
+                assert_eq!(next(&mut queue, now()?).await?.job, run.id);
+            }
+            assert!(matches!(queue.claim(now()?).await?, Next::Wait(_)));
+        }
         Ok(())
     }
 
@@ -604,6 +665,7 @@ mod tests {
                     &meeseeks::ledger::ReminderAction::Task {
                         when: "in 1m".into(),
                         message: "Write the brief.".into(),
+                        only_if: None,
                     },
                     1000,
                 )
