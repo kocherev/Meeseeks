@@ -2,7 +2,8 @@
 use crate::reactions::Edit;
 pub use crate::reactions::{Reaction, Reactions, Side};
 use crate::{
-    AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, memory, pairing, roster,
+    AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, library, memory, pairing,
+    roster,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -55,6 +56,7 @@ pub struct Snapshot {
     pub roster: Option<roster::Roster>,
     pub context: Option<crate::context::Settings>,
     pub memory: Option<memory::Reply>,
+    pub library: Option<library::Reply>,
     pub roster_receipt: Option<roster::Receipt>,
     pub soul: Option<roster::Soul>,
     pub roster_error: Option<RosterError>,
@@ -79,6 +81,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn supports_library(&self) -> bool {
+        self.connected
+            && self.roster.is_some()
+            && self.context.as_ref().is_some_and(|c| c.version >= 4)
+    }
+
     /// A cold-start tap can arrive before the current APNs registration is ready.
     pub fn accepts_alert(&self, job: i64, route: &str) -> bool {
         self.paired
@@ -117,6 +125,7 @@ impl Message {
 
 pub enum Command {
     Memory(memory::Query),
+    Library(library::Query),
     Select(Agent),
     EditRoster {
         request: String,
@@ -286,6 +295,7 @@ enum Action {
     Edited(roster::Receipt),
     Read(roster::Soul),
     Memory(memory::Response),
+    Library(library::Response),
     OwnerFailed(OwnerError),
     Push,
 }
@@ -294,6 +304,7 @@ enum Action {
 // until a receipt arrives so a retry cannot create a second agent.
 enum PendingOwner {
     Memory(memory::Query),
+    Library(library::Query),
     Edit(String, i64, roster::Action),
     Read(Agent, Option<i64>),
 }
@@ -303,6 +314,7 @@ impl PendingOwner {
         use reqwest::StatusCode;
         let response = match self {
             Self::Memory(query) => device.memory(query).await.map(Action::Memory),
+            Self::Library(query) => device.library(query).await.map(Action::Library),
             Self::Edit(request, expected, action) => device
                 .edit_roster(request, *expected, action)
                 .await
@@ -420,20 +432,28 @@ impl Conversation {
     }
 
     fn owner_failure(&mut self, request: PendingOwner, reason: OwnerError) {
-        if let PendingOwner::Memory(query) = request {
-            self.view.memory = Some(memory::Reply {
-                agent: query.agent,
-                request: query.request,
-                result: Err(reason),
-            });
-        } else {
-            self.view.roster_error = Some(reason);
+        match request {
+            PendingOwner::Memory(query) => {
+                self.view.memory = Some(memory::Reply {
+                    agent: query.agent,
+                    request: query.request,
+                    result: Err(reason),
+                })
+            }
+            PendingOwner::Library(query) => {
+                self.view.library = Some(library::Reply {
+                    request: query.request,
+                    result: Err(reason),
+                })
+            }
+            _ => self.view.roster_error = Some(reason),
         }
     }
 
     fn request_owner(&mut self, request: PendingOwner) {
         if self.view.roster.is_none()
             || matches!(&request, PendingOwner::Memory(_) if self.view.context.is_none())
+            || matches!(&request, PendingOwner::Library(_) if !self.view.supports_library())
         {
             self.owner_failure(request, OwnerError::Unavailable);
         } else if self.pending_owner.is_some() {
@@ -681,6 +701,7 @@ impl Conversation {
                         }
                     }
                     Command::Memory(query) => self.request_owner(PendingOwner::Memory(query)),
+                    Command::Library(query) => self.request_owner(PendingOwner::Library(query)),
                     Command::EditRoster {
                         request,
                         expected_revision,
@@ -772,6 +793,16 @@ impl Conversation {
                             self.refresh_roster |= matches!(response, memory::Response::Capture(_));
                             self.view.memory = Some(memory::Reply {
                                 agent: query.agent,
+                                request: query.request,
+                                result: Ok(response),
+                            });
+                        }
+                        Action::Library(response) => {
+                            let Some(PendingOwner::Library(query)) = self.pending_owner.take()
+                            else {
+                                anyhow::bail!("Missing library request.");
+                            };
+                            self.view.library = Some(library::Reply {
                                 request: query.request,
                                 result: Ok(response),
                             });
@@ -885,6 +916,7 @@ impl Conversation {
             self.view.sent = None;
             self.view.soul = None;
             self.view.memory = None;
+            self.view.library = None;
             self.view.roster_receipt = None;
             self.view.roster_error = None;
             self.view.send_failed = false;

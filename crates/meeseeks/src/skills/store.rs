@@ -150,7 +150,7 @@ impl Library {
             }
             let content: Option<String> = row.get(5)?;
             if let Some(text) = &content {
-                m.check_digest(text)?;
+                super::package::check_digest(&m, text)?;
             }
             visible.push((
                 Entry {
@@ -281,7 +281,7 @@ pub(super) async fn verify_content(db: &Connection, manifest: &Manifest) -> Resu
         .next()
         .await?
         .context("Missing skill file.")?;
-    manifest.check_digest(&row.get::<String>(0)?)
+    super::package::check_digest(manifest, &row.get::<String>(0)?)
 }
 
 pub(super) async fn install(db: &Connection, m: &Manifest, body: &str, reuse: bool) -> Result<()> {

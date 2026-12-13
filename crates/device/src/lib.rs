@@ -2,8 +2,10 @@
 mod agent;
 pub use agent::{AgentId, AgentId as Agent};
 pub mod batch;
+pub mod connections;
 pub mod context;
 pub mod image;
+pub mod library;
 pub mod memory;
 pub mod pairing;
 pub mod reactions;
@@ -12,6 +14,7 @@ pub mod reminder;
 mod replica;
 pub mod roster;
 pub mod session;
+pub mod skills;
 pub use replica::{AccessDenied, Device};
 
 use anyhow::{Context, Result, ensure};
@@ -204,6 +207,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
         arguments: serde_json::Value,
+    },
+    LibraryOwner {
+        request: String,
+        operation: library::Operation,
     },
     Roster,
     RosterEdit {
