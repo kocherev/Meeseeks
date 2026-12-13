@@ -2,7 +2,7 @@
 
 **Direction · 12 December 2026** · Talk to an agent in ordinary language. It can answer, ask for a missing detail or use an authorized tool. Chad is the default. A person can use Meeseeks for personal matters, for work or for both. No company setup, specialist or command syntax is required.
 
-This is the target design. The current pilot still has two fixed agents, command-based reminders and a lead review demo. Start with the [next assignment](docs/NEXT.md).
+This is the target design. Core now holds [legacy reviews](docs/qualification.md) for reference. The deployed pilot may still run an older build. Start with the [next assignment](docs/NEXT.md).
 
 ## What belongs where
 
@@ -15,7 +15,7 @@ This is the target design. The current pilot still has two fixed agents, command
 
 ## Build order
 
-1. **Remove the built-in lead review.** Retire `/qualify` and its fixed Chad → Sales → Chad sequence. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
+1. **Complete · Retire the lead demo.** Core no longer runs `/qualify`. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
 2. **Let Codex act in an existing chat.** Enable one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
 3. **Make agents configurable.** Replace the [fixed pair](crates/device/src/agent.rs) with stable IDs and editable names, instructions and permissions. Preserve existing IDs, chats, drafts, jobs and alert destinations. Scope the thread, workspace and memory to the owner, agent and personal or shared space. Never reuse a personal thread for shared work. Prove a third agent can be added and renamed without changing product code.
 4. **Use memory through conversation.** Let the owner ask an agent to remember, find, correct, share or forget a fact. Default to private. Sharing requires an explicit audience. Preserve existing shared notes within their original scope. Test conflicting facts for the same agent in two spaces and for two agents in one space.

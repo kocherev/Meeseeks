@@ -71,7 +71,9 @@ meeseeks submit --id first synthetic | jq -e '.id == 1' >/dev/null
 meeseeks submit --agent sales --id leads synthetic | jq -e '.id == 2' >/dev/null
 [[ $(meeseeks wait 2) == "sales answered synthetic" ]]
 meeseeks device "$root/device" sync | jq -e '.cursor == 6' >/dev/null
-meeseeks submit --id monday '/qualify demo' | jq -e '.id == 3' >/dev/null
+stop
+sqlite3 -bail "$profile/core.db" <crates/meeseeks/tests/support/archived.sql
+start "$port"
 meeseeks wait 3 | grep -q '1 qualified'
 meeseeks report 3 >"$root/qualified"
 printf '%s\n' 'Yellow' | meeseeks memory set chad label > /dev/null

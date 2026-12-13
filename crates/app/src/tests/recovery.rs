@@ -249,21 +249,15 @@ fn offline_copy_distinguishes_a_queued_message_from_an_unsaved_draft() {
 }
 
 #[test]
-fn a_batch_explains_what_to_fix_without_replaying_a_review() {
-    use meeseeks_device::batch;
-    let invalid = failure("failed", batch::INVALID);
-    assert!(contains(&invalid, "Check the lead list"));
-    assert!(invalid.presented("edit-local-1").is_some());
-    let mut missing = failure("failed", "Include evidence for at least one original lead.");
-    missing.update(|s, _| s.latest.jobs[0].prompt = "/qualify {}".into());
-    settle(&mut missing);
-    assert!(contains(&missing, "Include evidence"));
-    assert!(missing.presented("edit-local-1").is_some());
-    let mut incomplete = failure("attention", batch::UNCERTAIN);
-    incomplete.update(|s, _| s.latest.jobs[0].prompt = "/qualify demo".into());
-    settle(&mut incomplete);
-    assert!(contains(&incomplete, "Review incomplete"));
-    assert!(incomplete.presented("edit-local-1").is_none());
+fn retired_reviews_offer_no_replay_and_keep_old_parser_errors_private() {
+    for status in ["failed", "attention"] {
+        let mut rt = failure(status, "old parser error");
+        rt.update(|s, _| s.latest.jobs[0].prompt = "/qualify demo".into());
+        settle(&mut rt);
+        assert!(contains(&rt, "Request saved in chat"));
+        assert!(!contains(&rt, "old parser error"));
+        assert!(rt.presented("edit-local-1").is_none());
+    }
     let mut child = failure("failed", "Could not open Codex.");
     child.update(|s, _| s.latest.jobs[0].request = "sales:1".into());
     settle(&mut child);
@@ -283,14 +277,14 @@ fn an_owner_can_stop_a_queued_review_before_chad_starts() {
 }
 
 #[test]
-fn a_saved_batch_explains_the_wait_until_the_server_upgrades() {
+fn an_offline_review_explains_why_only_an_archive_can_sync() {
     let mut rt = failure("local", "");
     rt.update(|s, _| s.latest.jobs[0].prompt = "/qualify demo".into());
     settle(&mut rt);
     assert!(contains(&rt, "Update the server"));
     assert!(rt.presented("recovery-local-1").is_some());
     assert!(rt.presented("edit-local-1").is_none());
-    rt.update(|s, _| s.latest.commands.qualification = true);
+    rt.update(|s, _| s.latest.commands.archive_review = true);
     settle(&mut rt);
     assert!(!contains(&rt, "Update the server"));
     assert!(contains(&rt, "Saved on this device"));

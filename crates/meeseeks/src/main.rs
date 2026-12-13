@@ -70,8 +70,8 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
         match line.trim() {
             "" => continue,
             "/exit" | "/quit" => break,
-            s if meeseeks_device::batch::body(s).is_some() => {
-                eprintln!("Start the service with `meeseeks start` to ask Sales for a review.");
+            s if meeseeks_device::batch::retired(s) => {
+                eprintln!("The lead demo has been retired.");
                 continue;
             }
             s if meeseeks_device::reminder::body(s).is_some() => {

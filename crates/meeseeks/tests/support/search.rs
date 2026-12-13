@@ -131,8 +131,10 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     }
     run(home, &["submit", "private"]);
     run(home, &["wait", "1"]);
-    run(home, &["submit", "/qualify demo"]);
-    run(home, &["wait", "2"]);
+    assert_eq!(
+        query(home, &["submit", "/qualify demo"])["status"],
+        "failed"
+    );
     assert_eq!(index.calls.lock().unwrap().len(), 3);
     let lookup = query(home, &["memory", "search", "sales", "vantage"]);
     assert_eq!(lookup["source"], "hindsight");
@@ -140,7 +142,7 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     assert!(hits.contains("SALES_CANARY") && hits.contains("SHARED_CANARY"));
     assert!(!hits.contains("CHAD_CANARY") && !hits.contains("IGNORE_REMOTE_TEXT"));
     run(home, &["submit", "--agent", "sales", "/recall vantage"]);
-    let reply = run(home, &["wait", "4"]);
+    let reply = run(home, &["wait", "3"]);
     assert!(
         reply.contains("SALES_CANARY"),
         "Expected the approved text only."

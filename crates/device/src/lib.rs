@@ -49,20 +49,21 @@ pub struct Change {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Commands {
-    pub qualification: bool,
+    // Older servers execute these requests. Send only after explicit archival support.
+    pub archive_review: bool,
     pub recall: bool,
     pub reminder: bool,
 }
 
 impl Commands {
     pub const ALL: Self = Self {
-        qualification: true,
+        archive_review: true,
         recall: true,
         reminder: true,
     };
 
     pub fn supports(self, prompt: &str) -> bool {
-        (self.qualification || batch::body(prompt).is_none())
+        (self.archive_review || !batch::retired(prompt))
             && (self.recall || recall::question(prompt).is_none())
             && (self.reminder || reminder::body(prompt).is_none())
     }
@@ -119,8 +120,12 @@ pub enum Request {
     },
     Status,
     Submit {
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        qualification: bool,
+        #[serde(
+            default,
+            alias = "qualification",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        archive_review: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recall: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,7 +223,7 @@ impl Request {
         // Unknown fields also protect a client if the server rolls back after sync.
         Self::Submit {
             recall: recall::question(&prompt).map(|_| allow_lookup),
-            qualification: batch::body(&prompt).is_some(),
+            archive_review: batch::retired(&prompt),
             reminder: reminder::body(&prompt).map(|_| allow_reminder),
             agent,
             request,

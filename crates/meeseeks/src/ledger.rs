@@ -5,10 +5,9 @@ use meeseeks_device::{Agent, CHANGES_LIMIT, Change, PAGE, Updates, image};
 pub use meeseeks_device::{Event, Job};
 use turso::{Connection, Row};
 
-mod handoff;
+mod archive;
 mod reactions;
 mod reminders;
-pub use handoff::Assignment;
 pub use reminders::ReminderPoll;
 
 fn from_row(row: Row) -> Result<Job> {
@@ -51,14 +50,6 @@ impl Ledger {
                 paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1))
             );
             CREATE INDEX IF NOT EXISTS reminder_clock ON reminders(paused,due,job);
-            CREATE TABLE IF NOT EXISTS qualifications (
-                chad INTEGER PRIMARY KEY REFERENCES jobs(id),
-                sales INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
-                batch TEXT NOT NULL,
-                assessment TEXT,
-                review TEXT,
-                report TEXT
-            );
             CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY,
                 job INTEGER NOT NULL REFERENCES jobs(id),
@@ -139,11 +130,11 @@ impl Ledger {
         }
         Self::validate_request(request)?;
         ensure!(!prompt.trim().is_empty(), "Missing message.");
-        if let Some(body) = meeseeks_device::batch::body(prompt) {
-            return self.accept_batch(agent, request, prompt, image, body).await;
-        }
-        let failure =
-            meeseeks_device::reminder::body(prompt).map(|_| meeseeks_device::reminder::LEGACY);
+        let failure = if meeseeks_device::batch::retired(prompt) {
+            Some(meeseeks_device::batch::RETIRED)
+        } else {
+            meeseeks_device::reminder::body(prompt).map(|_| meeseeks_device::reminder::LEGACY)
+        };
         Ok(
             Self::insert(&self.db, agent, request, prompt, image, failure)
                 .await?
@@ -287,11 +278,7 @@ impl Ledger {
             .db
             .query(
                 "UPDATE jobs SET status='running'
-                 WHERE id=(SELECT j.id FROM jobs j WHERE j.agent=?1 AND j.status='queued'
-                     AND NOT EXISTS (
-                         SELECT 1 FROM qualifications q JOIN jobs s ON s.id=q.sales
-                         WHERE q.chad=j.id AND s.status IN ('queued','running')
-                     ) ORDER BY j.id LIMIT 1)
+                 WHERE id=(SELECT j.id FROM jobs j WHERE j.agent=?1 AND j.status='queued' ORDER BY j.id LIMIT 1)
                  AND NOT EXISTS (SELECT 1 FROM jobs WHERE agent=?1 AND status='running')
                  RETURNING id,request,prompt,status,output,image IS NOT NULL,agent",
                 [agent.id()],
@@ -310,14 +297,8 @@ impl Ledger {
             matches!(status, "complete" | "failed" | "attention"),
             "Invalid final status."
         );
-        if let Some(run) = self.run_for(id).await? {
-            return self.finish_stage(run, id, status, output).await;
-        }
-        Self::finish_one(&self.db, id, status, output).await
-    }
-
-    async fn finish_one(db: &Connection, id: i64, status: &str, output: &str) -> Result<()> {
-        let updated = db
+        let updated = self
+            .db
             .execute(
                 "UPDATE jobs SET status=?1, output=?2 WHERE id=?3 AND status='running'",
                 (status, output, id),
@@ -329,6 +310,7 @@ impl Ledger {
 
     /// Run once at startup under the profile lock, before starting any new work.
     pub async fn recover(&mut self) -> Result<()> {
+        self.hold_reviews().await?;
         self.db
             .execute(
                 "UPDATE jobs SET status='attention', output=?1 WHERE status='running'",

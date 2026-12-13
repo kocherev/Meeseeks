@@ -4,14 +4,14 @@ One dedicated Linux host runs one profile. Only the paired device API listens on
 
 ## Rehearse first
 
-Use stable Rust, Bash, OpenSSL, curl with TLS 1.3 and public key pinning, jq, sha256sum and [Restic](https://restic.readthedocs.io/en/stable/020_installation.html). The drill was developed with Restic 0.20.0. Cache Cargo dependencies first. On macOS, select an OpenSSL build of curl in PATH if the system curl lacks pinning.
+Use stable Rust, Bash, SQLite 3, OpenSSL, curl with TLS 1.3 and public key pinning, jq, sha256sum and [Restic](https://restic.readthedocs.io/en/stable/020_installation.html). The drill was developed with Restic 0.20.0. Cache Cargo dependencies first. On macOS, select an OpenSSL build of curl in PATH if the system curl lacks pinning.
 
 ```bash
 make check
 ops/drill
 ```
 
-The [drill](../ops/drill) runs the actual server on loopback with the existing Rust test double for Codex. It tests a busy profile, wrong host, wrong backup key, private file permissions, two release paths, a damaged release and rollback. It restores an encrypted local backup into a clean directory. A new client must retrieve the same result and event sequence. Old devices and unused invitations must fail. A duplicate submission must keep its original ID. New turns must resume both saved synthetic threads. Both workspaces must match the originals. The [reviewed lead report](qualification.md) must match byte for byte. Retrying its receipt must start no new model turns.
+The [drill](../ops/drill) runs the actual server on loopback with the existing Rust test double for Codex. It tests a busy profile, wrong host, wrong backup key, private file permissions, two release paths, a damaged release and rollback. It restores an encrypted local backup into a clean directory. A new client must retrieve the same result and event sequence. Old devices and unused invitations must fail. A duplicate submission must keep its original ID. New turns must resume both saved synthetic threads. Both workspaces must match the originals. The [archived pilot report](qualification.md) must match byte for byte. Retrying its receipt must start no new model turns.
 
 This covers local recovery. Check systemd, outbound network access, off-host storage, real account recovery, notifications and phone connectivity separately.
 
@@ -133,7 +133,7 @@ Store the profile at the original absolute path. Remove temporary backup access,
 
 ## Upgrade or roll back
 
-**Reminders require profile format 5.** Take a stopped backup before upgrading. Use the new release’s maintenance tool to switch the server first. Upgrade all clients before using Sales, sending a lead batch, setting a reminder or asking for [notes](memory.md). Older workers can run linked jobs out of order or send a search command as ordinary chat. Keep optional Hindsight configuration outside the profile. Review the destination and retained notes before reconnecting a restored copy. Never start older workers on a migrated profile or reopen an upgraded device cache with an older client. To return to an earlier format, restore its matching pre-upgrade snapshot on a separate host, reconcile later work and pair fresh clients.
+**Reminders require profile format 5.** Take a stopped backup before upgrading. Use the new release’s maintenance tool to switch the server first. Upgrade all clients before using Sales, syncing an old review, setting a reminder or asking for [notes](memory.md). Older workers can run linked jobs out of order or send a search command as ordinary chat. Keep optional Hindsight configuration outside the profile. Review the destination and retained notes before reconnecting a restored copy. Never start older workers on a migrated profile or reopen an upgraded device cache with an older client. To return to an earlier format, restore its matching pre-upgrade snapshot on a separate host, reconcile later work and pair fresh clients.
 
 Stage a new verified bundle under a fresh release ID. Retain the previous directory. Record `readlink /opt/meeseeks/current`, take a verified backup and keep the service stopped. Use `"$release/maint" activate "$profile" "$base" "$RELEASE"` to check the profile format and all artifact hashes and atomically switch the link. Verify the unit, reload systemd, start it and repeat the checks.
 

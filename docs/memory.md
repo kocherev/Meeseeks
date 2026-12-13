@@ -34,7 +34,7 @@ An exact retry returns the same revision. A delayed edit cannot replace a newer 
 - Core looks for the complete topic in the current message. Case, spaces and punctuation can change. The topic `target-market` matches “target market” and does not match “target markets”.
 - A role-specific note takes precedence over a company note with the same topic. Retiring that override restores the shared note. Longer matches come first. Ties follow the order of the question.
 - Core selects up to three notes. The context it adds, including the JSON and instructions, fits in 1,536 bytes. A note that cannot fit is skipped. Without a match, the model gets the original message.
-- The [lead workflow](qualification.md) uses only the submitted list and its criterion. It does not read these notes.
+- [Archived reviews](qualification.md) never trigger memory searches.
 - The service keeps approved notes in the profile database. Notes have no device API. A reply can quote a fact, and every paired device can read both chat histories. Use separate installations for different owners. Never store passwords or credentials here.
 
 Run `cargo test --locked -p meeseeks --test memory` for the selection rules. The restart test checks both agents and device access. The [restore drill](operations.md) compares each set of notes after an encrypted restore.

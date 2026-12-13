@@ -143,10 +143,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("lead-check", |s| batch_preview(s, "queued", "")),
     ("lead-problem", |s| {
-        batch_preview(s, "failed", meeseeks_device::batch::INVALID)
+        batch_preview(s, "failed", meeseeks_device::batch::RETIRED)
     }),
     ("lead-review", |s| {
-        batch_preview(s, "attention", meeseeks_device::batch::UNCERTAIN)
+        batch_preview(s, "attention", meeseeks_device::batch::RETIRED)
     }),
     ("lead-results", |s| {
         batch_preview(

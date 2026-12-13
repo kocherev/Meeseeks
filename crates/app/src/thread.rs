@@ -281,7 +281,7 @@ fn turn(s: &Chat, job: &Message, l: Layout, live: bool) -> El {
         };
         pair = reactions::append(pair, bubble.child(content), l, job, Side::Chad);
     }
-    let reviewing = job.status == "queued" && meeseeks_device::batch::body(&job.prompt).is_some();
+    let reviewing = job.status == "queued" && meeseeks_device::batch::retired(&job.prompt);
     let (label, state) = match job.status.as_str() {
         "complete" => return pair,
         "local" if live && !s.latest.commands.supports(&job.prompt) => {
