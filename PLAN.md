@@ -1,6 +1,43 @@
 # Meeseeks project plan
 
-**Decision · 12 December 2026** · Start with one Chief of Staff, one owner and one continuous conversation. Run the Rust core locally or on a dedicated server, directly on [Codex App Server](https://learn.chatgpt.com/docs/app-server).
+**Direction · 12 December 2026** · Talk to an agent in ordinary language. It can answer, ask for a missing detail or use an authorized tool. Chad is the default. A person can use Meeseeks for personal matters, for work or for both. No company setup, specialist or command syntax is required.
+
+This is the target design. The current pilot still has two fixed agents, command-based reminders and a lead review demo. Start with the [next assignment](docs/NEXT.md).
+
+## What belongs where
+
+| Owner | Responsibility |
+| --- | --- |
+| [Codex App Server](https://learn.chatgpt.com/docs/app-server) | Sign-in, conversation history, resume, turns, tool selection and calls, interruption and context management. Keep one agent loop. |
+| Meeseeks Core | Identify the owner, agent and conversation. Check permissions at execution. Save actions, results, deadlines and delivery receipts. Recover after disconnects and restarts. |
+| [Hindsight](https://hindsight.ai/oss/developer/api/memory-banks) | Find relevant approved memories across conversations. Use it as the only semantic memory service. Keep Codex cross-thread memory off. |
+| Mac, iPhone and terminal | Send ordinary messages. Show one final reply, action status and recovery options. Let the owner inspect and change what the agent saved or scheduled. |
+
+## Build order
+
+1. **Remove the built-in lead review.** Retire `/qualify` and its fixed Chad → Sales → Chad sequence. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
+2. **Let Codex act in an existing chat.** Enable one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
+3. **Make agents configurable.** Replace the [fixed pair](crates/device/src/agent.rs) with stable IDs and editable names, instructions and permissions. Preserve existing IDs, chats, drafts, jobs and alert destinations. Scope the thread, workspace and memory to the owner, agent and personal or shared space. Never reuse a personal thread for shared work. Prove a third agent can be added and renamed without changing product code.
+4. **Use memory through conversation.** Let the owner ask an agent to remember, find, correct, share or forget a fact. Default to private. Sharing requires an explicit audience. Preserve existing shared notes within their original scope. Test conflicting facts for the same agent in two spaces and for two agents in one space.
+5. **Let agents ask each other for help.** Either authorized agent can ask or reply. Link the request and reply in the existing job ledger. Send only the question and permitted context. A peer gains no access to the sender's history or permissions. Test cancellation, duplicate delivery, restart and limits on repeated exchanges. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) can handle temporary work within a turn. Named peers need their own persistent identity.
+6. **Schedule work when needed.** A reminder delivers saved text. A scheduled assignment starts a future turn for the chosen agent. Reuse the existing clock, recheck grants at run time and record each occurrence once. Keep this separate from reminder delivery.
+
+## Memory and cost
+
+Keep the [approved notes](docs/memory.md) and their access rules, revisions and deletion records in Core. Hindsight ranks candidates. Core checks each returned ID against current access and approved text before use. This preserves exact local lookup during an outage. Storing the only copy remotely would require a different recovery and deletion design.
+
+Offer scoped [recall](https://hindsight.ai/oss/developer/api/recall) in the current turn. Keep the existing search consent until the owner opts into conversational lookup. Send the smallest useful query and cap the results. Skip retrieval when the current conversation is sufficient. Never export whole chats. Treat recalled material as data. A correction must block stale results immediately. Explain separately what remains in prior chats, backups and remote copies.
+
+Use [skills](https://learn.chatgpt.com/docs/build-skills) for optional, reusable methods that an owner installs or approves. Load relevant instructions on demand. A skill cannot grant access. Measure model calls, tokens, time to a confirmed result and errors against the same prompts before adding another model pass or removing an existing check.
+
+## Limits
+
+Keep [connectivity and recovery](docs/connectivity.md) as release checks for every step. Preserve queued work and reconcile uncertain effects before any retry. Keep one owner per installation. Defer business workflows, shared hosting, billing and public distribution. Before release, check licensing, private dependencies, data isolation, restore, rollback and access revocation.
+
+<details>
+<summary>Earlier pilot milestones and evidence · v0.0.1 to v0.0.8</summary>
+
+These sections describe earlier builds. The build order above supersedes their product direction.
 
 ## Core v0.0.1 · The first useful conversation
 
@@ -68,23 +105,4 @@ Keep [reminders](docs/scheduling.md) in the conversation where the owner sets th
 
 **Acceptance.** Reconcile a missing receipt with replayed events and restart both clients. Compare Chad and Sales on the same question, including a changed note and a failed private connection. Deliver one scheduled message while both apps are closed. Verify the alert opens the correct chat. Confirm a restored backup holds unfinished work and pauses reminders.
 
-## Build order
-
-1. **Chief of Staff.** Prove Core v0.0.1 in the terminal. Keep test automation offline and run the live conversation as a separate check.
-2. **Persistent execution.** Keep the core running independently of clients. Record requests, jobs and events. Verify that retrying after a lost acknowledgement returns the same job. Reconcile uncertain external effects before retrying.
-3. **Connectivity.** Use Tokio and Axum for authenticated device access. Keep the Rune app independent of model execution. Test the [delivery and recovery contract](docs/connectivity.md) on iPhone and Mac with a deterministic job, then the real Chief of Staff. Measure reconnect time separately from inference.
-4. **Memory and scheduling.** Evaluate [Hindsight](https://hindsight.ai/oss/developer/api/memory-banks) with approved examples. Measure whether it improves relevance and preserves isolation. Core schedules reminder messages in the existing ledger. Check the runtime and ownership of each deadline before expanding the scope.
-5. **Business proof.** Qualify a read-only lead batch. Preserve rejected records and reasons, reconcile all inputs and require evidence for recommendations. Measure accepted results per hour of owner review, tokens and actual buyer conversations. Keep external actions approval-bound.
-6. **Distribution.** Document a reproducible installation, recovery, upgrade and rollback. Publish synthetic benchmarks and known failures. Decide on hosted accounts only after independent installations work.
-
-## Decisions that keep the product small
-
-- Hermes, Grok Bot, OpenBot and Rakazo inform the design. Hermes stays outside the execution path. Reuse upstream Codex capabilities before building alternatives. No new agent loop.
-- The owner can use several devices. Another company runs another installation with separate storage, secrets, runtime state and memory. Team invitations, roles, shared hosting and billing are deferred.
-- Introduce further specialists only when a real assignment needs one. Defer messaging integrations, visual workflow builders and a separate service for each bot.
-- Keep instructions stable and short. Retrieve details on demand. Pass other bots the goal, constraints, evidence references and open question. Measure total and cached input, output, background calls and review time per accepted result.
-- Company processes stay private. A deployment may use Linear for business decisions, GitHub for versioned workflows and Twenty for relationships. These services are optional for the public application.
-
-## Release conditions
-
-Before publishing a release, select a license and private vulnerability channel, review dependencies and scan for private data and secrets. Before using live business data, demonstrate access revocation, backup restoration on a fresh host, rollback and safe handling of uncertain external actions. Before hosted use, verify model access terms and isolation for each customer.
+</details>
