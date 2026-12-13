@@ -458,10 +458,18 @@ fn the_picker_inserts_reviewable_text_and_limits_image_preview_size() {
     pick(&mut rt, path);
     assert!(rt.state.error.unwrap().detail.contains("48 KiB"));
     assert_eq!(rt.state.draft.text, "test.md\nDraft only.");
-    pick(
-        &mut rt,
+    let png = folder.path().join("photo.png");
+    std::fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("apple/Icon.png"),
-    );
+        &png,
+    )
+    .unwrap();
+    let link = folder.path().join("link.png");
+    std::os::unix::fs::symlink(&png, &link).unwrap();
+    pick(&mut rt, link);
+    assert!(rt.state.attachment.is_none());
+    assert_eq!(rt.state.error.unwrap().title, "That’s not a file");
+    pick(&mut rt, png);
     let (_, image) = rt.state.attachment.as_ref().unwrap();
     assert_eq!(image.wait().unwrap(), [144, 144]);
     assert!(rt.state.can_send());
