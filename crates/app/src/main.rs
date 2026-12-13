@@ -3,6 +3,7 @@ mod chat;
 mod help;
 #[cfg(any(target_os = "ios", test))]
 mod ios;
+mod network;
 mod notifications;
 #[cfg(feature = "preview")]
 mod preview;
@@ -68,6 +69,7 @@ impl Chat {
             })
         });
         Self {
+            _network: network::Monitor::start(session.path_updates()),
             session: Some(session),
             #[cfg(target_os = "ios")]
             page: Page::Roster,

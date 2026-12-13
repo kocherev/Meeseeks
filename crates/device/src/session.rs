@@ -8,6 +8,7 @@ use std::{collections::HashMap, fs, os::unix::fs::DirBuilderExt, path::Path, tim
 use tokio::time::Instant;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
 #[cfg(test)]
@@ -105,6 +106,7 @@ pub enum Command {
     Older,
     Logout,
     Retry,
+    PathChanged,
     Draft(String),
     SaveDraft(String),
     Cancel(i64),
@@ -139,6 +141,21 @@ impl Session {
         Self(tx)
     }
 
+    /// The first path describes startup. Later usable paths can replace a
+    /// stalled connection even if the device never reported going offline.
+    pub fn path_updates(&self) -> impl Fn(bool) + Send + Sync + 'static {
+        let started = AtomicBool::new(false);
+        let session = self.0.downgrade();
+        move |usable| {
+            if started.swap(true, Ordering::Relaxed)
+                && usable
+                && let Some(session) = session.upgrade()
+            {
+                let _ = session.send(Command::PathChanged);
+            }
+        }
+    }
+
     pub fn send(&self, cmd: Command) -> Result<(), String> {
         self.0.send(cmd).map_err(|_| "Session stopped.".to_owned())
     }
@@ -168,8 +185,12 @@ async fn run(
             false
         }) {
             unpaired(publish, notice.take());
-            let Some(command) = rx.recv().await else {
-                return Ok(());
+            let command = loop {
+                match rx.recv().await {
+                    None => return Ok(()),
+                    Some(Command::PathChanged) => continue,
+                    Some(command) => break command,
+                }
             };
             if let Command::Pair(input) = command {
                 if dir.exists() && fs::read_dir(&dir)?.next().is_none() {
@@ -386,10 +407,22 @@ impl Conversation {
             ))
         };
         tokio::pin!(remote);
+        let mut handoff = None;
         loop {
+            let reconnect = async {
+                match handoff {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
-                command=rx.recv()=> match command {
-                    Some(Command::Draft(text))=>{
+                command = rx.recv() => match command {
+                    Some(Command::PathChanged) => {
+                        // Let a receipt already in flight win. A burst of route
+                        // updates must not push this deadline back indefinitely.
+                        handoff.get_or_insert_with(|| Instant::now() + Duration::from_millis(150));
+                    }
+                    Some(Command::Draft(text)) => {
                         let previous = self.view.draft_unsaved;
                         save_draft(device, &mut self.view, &mut self.unsaved, text).await;
                         // Only a change of save state should interrupt the network wait.
@@ -397,9 +430,10 @@ impl Conversation {
                             return Ok(Action::DraftStatus);
                         }
                     }
-                    other=>return Ok(Action::Command(other)),
+                    other => return Ok(Action::Command(other)),
                 },
-                action=&mut remote=>return action,
+                action = &mut remote => return action,
+                _ = reconnect => return Ok(Action::Command(Some(Command::PathChanged))),
             }
         }
     }
@@ -545,6 +579,11 @@ impl Conversation {
                         self.view.push_ready = false;
                         self.pending_push = Some(PendingPush::new(Some(token)));
                         self.next = Instant::now();
+                    }
+                    Command::PathChanged => {
+                        self.follow = false;
+                        self.next = Instant::now();
+                        continue;
                     }
                     Command::Retry => {
                         self.follow = false;

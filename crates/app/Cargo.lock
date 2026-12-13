@@ -2389,6 +2389,7 @@ dependencies = [
 name = "meeseeks-app"
 version = "0.0.7"
 dependencies = [
+ "block2 0.6.2",
  "dispatch2",
  "meeseeks-device",
  "objc2 0.6.5",
