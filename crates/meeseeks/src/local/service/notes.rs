@@ -126,9 +126,8 @@ impl Service {
                 Ok(Vec::new())
             }
         };
-        let (primary, company) = tokio::join!(search(own), search(shared));
-        match (primary, company) {
-            (Ok(agent), Ok(company)) => {
+        match tokio::try_join!(search(own), search(shared)) {
+            Ok((agent, company)) => {
                 result.hits = Hits {
                     agent,
                     company,
@@ -136,7 +135,7 @@ impl Service {
                 };
                 result.source = Source::Hindsight;
             }
-            _ => result.source = Source::LocalFallback,
+            Err(_) => result.source = Source::LocalFallback,
         }
         Ok(result)
     }

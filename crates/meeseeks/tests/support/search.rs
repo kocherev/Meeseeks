@@ -11,10 +11,19 @@ struct Index {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     entered: Arc<AtomicBool>,
     release: Arc<Notify>,
+    stalled: Arc<Notify>,
 }
 
 async fn handle(State(index): State<Index>, uri: Uri, Json(body): Json<Value>) -> Json<Value> {
     let bank = uri.path().split('/').nth(4).unwrap().to_owned();
+    if body["query"] == "stalled region" {
+        if bank.ends_with("-chad") {
+            index.stalled.notify_one();
+            return std::future::pending().await;
+        }
+        index.stalled.notified().await;
+        return Json(json!({"bank_id":"wrong", "results":[]}));
+    }
     if body["query"] == "outage" || body["query"] == "region" {
         return Json(json!({"invalid":"Do not show the raw response"}));
     }
@@ -184,6 +193,16 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     let fallback = query(home, &["memory", "search", "sales", "region"]);
     assert_eq!(fallback["source"], "local_fallback");
     assert_eq!(fallback["notes"][0]["text"], "SHARED_CANARY");
+    let started = Instant::now();
+    let fallback = query(home, &["memory", "search", "chad", "stalled region"]);
+    let elapsed = started.elapsed();
+    assert_eq!(fallback["source"], "local_fallback");
+    assert_eq!(fallback["notes"][0]["text"], "SHARED_CANARY");
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "A failed company search waited {elapsed:?} for a stalled agent search"
+    );
+    println!("Local fallback returned the approved note in {elapsed:?} while one bank stalled.");
     super::memory::put(home, "company", "hold", "HOLD");
     let mut writing = cli(home)
         .args(["memory", "index", "company", "hold", "1"])
