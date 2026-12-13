@@ -1,0 +1,33 @@
+[package]
+name = "meeseeks-studio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bytemuck = "1"
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", features = ["tooling"] }
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"
+
+# Rune requires its patched crates and a common revision at the workspace root.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+png = "0.18"
