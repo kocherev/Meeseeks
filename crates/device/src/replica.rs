@@ -98,12 +98,12 @@ impl Device {
             .context("Missing device schema version.")?
             .get(0)?;
         ensure!(
-            matches!(version, 0..=5),
+            matches!(version, 0..=6),
             "Update Meeseeks to open this device."
         );
         // Never reconstruct an empty queue under an existing version marker.
         if version > 0 {
-            let schema = if version == 5 {
+            let schema = if version >= 5 {
                 "SELECT agent,request,prompt,job,recall,reminder,agent_tools,roster,context_grant,context_settings,context_active FROM outbox,settings LIMIT 0"
             } else if version == 4 {
                 "SELECT agent,request,prompt,job,recall,reminder,agent_tools,roster FROM outbox,settings LIMIT 0"
@@ -209,6 +209,10 @@ impl Device {
                  COMMIT;",
             )
             .await?;
+        }
+        if version < 6 {
+            // Older clients cannot send or export queued grants with a capability revision.
+            db.execute_batch("PRAGMA user_version=6;").await?;
         }
         Ok(Self {
             _lock: lock,

@@ -12,10 +12,14 @@ fn change(seq: i64, id: i64, agent: &str, status: &str) -> Change {
 
 #[tokio::test]
 async fn future_or_incomplete_caches_cannot_be_opened() -> Result<()> {
-    let home = tempfile::tempdir()?;
-    let dir = home.path().join("device");
-    pairing::local(&dir, home.path())?;
-    for version in [6, 5, 4, 3, 2] {
+    for version in 1..=7 {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("device");
+        pairing::local(&dir, home.path())?;
+        if version == 7 {
+            // A future marker must block opening even with every current column present.
+            Device::open(&dir).await?;
+        }
         {
             let db = turso::Builder::new_local(dir.join("cache.db").to_str().unwrap())
                 .build()
@@ -26,7 +30,7 @@ async fn future_or_incomplete_caches_cannot_be_opened() -> Result<()> {
         }
         assert!(
             Device::open(&dir).await.is_err(),
-            "empty schema version {version}"
+            "unexpectedly opened version {version}"
         );
     }
     Ok(())

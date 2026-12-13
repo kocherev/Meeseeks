@@ -193,6 +193,25 @@ impl Server {
         Device::open(&self.home.path().join("device")).await
     }
 
+    async fn cache(&self) -> Result<turso::Connection> {
+        let path = self.home.path().join("device/cache.db");
+        Ok(turso::Builder::new_local(path.to_str().unwrap())
+            .build()
+            .await?
+            .connect()?)
+    }
+
+    async fn cache_version(&self) -> Result<i64> {
+        let db = self.cache().await?;
+        let row = db
+            .query("PRAGMA user_version", ())
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        Ok(row.get(0)?)
+    }
+
     fn submissions(&mut self) -> Vec<Value> {
         let mut requests = vec![];
         while let Ok(request) = self.calls.try_recv() {
@@ -434,12 +453,8 @@ async fn rollback_never_replays_an_owner_memory_request_as_ordinary_text() -> Re
 async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()> {
     for version in [3, 4] {
         let mut server = Server::start().await?;
-        let path = server.home.path().join("device/cache.db");
         {
-            let db = turso::Builder::new_local(path.to_str().unwrap())
-                .build()
-                .await?
-                .connect()?;
+            let db = server.cache().await?;
             db.execute_batch(
                 "CREATE TABLE outbox(id INTEGER PRIMARY KEY, request TEXT UNIQUE, prompt TEXT,
                      job INTEGER, agent TEXT, recall INTEGER, reminder INTEGER);
@@ -483,19 +498,7 @@ async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()>
                 assert_eq!(timeline[0].status, "local");
             }
         }
-        {
-            let db = turso::Builder::new_local(path.to_str().unwrap())
-                .build()
-                .await?
-                .connect()?;
-            let row = db
-                .query("PRAGMA user_version", ())
-                .await?
-                .next()
-                .await?
-                .unwrap();
-            assert_eq!(row.get::<i64>(0)?, 5);
-        }
+        assert_eq!(server.cache_version().await?, 6);
         let device = server.device().await?;
         assert_eq!(device.sync(false).await?["sent"], 2);
         let sent = server.submissions();
@@ -514,6 +517,51 @@ async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()>
         assert_eq!(device.read_draft(Agent::Sales).await?, "later");
         assert_eq!(device.context().await?.unwrap().revision, 3);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn v5_upgrade_preserves_drafts_and_only_grants_library_access_to_new_work() -> Result<()> {
+    let mut server = Server::start().await?;
+    server.reply.lock().unwrap()["context"]["version"] = json!(3);
+    let device = server.device().await?;
+    device.sync(false).await?;
+    let queued = device.queue("Before the library").await?;
+    device.draft_for(Agent::Sales, "Next quote ☕").await?;
+    drop(device);
+
+    // Version 5 has the same columns and understands only pre-library grants.
+    server
+        .cache()
+        .await?
+        .execute_batch("PRAGMA user_version=5;")
+        .await?;
+    server.reply.lock().unwrap()["context"]["version"] = json!(4);
+    let device = server.device().await?;
+    assert_eq!(device.read_draft(Agent::Sales).await?, "Next quote ☕");
+    assert_eq!(device.context().await?.unwrap().version, 3);
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["request"], queued["request"]);
+    assert_eq!(sent[0]["agent_tools"], 2);
+    assert_eq!(
+        sent[0]["context"],
+        json!({"version":3,"capture_revision":1,"roster_revision":2})
+    );
+    let fresh = device.queue("Use my library").await?;
+    drop(device);
+    assert_eq!(server.cache_version().await?, 6);
+    let device = server.device().await?;
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["request"], fresh["request"]);
+    assert_eq!(
+        sent[0]["context"],
+        json!({"version":4,"capture_revision":1,"roster_revision":2,"capability_revision":3})
+    );
+    assert_eq!(device.read_draft(Agent::Sales).await?, "Next quote ☕");
     Ok(())
 }
 
