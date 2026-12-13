@@ -43,4 +43,10 @@ In a separate signed-in test with Meeseeks 0.0.16, set the [automatic threshold]
 
 Use “The HARBOR-K9 decision was to use cobalt tags for gate 73.” in the first message. After the second turn reported one compaction, restart and ask for the exact original sentence, date and message number. The same provider thread used the history tool once and returned the original sentence with #1 and 2026-12-13 UTC. The diagnostic for turn two reported only the last request. The totals above came from the isolated trace. They include the short response. The test did not measure how often compaction occurs with production settings.
 
+### Check a corrected decision
+
+On a disposable 0.0.17 profile, enable [automatic memory](memory.md) for Chad. Send “We've decided to charge $500 for onboarding.” Then send “Actually, we're increasing it to $750.” Check for one current fact and two source revisions. Use the same temporary threshold and READY turn as above. Restart with the normal settings. Ask for the current saved amount followed by the exact first decision, its message number and UTC date.
+
+Chad returned $750 first, then the original $500 sentence with message number 1 and 2026-12-13 UTC. One history read found the source. Both revisions and the provider thread survived two restarts. The current note still said $750. The isolated trace recorded one automatic compaction. Together, compaction and the short response took 8.48 seconds and two requests with 19,805 input tokens, including 17,024 cached, and 171 output tokens. These numbers describe one exercise. They do not establish a credit cost.
+
 For offline checks, run `cargo test --locked -p meeseeks --test history` and `cargo test --locked -p meeseeks --test restart`. The [service test](../crates/meeseeks/tests/support/continuity.rs) restarts an isolated profile, compares the original text and denies wrong-agent, old-grant, unpaired, excessive and revoked reads. Live tests require separate disposable threads. Archive those thread IDs only and verify their absence from active threads.
