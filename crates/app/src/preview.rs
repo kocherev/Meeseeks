@@ -279,6 +279,13 @@ fn chat(s: &mut Chat) {
 }
 
 pub fn conversation(agent: Agent) -> Snapshot {
+    if matches!(agent, Agent::Custom(_)) {
+        return Snapshot {
+            paired: true,
+            agent,
+            ..Default::default()
+        };
+    }
     if agent == Agent::Sales {
         return Snapshot {
             paired: true,

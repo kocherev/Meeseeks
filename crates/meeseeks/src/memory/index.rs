@@ -29,10 +29,18 @@ async fn reserve(tx: &turso::Connection, scope: &str, destination: &str) -> Resu
 impl Notebook {
     /// Reserve identities for an operator's allowlist. No document is approved or sent.
     pub async fn reserve_banks(&mut self, destination: &str) -> Result<Vec<String>> {
+        self.reserve_agent_banks(destination, &Agent::ALL).await
+    }
+
+    pub async fn reserve_agent_banks(
+        &mut self,
+        destination: &str,
+        agents: &[Agent],
+    ) -> Result<Vec<String>> {
         ensure!(!destination.is_empty(), "Missing memory destination.");
         let tx = self.db.unchecked_transaction().await?;
         let mut ids = Vec::new();
-        for scope in Agent::ALL.into_iter().map(Agent::id).chain(["company"]) {
+        for scope in agents.iter().map(Agent::id).chain(["company"]) {
             reserve(&tx, scope, destination).await?;
             let row = tx
                 .query(

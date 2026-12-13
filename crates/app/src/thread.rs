@@ -161,7 +161,7 @@ fn list(s: &Chat, l: Layout) -> El {
             move |s: &Chat, i| s.latest.jobs[key(i)].request.as_str().into(),
             move |s: &Chat, i| {
                 let job = &s.latest.jobs[index(i)];
-                let live = s.latest.connected && !s.offscreen;
+                let live = s.latest.connected && !s.offscreen && s.available(s.latest.agent);
                 let version = (
                     (l.width.to_bits(), l.body.size.to_bits(), l.small),
                     job.id,

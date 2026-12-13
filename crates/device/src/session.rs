@@ -1,7 +1,7 @@
 //! One device actor owns SQLite. Only network waits are interrupted by UI commands.
 use crate::reactions::Edit;
 pub use crate::reactions::{Reaction, Reactions, Side};
-use crate::{AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, pairing};
+use crate::{AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, pairing, roster};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{collections::HashMap, fs, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
@@ -34,10 +34,24 @@ pub enum Notice {
     PushPending { enabled: bool },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RosterError {
+    Unavailable,
+    Busy,
+    Conflict,
+    Rejected,
+    Unconfirmed,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub agent: Agent,
     pub agents: Vec<Agent>,
+    /// All profiles, including archived ones. The agents list contains only active IDs.
+    pub roster: Option<roster::Roster>,
+    pub roster_receipt: Option<roster::Receipt>,
+    pub soul: Option<roster::Soul>,
+    pub roster_error: Option<RosterError>,
     pub busy_agents: Vec<Agent>,
     pub activity: Option<Vec<(Agent, crate::Activity)>>,
     pub selected: Option<Agent>,
@@ -97,6 +111,15 @@ impl Message {
 
 pub enum Command {
     Select(Agent),
+    EditRoster {
+        request: String,
+        expected_revision: i64,
+        action: roster::Action,
+    },
+    ReadSoul {
+        agent: Agent,
+        revision: Option<i64>,
+    },
     Locate(i64),
     Pair(String),
     Send(String),
@@ -253,7 +276,44 @@ enum Action {
     Acknowledged(String, Value),
     Reacted(Edit),
     Page(Updates),
+    Edited(roster::Receipt),
+    Read(roster::Soul),
+    RosterFailed(RosterError),
     Push,
+}
+
+// Local commands may interrupt a network wait. Keep the original request key
+// until a receipt arrives so a retry cannot create a second agent.
+enum PendingRoster {
+    Edit(String, i64, roster::Action),
+    Read(Agent, Option<i64>),
+}
+
+impl PendingRoster {
+    async fn send(&self, device: &Device) -> Result<Action> {
+        use reqwest::StatusCode;
+        let response = match self {
+            Self::Edit(request, expected, action) => device
+                .edit_roster(request, *expected, action)
+                .await
+                .map(Action::Edited),
+            Self::Read(agent, revision) => device.soul(*agent, *revision).await.map(Action::Read),
+        };
+        match response {
+            Ok(action) => Ok(action),
+            Err(e) if e.is::<AccessDenied>() => Err(e),
+            Err(e) => {
+                let status = e
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status);
+                Ok(Action::RosterFailed(match status {
+                    Some(StatusCode::CONFLICT) => RosterError::Conflict,
+                    Some(s) if s.is_client_error() => RosterError::Rejected,
+                    _ => RosterError::Unconfirmed,
+                }))
+            }
+        }
+    }
 }
 
 // Keep a failed registration separate from a failed message or history request.
@@ -290,6 +350,8 @@ struct Conversation {
     follow: bool,
     gap_at: Option<i64>,
     pending_push: Option<PendingPush>,
+    pending_roster: Option<PendingRoster>,
+    refresh_roster: bool,
     reactions_after: Option<i64>,
     pending_reaction: Option<Edit>,
 }
@@ -315,9 +377,14 @@ async fn save_draft(
 impl Conversation {
     async fn open(device: &Device) -> Result<Self> {
         let (draft, notifications) = device.preferences().await?;
+        let roster = device.roster().await?;
         let mut session = Self {
+            refresh_roster: roster.is_some(),
+            pending_roster: None,
             view: Snapshot {
                 paired: true,
+                agent: roster.as_ref().map_or(Agent::Chad, |r| r.main),
+                roster,
                 agents: device.known_agents().await?,
                 draft,
                 notifications,
@@ -339,6 +406,17 @@ impl Conversation {
         };
         session.reload(device).await?;
         Ok(session)
+    }
+
+    fn request_roster(&mut self, request: PendingRoster) {
+        if self.view.roster.is_none() {
+            self.view.roster_error = Some(RosterError::Unavailable);
+        } else if self.pending_roster.is_some() {
+            self.view.roster_error = Some(RosterError::Busy);
+        } else {
+            self.pending_roster = Some(request);
+            self.next = Instant::now();
+        }
     }
 
     async fn select(&mut self, device: &Device, agent: Agent) -> Result<()> {
@@ -369,7 +447,17 @@ impl Conversation {
         rx: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Result<Action> {
         let cursor = device.cursor().await?;
-        let pending = device.pending(self.view.commands).await?;
+        let roster_revision = self.view.roster.as_ref().map(|r| r.revision);
+        let needs_roster = self
+            .view
+            .roster
+            .as_ref()
+            .is_some_and(roster::Roster::has_archived_builtin);
+        let pending = if self.refresh_roster || self.pending_roster.is_some() {
+            None
+        } else {
+            device.pending(self.view.commands).await?
+        };
         let activity = self.view.activity.clone();
         let remote = async {
             tokio::time::sleep_until(self.next).await;
@@ -382,9 +470,13 @@ impl Conversation {
                     .context(PushSync)?;
                 return Ok(Action::Push);
             }
-            let refresh_roster = pending.is_some();
+            if let Some(request) = &self.pending_roster {
+                return request.send(device).await;
+            }
+            let refresh_roster = self.refresh_roster || pending.is_some();
             if let Some(item) = pending
-                && let Some((id, receipt)) = device.submit_pending(item).await?
+                && let crate::replica::Submission::Accepted(id, receipt) =
+                    device.submit_pending(item).await?
             {
                 return Ok(Action::Acknowledged(id, receipt));
             }
@@ -396,19 +488,23 @@ impl Conversation {
                 ensure!(&reply == edit, "Unexpected reaction receipt.");
                 return Ok(Action::Reacted(reply));
             }
-            Ok(Action::Page(
-                device
-                    .request(Request::Updates {
-                        after: cursor,
-                        follow: self.follow && !refresh_roster,
-                        seen: None,
-                        stream: false,
-                        reactions_after: self.reactions_after,
-                        // Older servers reject unknown fields. Wait for an advertised list.
-                        activity,
-                    })
-                    .await?,
-            ))
+            let page: Updates = device
+                .request(Request::Updates {
+                    after: cursor,
+                    follow: self.follow && !refresh_roster,
+                    roster_revision,
+                    seen: None,
+                    stream: false,
+                    reactions_after: self.reactions_after,
+                    // Older servers reject unknown fields. Wait for an advertised list.
+                    activity,
+                })
+                .await?;
+            ensure!(
+                !needs_roster || page.roster.is_some(),
+                "Update Core to preserve archived agents."
+            );
+            Ok(Action::Page(page))
         };
         tokio::pin!(remote);
         let mut handoff = None;
@@ -534,11 +630,31 @@ impl Conversation {
                     }
                     Command::Select(agent) => {
                         self.view.selected = Some(agent);
-                        if self.view.agents.contains(&agent) {
+                        if self.view.agents.contains(&agent)
+                            || self
+                                .view
+                                .roster
+                                .as_ref()
+                                .is_some_and(|r| r.profile(agent).is_some())
+                        {
                             self.select(device, agent).await?;
                         } else {
                             self.view.notice = Some(Notice::AgentUnavailable);
                         }
+                    }
+                    Command::EditRoster {
+                        request,
+                        expected_revision,
+                        action,
+                    } => {
+                        self.request_roster(PendingRoster::Edit(
+                            request,
+                            expected_revision,
+                            action,
+                        ));
+                    }
+                    Command::ReadSoul { agent, revision } => {
+                        self.request_roster(PendingRoster::Read(agent, revision));
                     }
                     Command::Locate(id) => {
                         self.view.located = Some(id);
@@ -586,6 +702,7 @@ impl Conversation {
                     }
                     Command::PathChanged => {
                         self.follow = false;
+                        self.refresh_roster = self.view.roster.is_some();
                         self.next = Instant::now();
                         continue;
                     }
@@ -603,6 +720,21 @@ impl Conversation {
                     self.backoff = Duration::from_millis(150);
                     self.next = Instant::now();
                     match action {
+                        Action::Edited(receipt) => {
+                            self.pending_roster = None;
+                            self.refresh_roster = true;
+                            self.view.roster_receipt = Some(receipt);
+                        }
+                        Action::Read(soul) => {
+                            self.pending_roster = None;
+                            self.view.soul = Some(soul);
+                        }
+                        Action::RosterFailed(reason) => {
+                            self.pending_roster = None;
+                            self.refresh_roster = true;
+                            self.view.connected = reason != RosterError::Unconfirmed;
+                            self.view.roster_error = Some(reason);
+                        }
                         Action::Acknowledged(id, receipt) => {
                             device.acknowledge(&id, receipt).await?;
                             self.follow = false;
@@ -623,20 +755,18 @@ impl Conversation {
                             self.follow = false;
                         }
                         Action::Page(page) => {
-                            let roster = if page.agents.is_empty() {
-                                &[Agent::Chad][..]
-                            } else {
-                                &page.agents
-                            };
+                            let roster_changed = device
+                                .remember_page(&page, self.view.roster.as_ref())
+                                .await?;
+                            self.refresh_roster = false;
+                            if roster_changed {
+                                self.view.agents = device.known_agents().await?;
+                                self.view.roster = page.roster;
+                            }
                             let activity_changed = self.view.activity != page.activity;
                             self.view.activity = page.activity;
                             let support_changed = self.view.commands != page.commands;
                             self.view.commands = page.commands;
-                            let roster_changed = self.view.agents != roster;
-                            if roster_changed {
-                                device.remember_agents(roster).await?;
-                                self.view.agents = roster.to_vec();
-                            }
                             let updates = !page.changes.is_empty();
                             let gap = device.apply(page.changes).await?;
                             if gap {
@@ -691,6 +821,7 @@ impl Conversation {
                         self.reactions_after = None;
                         self.view.activity = None;
                         self.view.connected = false;
+                        self.refresh_roster = self.view.roster.is_some();
                         visible = online;
                         self.next = Instant::now() + self.backoff;
                         self.backoff = (self.backoff * 2).min(Duration::from_secs(2));
@@ -704,6 +835,9 @@ impl Conversation {
                 publish(self.view.clone());
             }
             self.view.sent = None;
+            self.view.soul = None;
+            self.view.roster_receipt = None;
+            self.view.roster_error = None;
             self.view.send_failed = false;
             self.view.selected = None;
             self.view.located = None;

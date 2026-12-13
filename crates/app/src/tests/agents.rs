@@ -1,4 +1,300 @@
 use super::*;
+use meeseeks_device::roster::{AgentProfile, Roster};
+
+fn roster_with_main(main: Agent) -> Roster {
+    Roster {
+        revision: 2,
+        main,
+        agents: vec![
+            AgentProfile {
+                id: Agent::Chad,
+                name: "Robin".into(),
+                role: "Coordinator".into(),
+                archived: false,
+                soul_revision: 1,
+            },
+            AgentProfile {
+                id: main,
+                name: "Écho".into(),
+                role: "Researcher".into(),
+                archived: false,
+                soul_revision: 2,
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_cached_custom_main_opens_its_own_draft_and_accepts_alerts_after_switching() {
+    use meeseeks_device::{Change, Device, Job, pairing};
+    use std::{sync::mpsc, time::Duration};
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("device");
+    let main = Agent::generate();
+    pairing::local(&dir, home.path()).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = Device::open(&dir).await.unwrap();
+            db.remember_roster(&roster_with_main(main)).await.unwrap();
+            db.draft_for(main, "Research draft").await.unwrap();
+            db.draft_for(Agent::Chad, "Coordinator draft")
+                .await
+                .unwrap();
+            db.notifications(true).await.unwrap();
+            db.apply(vec![Change {
+                hidden: false,
+                seq: 1,
+                job: Job {
+                    id: 1,
+                    agent: main,
+                    request: "research-1".into(),
+                    prompt: "What changed?".into(),
+                    output: "Nothing yet.".into(),
+                    status: "complete".into(),
+                    has_image: false,
+                },
+            }])
+            .await
+            .unwrap();
+        });
+    let base = home.path().join("character");
+    std::fs::write(&base, "Star\nGlass\nBlue\n").unwrap();
+    let file = home.path().join(format!("character-{}", main.id()));
+    std::fs::write(file, "Book\nFlat\nPink\n").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let state = Chat {
+        session: Some(Session::start(home.path().into(), move |data| {
+            let _ = tx.send(data);
+        })),
+        looks: settings::load_appearances(&base),
+        preferences: Some(base),
+        ..Default::default()
+    };
+    let mut rt = Runtime::new(state, view, (920., 750.), Env::new(false, 2.));
+    let next = |rt: &mut Runtime<Chat>| {
+        let data = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        rt.update(|s, tx| s.update(data, tx));
+        settle(rt);
+    };
+    next(&mut rt);
+    assert_eq!(rt.state.latest.agent, main);
+    assert_eq!(rt.state.draft.text, "Research draft");
+    assert_eq!(rt.state.appearance().encode(), "Book\nGlass\nPink\n");
+    assert_eq!(rt.state.bot().name(&rt.state), "Écho");
+    assert_eq!(rt.state.bot().role(&rt.state), "Researcher");
+    rect(&rt, &format!("agent-{}", main.id()));
+    assert!(rt.presented("agent-sales").is_none());
+    tap(&mut rt, "agent-chad");
+    next(&mut rt);
+    assert_eq!(rt.state.bot().name(&rt.state), "Robin");
+    assert_eq!(rt.state.draft.text, "Coordinator draft");
+    assert!(rt.state.latest.jobs.is_empty());
+    let route = rt.state.latest.alert_scope.unwrap().route(1);
+    rt.update(|s, tx| {
+        s.notification(
+            Event::OpenJob(notifications::Destination { job: 1, route }),
+            tx,
+        )
+    });
+    next(&mut rt);
+    assert_eq!(rt.state.latest.agent, main);
+    assert_eq!(rt.state.draft.text, "Research draft");
+    rect(&rt, "research-1");
+
+    // A fresh pairing can see provisional Chad first. The actor must still supply
+    // the actual main's draft and history before we show that conversation.
+    rt.set_viewport((393., 852.), 2.);
+    rt.update(|s, tx| {
+        s.update(Snapshot::default(), tx);
+        s.page = Page::Roster;
+        s.update(sync(), tx);
+        s.update(
+            Snapshot {
+                agents: vec![Agent::Chad, main],
+                roster: Some(roster_with_main(main)),
+                ..sync()
+            },
+            tx,
+        );
+    });
+    assert!(rt.state.blocked() && rt.state.draft.text.is_empty());
+    next(&mut rt);
+    assert_eq!(rt.state.latest.agent, main);
+    assert_eq!(rt.state.draft.text, "Research draft");
+    assert!(rt.state.page == Page::Roster);
+    tap(&mut rt, &format!("agent-{}", main.id()));
+    rect(&rt, "research-1");
+}
+
+#[test]
+fn a_custom_id_without_roster_metadata_cannot_open_a_legacy_chat() {
+    let id = Agent::generate();
+    let mut s = Chat::default();
+    s.apply(Snapshot {
+        agent: id,
+        agents: vec![id],
+        draft: "Private".into(),
+        ..sync()
+    });
+    assert!(roster::bots(&s).next().is_none());
+    assert_eq!(s.bot().name(&s), "Agent");
+    assert!(!s.can_send());
+}
+
+#[test]
+fn an_archived_chat_keeps_its_label_unsent_work_and_recoverable_draft() {
+    let main = Agent::generate();
+    let roster = roster_with_main(main);
+    let mut state = Chat::default();
+    state.apply(Snapshot {
+        agent: main,
+        agents: roster.active().collect(),
+        roster: Some(roster),
+        draft: "Untouched draft".into(),
+        jobs: vec![Message {
+            id: None,
+            status: "local".into(),
+            prompt: "/recall project".into(),
+            output: String::new(),
+            ..job(1)
+        }],
+        busy_agents: vec![main],
+        ..sync()
+    });
+    let mut rt = Runtime::new(state, view, (393., 852.), Env::new(false, 2.));
+    settle(&mut rt);
+    assert!(rt.state.can_send());
+    rt.update(|s, tx| {
+        let mut data = s.latest.clone();
+        let roster = data.roster.as_mut().unwrap();
+        roster.revision += 1;
+        roster.main = Agent::Chad;
+        roster.agents[1].name = "Archive".into();
+        roster.agents[1].archived = true;
+        data.agents = roster.active().collect();
+        s.update(data, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.latest.agent, main);
+    assert_eq!(rt.state.bot().name(&rt.state), "Archive");
+    assert_eq!(rt.state.draft.text, "Untouched draft");
+    assert!(!rt.state.can_send());
+    assert_eq!(roster::mood(&rt.state, main), meeseeks_studio::Mode::Idle);
+    rect(&rt, "state-local-1");
+    assert!(rt.presented("recovery-local-1").is_none());
+    rt.update(|s, _| {
+        s.apply(Snapshot {
+            notice: Some(session::Notice::CannotOpen),
+            ..Default::default()
+        })
+    });
+    settle(&mut rt);
+    rect(&rt, &format!("copy-{}", main.id()));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Copy Archive draft"))
+    );
+}
+
+#[test]
+fn a_full_length_identity_leaves_room_for_navigation_and_settings() {
+    let text_rect = |rt: &Runtime<Chat>, label: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(label) && !e.exiting)
+            .unwrap()
+            .rect
+    };
+    let main = Agent::generate();
+    let mut roster = roster_with_main(main);
+    let name = "界".repeat(meeseeks_device::roster::MAX_NAME_CHARS);
+    let role = "W".repeat(meeseeks_device::roster::MAX_ROLE_CHARS);
+    roster.agents[1].name = name.clone();
+    roster.agents[1].role = role.clone();
+    let mut rt = open(320., 568., 0);
+    rt.set_system_text_scale(2.);
+    rt.update(|s, _| {
+        s.apply(Snapshot {
+            agent: main,
+            agents: roster.active().collect(),
+            roster: Some(roster),
+            ..sync()
+        });
+    });
+    settle(&mut rt);
+    let back = rect(&rt, "back");
+    let profile = rect(&rt, "profile");
+    assert!(
+        profile[0] >= back[0] + back[2] && profile[0] + profile[2] <= 320.,
+        "{profile:?}"
+    );
+    let title = text_rect(&rt, &name);
+    assert!(
+        title[0] >= profile[0] && title[0] + title[2] <= profile[0] + profile[2],
+        "{title:?}"
+    );
+    assert!(rect(&rt, "avatar")[0] >= profile[0]);
+    rt.update(Chat::show_settings);
+    settle(&mut rt);
+    for label in [&name, &role] {
+        let text = text_rect(&rt, label);
+        assert!(text[0] >= 0. && text[0] + text[2] <= 320., "{text:?}");
+    }
+    rt.update(|s, _| {
+        s.draft = TextEdit::new("Keep me");
+        s.apply(Snapshot {
+            notice: Some(session::Notice::CannotOpen),
+            ..Default::default()
+        });
+    });
+    settle(&mut rt);
+    let copy = rect(&rt, &format!("copy-{}", main.id()));
+    assert!(copy[0] >= 0. && copy[0] + copy[2] <= 320., "{copy:?}");
+    let title = text_rect(&rt, &format!("Copy {name} draft"));
+    assert!(
+        title[0] >= copy[0] && title[0] + title[2] <= copy[0] + copy[2],
+        "{title:?}"
+    );
+}
+
+#[test]
+fn only_an_untouched_chad_only_profile_skips_the_phone_roster() {
+    for (with_draft, navigated) in [(false, false), (true, false), (false, true)] {
+        let mut rt = open(393., 852., 0);
+        rt.update(|s, tx| {
+            s.page = Page::Roster;
+            if navigated {
+                s.select(Agent::Chad, tx);
+                s.show_roster(tx);
+            }
+            if with_draft {
+                s.draft = TextEdit::new("Keep this");
+            }
+            let mut roster = roster_with_main(Agent::generate());
+            roster.main = Agent::Chad;
+            roster.agents.truncate(1);
+            s.update(
+                Snapshot {
+                    agents: vec![Agent::Chad],
+                    roster: Some(roster),
+                    ..sync()
+                },
+                tx,
+            );
+        });
+        assert_eq!(rt.state.page == Page::Roster, with_draft || navigated);
+        rt.update(|s, tx| {
+            s.show_roster(tx);
+            s.update(s.latest.clone(), tx);
+        });
+        assert!(rt.state.page == Page::Roster);
+    }
+}
 
 #[test]
 fn a_two_agent_roster_keeps_chad_for_legacy_servers_and_fits_both_screen_sizes() {

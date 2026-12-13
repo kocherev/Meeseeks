@@ -14,10 +14,34 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-struct Reminders(PathBuf);
+struct ChatTools {
+    home: PathBuf,
+    main: bool,
+}
 
-pub(super) async fn serve(home: PathBuf) -> anyhow::Result<()> {
-    Reminders(home)
+fn agents() -> Tool {
+    let schema = json!({
+        "type":"object","required":["action"],"additionalProperties":false,
+        "properties":{
+            "action":{"type":"string","enum":["list","soul","create","edit","set_main","archive","restore","set_soul","undo_soul","approve_soul"]},
+            "expected_revision":{"type":"integer","minimum":1,"description":"Required for every change except approve_soul. Use the roster revision from list."},
+            "id":{"type":"string","description":"Stable agent ID from list. Required except for list, create and approve_soul."},
+            "name":{"type":"string","maxLength":32,"description":"Unique display name. Required for create."},
+            "role":{"type":"string","maxLength":64,"description":"Short responsibility. Required for create."},
+            "soul":{"type":"string","description":"Full editable Markdown guidance for create and set_soul, up to 8192 UTF-8 bytes."},
+            "revision":{"type":"integer","minimum":1,"description":"Earlier Soul revision for undo_soul. Optional revision to read for soul."},
+            "proposal":{"type":"integer","minimum":1,"description":"Use approve_soul only when the user sends the exact approval phrase for this proposal."}
+        }
+    });
+    Tool::new(
+        "agents",
+        "Manage the owner's agents on an explicit request. List first. One change per message. Archive pauses routines. Restore keeps them paused. A change to your own Soul returns a proposal for approval.",
+        schema.as_object().unwrap().clone(),
+    )
+}
+
+pub(super) async fn serve(home: PathBuf, main: bool) -> anyhow::Result<()> {
+    ChatTools { home, main }
         .serve(rmcp::transport::stdio_pipes())
         .await?
         .waiting()
@@ -25,7 +49,7 @@ pub(super) async fn serve(home: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-impl ServerHandler for Reminders {
+impl ServerHandler for ChatTools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
@@ -46,11 +70,15 @@ impl ServerHandler for Reminders {
                 "message":{"type":"string","description":"For create, text to deliver. For task, work to perform at execution. One line, up to 512 bytes."}
             }
         });
-        Ok(ListToolsResult::with_all_items(vec![Tool::new(
+        let mut tools = vec![Tool::new(
             "reminders",
             "Manage schedules in this chat. Create delivers saved text. Task runs the agent later. Script runs an approved program. List shows the clock, zone, IDs and approved names. Update only changed fields. One change per message.",
             schema.as_object().unwrap().clone(),
-        )]))
+        )];
+        if self.main {
+            tools.push(agents());
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -66,28 +94,35 @@ impl ServerHandler for Reminders {
         else {
             return Err(ErrorData::invalid_params("Invalid Codex turn.", None));
         };
-        if request.name != "reminders"
-            || context.meta.get("threadId").is_some_and(|id| id != thread)
-        {
-            return Err(ErrorData::invalid_params("Invalid reminder call.", None));
+        if context.meta.get("threadId").is_some_and(|id| id != thread) {
+            return Err(ErrorData::invalid_params("Invalid chat call.", None));
         }
-        let command = Request::ReminderTool {
-            thread: thread.into(),
-            turn: turn.into(),
-            arguments: Value::Object(request.arguments.unwrap_or_default()),
+        let arguments = Value::Object(request.arguments.unwrap_or_default());
+        let command = match request.name.as_ref() {
+            "reminders" => Request::ReminderTool {
+                thread: thread.into(),
+                turn: turn.into(),
+                arguments,
+            },
+            "agents" if self.main => Request::AgentTool {
+                thread: thread.into(),
+                turn: turn.into(),
+                arguments,
+            },
+            _ => return Err(ErrorData::invalid_params("Unavailable tool.", None)),
         };
-        let result = match client::exchange(&self.0, command).await {
+        let result = match client::exchange(&self.home, command).await {
             Ok(reply) if reply["ok"] == true => CallToolResult::success(vec![ContentBlock::text(
                 reply["message"].as_str().unwrap_or_default().to_owned(),
             )]),
             Ok(reply) => CallToolResult::error(vec![ContentBlock::text(
                 reply["message"]
                     .as_str()
-                    .unwrap_or("Check the schedule details.")
+                    .unwrap_or("Check the requested details.")
                     .to_owned(),
             )]),
             Err(_) => CallToolResult::error(vec![ContentBlock::text(
-                "I couldn't verify the schedule. Don't claim success or try a different action.",
+                "I couldn't verify the action. Don't claim success or try a different action.",
             )]),
         };
         Ok(result.into())

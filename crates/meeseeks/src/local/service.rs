@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     codex::{Codex, Input, Mode},
-    state::State,
+    state::{Profile, State},
     turn,
 };
 use meeseeks::ledger::{ChatTools, Job, Ledger, ReminderAction, ReminderPoll, ReminderReply, Task};
@@ -19,6 +19,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 mod active;
 use active::Active;
+mod agents;
 mod gateway;
 mod invitations;
 mod notes;
@@ -27,6 +28,9 @@ mod scripts;
 use gateway::Devices;
 
 struct Store {
+    profile: Profile,
+    roster: meeseeks_device::roster::Roster,
+    workers: HashMap<Agent, Arc<Notify>>,
     ledger: Ledger,
     notes: Notebook,
     devices: Devices,
@@ -77,7 +81,7 @@ struct Service {
     indexing: Mutex<()>,
     endpoint: Option<Endpoint>,
     store: Mutex<Store>,
-    work: HashMap<Agent, Notify>,
+    roster_changed: Notify,
     reminders: Notify,
     changed: watch::Sender<()>,
     device_waiters: tokio::sync::Semaphore,
@@ -105,7 +109,7 @@ fn now() -> Result<i64> {
 }
 
 pub async fn reset_devices(home: &Path) -> Result<Value> {
-    let state = State::open(home).await?;
+    let state = Profile::open(home).await?;
     Ledger::open(state.db.clone()).await?;
     Devices::open(state.db.clone()).await?;
     invitations::Invitations::open(state.db.clone()).await?;
@@ -128,13 +132,8 @@ pub async fn reset_devices(home: &Path) -> Result<Value> {
 
 pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>) -> Result<()> {
     private_home(home)?;
-    let state = State::open(home).await?;
-    let mut profiles = Vec::with_capacity(Agent::ALL.len());
-    for agent in Agent::ALL {
-        if agent != state.agent {
-            profiles.push(state.specialist(home, agent).await?);
-        }
-    }
+    let state = Profile::open(home).await?;
+    let roster = state.registry.snapshot().await?;
     let https = match network {
         Some((addr, host)) => Some(tls::Listener::listen(home, addr, host).await?),
         None => None,
@@ -178,8 +177,11 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
             invitations: invitations::Invitations::open(state.db.clone()).await?,
             active: HashMap::new(),
             stopping: None,
+            workers: HashMap::new(),
+            profile: state,
+            roster,
         }),
-        work: Agent::ALL.into_iter().map(|a| (a, Notify::new())).collect(),
+        roster_changed: Notify::new(),
         reminders: Notify::new(),
         changed: watch::channel(()).0,
         device_waiters: tokio::sync::Semaphore::new(gateway::MAX_WAITERS),
@@ -193,31 +195,13 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
         }
     };
     // A new server must not replace these sockets while the last worker shuts down.
-    let profile_lock = state.profile_lock.clone();
-    profiles.push(state);
     let mut workers = JoinSet::new();
-    for profile in profiles {
-        let server = service.clone();
-        workers.spawn(async move {
-            let mut runtime = None;
-            let result = server.worker(profile, &mut runtime).await;
-            if let Some(codex) = runtime {
-                codex.shutdown().await?;
-            }
-            result
-        });
-    }
     let result = tokio::select! {
         result = service.listen(listener) => result,
         result = service.deliver_reminders() => result,
         result = push::dispatch(&service,apns) => result,
         result = gateway::serve(device_listener, https, service.clone()) => result,
-        result = async {
-            while let Some(worker) = workers.join_next().await {
-                worker??;
-            }
-            Ok::<_, anyhow::Error>(())
-        } => result,
+        result = service.supervise(&mut workers) => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
     };
     workers.shutdown().await;
@@ -228,7 +212,6 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
     if let Some(mut socket) = stopping {
         // Release the profile lock before acknowledging a clean stop.
         drop(service);
-        drop(profile_lock);
         let response: Response = Ok(json!({"stopped":true}));
         timeout(IO_LIMIT, send(&mut socket, &response, RESPONSE_LIMIT)).await??;
     }
@@ -265,7 +248,8 @@ impl Service {
                         Err("Service is stopping.".into())
                     } else {
                         store.stopping = Some(socket);
-                        for wake in server.work.values() {
+                        server.roster_changed.notify_one();
+                        for wake in store.workers.values() {
                             wake.notify_one();
                         }
                         return;
@@ -281,7 +265,12 @@ impl Service {
         }
     }
 
-    async fn handle(&self, request: Request, device: Option<&str>) -> Result<Value> {
+    async fn handle(
+        &self,
+        request: Request,
+        caller: Option<gateway::DeviceCall<'_>>,
+    ) -> Result<Value> {
+        let device = caller.map(|c| c.id);
         // Subscribe before the first read so a completion between read and wait is visible.
         let mut changes = self.changed.subscribe();
         let deadline = tokio::time::Instant::now() + LONG_POLL;
@@ -295,6 +284,9 @@ impl Service {
                         request,
                         Request::Submit { .. }
                             | Request::Updates { .. }
+                            | Request::Roster
+                            | Request::RosterEdit { .. }
+                            | Request::AgentSoul { .. }
                             | Request::React(_)
                             | Request::Cancel { .. }
                             | Request::Push { .. }
@@ -305,6 +297,24 @@ impl Service {
                     ) && store.devices.active(id).await?,
                     gateway::Denied
                 );
+                if caller.is_some_and(|c| !c.roster)
+                    && !matches!(request, Request::Logout | Request::Push { .. })
+                {
+                    ensure!(
+                        store.roster.revision == 1
+                            && !matches!(
+                                request,
+                                Request::Roster
+                                    | Request::RosterEdit { .. }
+                                    | Request::AgentSoul { .. }
+                                    | Request::Submit {
+                                        agent_tools: 1..,
+                                        ..
+                                    }
+                            ),
+                        gateway::ClientError::Upgrade
+                    );
+                }
             }
             let expired = tokio::time::Instant::now() >= deadline;
             let mut progress = None;
@@ -325,6 +335,45 @@ impl Service {
                         },
                         "device_waiters": gateway::MAX_WAITERS-self.device_waiters.available_permits()
                     }));
+                }
+                Request::Roster => return Ok(serde_json::to_value(&store.roster)?),
+                Request::AgentSoul { agent, revision } => {
+                    return Ok(serde_json::to_value(
+                        store.profile.registry.soul(*agent, *revision).await?,
+                    )?);
+                }
+                Request::RosterEdit {
+                    request,
+                    expected_revision,
+                    action,
+                } => {
+                    ensure!(
+                        request.len() <= 110
+                            && !request.is_empty()
+                            && request
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+                        "Invalid roster request ID."
+                    );
+                    let receipt = store
+                        .edit(&format!("owner.{request}"), *expected_revision, action)
+                        .await
+                        .map_err(|err| {
+                            if *expected_revision != store.roster.revision {
+                                anyhow::Error::msg(gateway::ClientError::Changed)
+                            } else {
+                                err
+                            }
+                        })?;
+                    self.announce_roster();
+                    return Ok(serde_json::to_value(receipt)?);
+                }
+                Request::AgentTool {
+                    thread,
+                    turn,
+                    arguments,
+                } => {
+                    return self.agent_tool(&mut store, thread, turn, arguments).await;
                 }
                 Request::Invite { digest } => {
                     let endpoint = self.endpoint.as_ref().context(
@@ -381,11 +430,18 @@ impl Service {
                     stream,
                     reactions_after,
                     activity,
+                    roster_revision,
                 } => {
                     let mut page = store.ledger.changes(*after).await?;
-                    page.agents = Agent::ALL.to_vec();
-                    let current: Vec<_> = Agent::ALL
-                        .into_iter()
+                    page.agents = store.roster.active().collect();
+                    let roster_changed =
+                        roster_revision.is_some_and(|rev| rev != store.roster.revision);
+                    if caller.is_none_or(|c| c.roster) {
+                        page.roster = Some(store.roster.clone());
+                    }
+                    let current: Vec<_> = store
+                        .roster
+                        .active()
                         .filter_map(|agent| {
                             let task = store.active.get(&agent)?;
                             Some((agent, *task.activity.borrow()))
@@ -416,6 +472,7 @@ impl Service {
                         || expired
                         || !page.changes.is_empty()
                         || activity_changed
+                        || roster_changed
                         || page.live.is_some()
                         || reacted
                     {
@@ -434,7 +491,19 @@ impl Service {
                     reminder_tools,
                     task_tools,
                     script_tools,
+                    agent_tools,
                 } => {
+                    ensure!(
+                        store
+                            .roster
+                            .profile(*agent)
+                            .is_some_and(|info| !info.archived),
+                        gateway::ClientError::Changed
+                    );
+                    ensure!(
+                        *agent_tools <= 1 && (*agent_tools == 0 || *reminder_tools),
+                        "Unsupported chat capabilities."
+                    );
                     use meeseeks_device::recall::{question, valid_question};
                     ensure!(
                         recall.is_none() || question(prompt).is_some(),
@@ -469,9 +538,14 @@ impl Service {
                         } else {
                             ChatTools::Reminders
                         };
+                        let authority = if store.roster.main == *agent {
+                            *agent_tools
+                        } else {
+                            0
+                        };
                         store
                             .ledger
-                            .accept_chat(*agent, request, prompt, device, tools)
+                            .accept_owner_chat(*agent, request, prompt, device, tools, authority)
                             .await?
                     } else if *reminder == Some(true) {
                         let job = store
@@ -502,7 +576,7 @@ impl Service {
                             .await?
                     };
                     if job.status == "queued" {
-                        self.work[agent].notify_one();
+                        store.wake(*agent);
                     }
                     if reminder.is_some() || matches!(job.status.as_str(), "queued" | "failed") {
                         self.changed.send_replace(());
@@ -664,7 +738,7 @@ impl Service {
             let time = jiff::Timestamp::now().as_millisecond();
             let due = match store.ledger.poll_reminders(time).await? {
                 ReminderPoll::Queued(agent) => {
-                    self.work[&agent].notify_one();
+                    store.wake(agent);
                     self.changed.send_replace(());
                     continue;
                 }
@@ -686,16 +760,54 @@ impl Service {
         }
     }
 
-    async fn worker(&self, mut state: State, runtime: &mut Option<Codex>) -> Result<()> {
-        let agent = state.agent;
+    async fn worker(
+        &self,
+        agent: Agent,
+        wake: Arc<Notify>,
+        runtime: &mut Option<Codex>,
+    ) -> Result<()> {
+        let mut loaded: Option<State> = None;
         loop {
             let mut store = self.store.lock().await;
             if store.stopping.is_some() {
                 return Ok(());
             }
+            let identity = store.roster.profile(agent).context("Missing agent.")?;
+            let main = store.roster.main == agent;
+            if loaded
+                .as_ref()
+                .is_some_and(|s| s.identity != *identity || s.main != main)
+            {
+                drop(store);
+                loaded = None;
+                if let Some(previous) = runtime.take() {
+                    previous.shutdown().await?;
+                }
+                continue;
+            }
+            if identity.archived {
+                drop(store);
+                wake.notified().await;
+                continue;
+            }
+            if loaded.is_none() {
+                loaded = Some(store.profile.state(identity, main).await?);
+            }
+            let state = loaded.as_mut().expect("agent state loaded");
             let Some(job) = store.ledger.claim_for(agent).await? else {
                 drop(store);
-                self.work[&agent].notified().await;
+                // A dormant specialist does not need a permanent App Server process.
+                if runtime.is_some() {
+                    if timeout(Duration::from_secs(300), wake.notified())
+                        .await
+                        .is_err()
+                        && let Some(idle) = runtime.take()
+                    {
+                        idle.shutdown().await?;
+                    }
+                } else {
+                    wake.notified().await;
+                }
                 continue;
             };
             let task = if job.request.starts_with(meeseeks_device::reminder::TASK) {
@@ -745,8 +857,7 @@ impl Service {
                             image: None,
                             schema: Some(&schema),
                         };
-                        self.execute(&mut state, runtime, input, active, cancel)
-                            .await
+                        self.execute(state, runtime, input, active, cancel).await
                     }
                     notes::Prepared::Prompt(mut question) => {
                         if let Some(condition) = task.as_ref().and_then(|t| t.only_if.as_ref()) {
@@ -759,7 +870,7 @@ impl Service {
                             image: image.as_deref(),
                             schema: None,
                         };
-                        let turn = self.execute(&mut state, runtime, input, active, cancel);
+                        let turn = self.execute(state, runtime, input, active, cancel);
                         if task.is_none() {
                             turn.await
                         } else if let Ok(result) = timeout(Duration::from_secs(300), turn).await {
@@ -829,14 +940,15 @@ impl Service {
                     if ephemeral {
                         Mode::Selection
                     } else {
-                        Mode::Chat
+                        Mode::chat(state)
                     },
                 )
                 .await?;
-            if !ephemeral && state.needs_policy(Mode::Chat.policy()) {
+            let policy = Mode::chat(state).policy(state);
+            if !ephemeral && state.needs_policy(&policy) {
                 // State and Ledger share the same Turso connection.
                 let _guard = self.store.lock().await;
-                state.remember(&id, Mode::Chat.policy()).await?;
+                state.remember(&id, &policy).await?;
             }
             Ok(id)
         }

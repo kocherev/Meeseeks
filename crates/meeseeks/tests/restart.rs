@@ -193,17 +193,45 @@ fn server() {
         .unwrap();
     let sales =
         case == "service" && env::current_dir().unwrap() == home.join("agents/sales/workspace");
+    let path = env::current_dir().unwrap();
+    let key = if path == home.join("workspace") {
+        "chad"
+    } else {
+        path.parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    };
+    let custom = key != "chad" && key != "sales";
+    let expected: Value = std::fs::read(home.join("expected-agents.json"))
+        .ok()
+        .map(|data| serde_json::from_slice(&data).unwrap())
+        .unwrap_or_default();
+    let expected_main = expected["main"].as_str().unwrap_or("chad") == key;
+    let custom_thread = format!("thread-{key}");
+    let log = if key == "chad" {
+        "sends".into()
+    } else {
+        format!("sends-{key}")
+    };
     let ephemeral = params["ephemeral"] == true;
     let thread = if ephemeral {
         "thread-review"
+    } else if custom {
+        custom_thread.as_str()
     } else if sales {
         "thread-sales"
     } else {
         "thread-A"
     };
     if case == "service" {
-        if !sales {
-            assert_eq!(env::current_dir().unwrap(), home.join("workspace"));
+        if custom || sales {
+            assert!(key.parse::<meeseeks_device::Agent>().is_ok());
+            assert_eq!(path, home.join("agents").join(key).join("workspace"));
+        } else {
+            assert_eq!(path, home.join("workspace"));
         }
         if ephemeral {
             assert_eq!(opening["method"], "thread/start");
@@ -214,7 +242,7 @@ fn server() {
                     .unwrap()
                     .contains("Private chat canary")
             );
-        } else if std::fs::read_to_string(home.join(if sales { "sends-sales" } else { "sends" }))
+        } else if std::fs::read_to_string(home.join(&log))
             .is_ok_and(|log| log.is_empty() || log.lines().any(|s| s != "selection"))
         {
             assert_eq!(opening["method"], "thread/resume");
@@ -234,16 +262,14 @@ fn server() {
                 .contains("Keep it brief.")
         );
     }
-    assert!(
-        params["developerInstructions"]
-            .as_str()
-            .unwrap()
-            .contains(if sales {
-                "You are Sales"
-            } else {
-                "You are Chad"
-            })
-    );
+    let instructions = params["developerInstructions"].as_str().unwrap();
+    let name = expected[key]["name"]
+        .as_str()
+        .unwrap_or(if sales { "Sales" } else { "Chad" });
+    assert!(instructions.starts_with(&format!("You are {name},")));
+    if let Some(soul) = expected[key]["soul"].as_str() {
+        assert!(instructions.contains(soul));
+    }
     if case == "missing" {
         println!(
             "{}",
@@ -299,22 +325,38 @@ fn server() {
                 .unwrap(),
             binary
         );
-        assert_eq!(
-            tools["tools"],
-            json!({"reminders":{"approval_mode":"approve"}})
-        );
-        assert_eq!(tools["args"], json!(["reminder-mcp"]));
         assert_eq!(tools["env"]["MEESEEKS_HOME"], home.to_str().unwrap());
-        assert_eq!(tools["enabled_tools"], json!(["reminders"]));
         assert_eq!(tools["required"], true);
-        servers.push(json!({"name":"meeseeks","runtimeStatus":"connected","tools":{"reminders":{"name":"reminders"}}}));
+        let mut allowed = json!({"reminders":{"name":"reminders"}});
+        assert_eq!(
+            instructions.contains("mcp__meeseeks__agents"),
+            expected_main
+        );
+        if expected_main {
+            assert_eq!(
+                tools["tools"],
+                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"}})
+            );
+            assert_eq!(tools["args"], json!(["owner-mcp"]));
+            assert_eq!(tools["enabled_tools"], json!(["reminders", "agents"]));
+            allowed["agents"] = json!({"name":"agents"});
+        } else {
+            assert_eq!(
+                tools["tools"],
+                json!({"reminders":{"approval_mode":"approve"}})
+            );
+            assert_eq!(tools["args"], json!(["reminder-mcp"]));
+            assert_eq!(tools["enabled_tools"], json!(["reminders"]));
+        }
+        servers.push(json!({"name":"meeseeks","runtimeStatus":"connected","tools":allowed}));
     } else {
         assert!(tools.is_null());
     }
     println!("{}", json!({"id":check["id"],"result":{"data":servers}}));
     #[cfg(unix)]
     if case == "service" {
-        if home.join("upgrade").exists() {
+        let refresh = home.join(format!("refresh-{key}"));
+        if home.join("upgrade").exists() || refresh.exists() {
             let update = next();
             assert_eq!(update["method"], "thread/inject_items");
             assert_eq!(update["params"]["threadId"], id);
@@ -326,10 +368,32 @@ fn server() {
                     .unwrap()
                     .contains("mcp__meeseeks__reminders")
             );
-            std::fs::remove_file(home.join("upgrade")).unwrap();
+            assert!(
+                item["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(instructions)
+            );
+            std::fs::remove_file(if refresh.exists() {
+                refresh
+            } else {
+                home.join("upgrade")
+            })
+            .unwrap();
             println!("{}", json!({"id":update["id"],"result":{}}));
         }
         return service::turns(input, thread, sales);
+    }
+    if case == "disconnect" {
+        let update = next();
+        assert_eq!(update["method"], "thread/inject_items");
+        assert!(
+            update["params"]["items"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Keep it brief.")
+        );
+        println!("{}", json!({"id":update["id"],"result":{}}));
     }
     let turn = next();
     assert_eq!(turn["method"], "turn/start");

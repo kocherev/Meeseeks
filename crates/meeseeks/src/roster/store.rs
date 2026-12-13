@@ -64,6 +64,10 @@ async fn initialize(db: &Connection, seed: ProfileSeed, instructions: &str) -> R
             revision INTEGER NOT NULL CHECK(revision>0),
             main TEXT NOT NULL REFERENCES agent_profiles(agent)
         );
+        CREATE TABLE IF NOT EXISTS soul_proposals (
+            job INTEGER PRIMARY KEY, agent TEXT NOT NULL,
+            roster_revision INTEGER NOT NULL, created_at INTEGER NOT NULL, action TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS roster_receipts (
             request TEXT PRIMARY KEY NOT NULL,
             digest TEXT NOT NULL,

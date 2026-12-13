@@ -7,10 +7,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "mcp.rs"]
+mod mcp;
 #[path = "memory.rs"]
 mod memory;
 #[path = "reminders.rs"]
 mod reminders;
+#[path = "agents.rs"]
+mod roster_checks;
 #[path = "search.rs"]
 mod search;
 
@@ -45,6 +49,14 @@ fn until(mut done: impl FnMut() -> bool) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn legacy(home: &Path) {
+    // A v7 owner already has a bot table, including before the first Sales message.
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let db=turso::Builder::new_local(home.join("core.db").to_str().unwrap()).build().await.unwrap();
+        db.connect().unwrap().execute("CREATE TABLE bot(id TEXT PRIMARY KEY NOT NULL CHECK(id='chief-of-staff'),thread_id TEXT NOT NULL CHECK(length(thread_id)>0))",()).await.unwrap();
+    })
 }
 
 fn serve(home: &Path) -> Server {
@@ -589,6 +601,7 @@ fn check_agent_session(home: &Path) {
 fn agents() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
+    legacy(home);
     fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
     let mut server = serve(home);
@@ -708,6 +721,8 @@ fn agents() {
 }
 
 pub fn check() {
+    roster_checks::check();
+    roster_checks::chat();
     reminders::conversation();
     reminders::tasks();
     reminders::scripts();
@@ -947,7 +962,15 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
     let mut log = fs::File::options()
         .create(true)
         .append(true)
-        .open(home.join(if sales { "sends-sales" } else { "sends" }))
+        .open(
+            home.join(if let Some(id) = thread.strip_prefix("thread-a") {
+                format!("sends-a{id}")
+            } else if sales {
+                "sends-sales".into()
+            } else {
+                "sends".into()
+            }),
+        )
         .unwrap();
     while let Some(line) = lines.next() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -960,7 +983,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         );
         let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
         let selection = request["params"]["outputSchema"]["properties"]["matches"].is_object();
-        let text = if prompt == reminders::ASK {
+        let text = if prompt == "Approve Soul 2" {
+            "team-approve"
+        } else if prompt == reminders::ASK {
             "stretch"
         } else if prompt.contains("Scheduled task ") && prompt.ends_with("Write the brief.") {
             assert_eq!(prompt.contains("NEW_CHAD_NOTE"), !sales);
@@ -1013,6 +1038,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             "{}",
             json!({"id":request["id"],"result":{"turn":{"id":text}}})
         );
+        if text.starts_with("team-") || text.starts_with("Approve Soul ") {
+            roster_checks::invoke(&home, thread, text);
+        }
         if matches!(
             text,
             "stretch" | "revoked" | "legacy-chat" | "brief" | "weeklycheck" | "result" | "runtally"

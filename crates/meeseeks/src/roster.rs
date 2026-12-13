@@ -1,4 +1,5 @@
 //! Changes to the owner's agent profiles, their instructions and their routines.
+mod proposal;
 mod store;
 
 use anyhow::{Context, Result, ensure};
@@ -30,6 +31,19 @@ impl Registry {
         expected_revision: i64,
         action: &Action,
     ) -> Result<Receipt> {
+        self.apply_prepared(request, expected_revision, action, |_| Ok(()))
+            .await
+            .map(|(receipt, _)| receipt)
+    }
+
+    /// A new or restored profile can be advertised only when its workspace is ready.
+    pub async fn apply_prepared(
+        &mut self,
+        request: &str,
+        expected_revision: i64,
+        action: &Action,
+        prepare: impl FnOnce(AgentId) -> Result<()>,
+    ) -> Result<(Receipt, Roster)> {
         ensure!(
             request.len() <= 128
                 && !request.trim().is_empty()
@@ -42,7 +56,12 @@ impl Registry {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let result = apply(&tx, request, expected_revision, action, &digest).await;
+        // A failed read after commit could keep serving the previous main agent.
+        let result = async {
+            let receipt = apply(&tx, request, expected_revision, action, &digest, prepare).await?;
+            Ok((receipt, store::snapshot(&tx).await?))
+        }
+        .await;
         store::finish(tx, result).await
     }
 }
@@ -100,6 +119,7 @@ async fn apply(
     expected: i64,
     action: &Action,
     digest: &str,
+    prepare: impl FnOnce(AgentId) -> Result<()>,
 ) -> Result<Receipt> {
     if let Some(row) = db
         .query(
@@ -118,6 +138,19 @@ async fn apply(
             revision: row.get(1)?,
             agent: row.get::<String>(2)?.parse()?,
         });
+    }
+    if let Some(job) = request
+        .strip_prefix("chat.")
+        .and_then(|id| id.parse::<i64>().ok())
+    {
+        ensure!(
+            db.query("SELECT 1 FROM soul_proposals WHERE job=?1", [job])
+                .await?
+                .next()
+                .await?
+                .is_none(),
+            "A change already exists for this message."
+        );
     }
     let mut roster = store::snapshot(db).await?;
     ensure!(
@@ -142,6 +175,9 @@ async fn apply(
         (request, digest, revision, agent.id()),
     )
     .await?;
+    if matches!(action, Action::Create { .. } | Action::Restore { .. }) {
+        prepare(agent)?;
+    }
     Ok(Receipt { revision, agent })
 }
 

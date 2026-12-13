@@ -22,7 +22,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
-const PROFILE_FORMAT: u32 = 7;
+use crate::state::PROFILE_FORMAT;
 
 type Response = Result<Value, String>;
 

@@ -21,7 +21,7 @@ pub fn mood(s: &Chat, agent: Agent) -> Mode {
     if s.offscreen {
         return Mode::Sleep;
     }
-    if !view.connected {
+    if !view.connected || s.profile(agent).is_some_and(|p| p.archived) {
         return Mode::Idle;
     }
     let current = agent == view.agent;
@@ -69,11 +69,11 @@ const CHEVRON: rune::Icon = rune::Icon::svg(
 );
 
 pub fn bots(s: &Chat) -> impl Iterator<Item = Bot> {
-    Agent::ALL
-        .into_iter()
-        .map(Bot::Connected)
-        .chain((0..s.board.locals.len()).map(Bot::Local))
-        .filter(|id| id.available(s))
+    s.active_agents().map(Bot::Connected).chain(
+        (0..s.board.locals.len())
+            .map(Bot::Local)
+            .filter(|id| id.available(s)),
+    )
 }
 
 pub fn roster(s: &Chat, l: Layout, split: bool, width: f32) -> El {

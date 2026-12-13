@@ -49,8 +49,15 @@ impl Bot {
 
     pub fn name(self, s: &Chat) -> &str {
         match self {
-            Self::Connected(a) => a.name(),
+            Self::Connected(a) => s.profile(a).map_or(a.name(), |p| p.name.as_str()),
             Self::Local(i) => &s.board.locals[i].name,
+        }
+    }
+
+    pub fn role(self, s: &Chat) -> &str {
+        match self {
+            Self::Connected(a) => s.profile(a).map_or(a.role(), |p| p.role.as_str()),
+            Self::Local(_) => "Local preview",
         }
     }
 

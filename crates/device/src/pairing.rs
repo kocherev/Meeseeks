@@ -159,9 +159,7 @@ pub(crate) async fn confirmed(dir: &Path) -> Result<bool> {
     // Prove the provisional token works before opening any chat or outbox.
     private_home(dir)?;
     let (http, url, token) = client_for(&dir.join(PENDING))?;
-    let response = http
-        .post(url)
-        .bearer_auth(token)
+    let response = device_request(&http, &url, &token)
         .timeout(IO_LIMIT * 2)
         .json(&Request::Events {
             after: 0,
@@ -180,6 +178,14 @@ pub(crate) async fn confirmed(dir: &Path) -> Result<bool> {
         }
         _ => anyhow::bail!("Pairing still unconfirmed."),
     }
+}
+
+// Provisional credentials need the same protocol negotiation as a paired device.
+pub(crate) fn device_request(http: &Client, url: &str, token: &str) -> reqwest::RequestBuilder {
+    http.post(url)
+        .bearer_auth(token)
+        .header("x-meeseeks-agents", "1")
+        .header("x-meeseeks-roster", "1")
 }
 
 pub fn connect(dir: &Path) -> Result<(Client, String, String)> {
