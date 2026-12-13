@@ -6,7 +6,7 @@ Rune loads the selected WebP directly from the bundled character pack. The first
 
 ## Regenerate
 
-Ordinary builds use the checked-in packs. To change the art, use Node 26, libwebp 1.6 and FFmpeg 9 on macOS. From the repository root run
+Ordinary builds use the checked-in packs. To change the art, use Node 26 and libwebp 1.6 on macOS. From the repository root run
 
 ```sh
 crates/app/avatars/regenerate
@@ -14,4 +14,4 @@ crates/app/avatars/regenerate
 
 This command checks the public source archives against pinned SHA-256 digests. It downloads Chromium into a temporary directory unless `CHROME` points at a local headless shell. The renderer uses the package's browser-only WebGL code and blocks external requests. It runs once for Chad with SwiftShader and once for the gallery with Metal. Both use the same palette and materials.
 
-Append `--check` for a strict byte comparison without replacing files. Even on the same Mac, Metal can render a few Fluffy pixels differently and cause this comparison to fail. Inspect the appearance picker in all three finishes before accepting a change. The reference build used Apple M2, Chromium 159.0.8154.6, libwebp 1.6.0 and FFmpeg 9.0.2.
+Append `--check` for a strict byte comparison without replacing files. Even on the same Mac, Metal can render a few Fluffy pixels differently and cause this comparison to fail. Inspect the appearance picker in all three finishes before accepting a change. The reference build used Apple M2, Chromium 159.0.8154.6 and libwebp 1.6.0.

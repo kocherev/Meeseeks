@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || { echo "Usage: regenerate [--check]" >&2; exit 2; }
-for tool in node curl tar shasum img2webp cwebp ffmpeg; do command -v "$tool" >/dev/null; done
+for tool in node curl tar shasum img2webp cwebp; do command -v "$tool" >/dev/null; done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/meeseeks-avatars.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 fetch() {
@@ -24,12 +24,12 @@ if [[ -z ${CHROME:-} ]]; then
     export PLAYWRIGHT_BROWSERS_PATH="$tmp/browser"
     node "$tmp/node_modules/playwright-core/cli.js" install --only-shell chromium
 fi
-mkdir "$tmp/avatars" "$tmp/apple"
+mkdir "$tmp/avatars"
 cp bake.cjs chad.json "$tmp/avatars/"
 for group in chad gallery; do
     node "$tmp/avatars/bake.cjs" "$tmp/upstream/gallery" "$group"
 done
-for file in "$tmp/avatars/"*.pack "$tmp/avatars/catalog.rs" "$tmp/apple/Icon.png"; do
+for file in "$tmp/avatars/"*.pack "$tmp/avatars/catalog.rs"; do
     dest="../${file#"$tmp/"}"
     if [[ ${1:-} == --check ]]; then cmp "$file" "$dest"; else cp "$file" "$dest"; fi
 done
