@@ -1,4 +1,5 @@
 //! Bind each tool call to the active, authenticated turn. Model arguments never select a caller.
+mod history;
 mod intent;
 mod memory;
 use super::*;

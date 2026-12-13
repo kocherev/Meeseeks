@@ -79,6 +79,10 @@ If the service is stopped and there is no socket, running `target/debug/meeseeks
 | Ctrl+C | Ask Codex to stop the current reply. At the input prompt, quit. |
 | `/exit` or Ctrl+D | Close Meeseeks and its local Codex process. |
 
+## Find an earlier message
+
+Ask in the same agent’s chat for a short quote and its message number. The [continuity guide](continuity.md) covers access, compaction, source dates and token measurements. Use a new message through the service. A queued request keeps its original permissions.
+
 ## Read turn usage
 
 Direct mode and foreground `serve` print one diagnostic line to standard error when a turn ends. For example, `Reported turn · 42 tokens in (12 cached) · 3 out · 1 compaction` means Codex reported 42 input tokens, including 12 cached tokens, and 3 output tokens across the turn. The counts come from changes in [Codex's cumulative counters](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server-protocol/schema/json/v2/ThreadTokenUsageUpdatedNotification.json). They cannot determine credits, price or the number of model calls.

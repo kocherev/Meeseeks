@@ -33,7 +33,7 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         grant,
         Grant {
-            version: 1,
+            version: 2,
             capture_revision: Some(2)
         }
     );
@@ -54,7 +54,7 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         settings.grant(id),
         Some(Grant {
-            version: 1,
+            version: 2,
             capture_revision: None
         })
     );
@@ -87,6 +87,7 @@ fn old_wire_shapes_grant_no_memory_and_owner_calls_stay_distinct() -> Result<()>
     );
     for wire in [
         json!({"op":"memory_tool","thread":"thread","turn":"turn","arguments":{}}),
+        json!({"op":"history_tool","thread":"thread","turn":"turn","arguments":{"action":"read","job":3}}),
         json!({"op":"memory_owner","agent":"chad","request":"test","arguments":{}}),
     ] {
         assert_eq!(restored(wire.clone())?, wire);
@@ -200,6 +201,7 @@ async fn disabled_initial_policies_survive_reopening_and_follow_the_next_roster(
     let device = server.device().await?;
     let settings = device.context().await?.unwrap();
     assert_eq!(settings.revision, 0);
+    assert_eq!(settings.grant(Agent::Chad).unwrap().version, 1);
     assert_eq!(settings.grant(Agent::Chad).unwrap().capture_revision, None);
     let id = Agent::generate();
     let mut next = page();
@@ -231,7 +233,7 @@ async fn disabled_initial_policies_survive_reopening_and_follow_the_next_roster(
     assert_eq!(sent[0]["agent"], json!(id));
     assert_eq!(
         sent[0]["context"],
-        json!({"version":1,"capture_revision":1})
+        json!({"version":2,"capture_revision":1})
     );
     assert!(sent[0].get("agent_tools").is_none());
     Ok(())

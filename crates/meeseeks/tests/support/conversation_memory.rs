@@ -87,7 +87,11 @@ pub(super) fn check() {
 
 pub(super) fn invoke(home: &Path, thread: &str, turn: &str, original: &str) {
     let prompt = original.lines().last().unwrap();
-    let mut client = mcp::Client::start(home, "owner-mcp", &["reminders", "agents", "memory"]);
+    let mut client = mcp::Client::start(
+        home,
+        "owner-mcp",
+        &["reminders", "agents", "memory", "history"],
+    );
     let mut args = match prompt {
         EURO | QUOTE | OFF | FAKE | POUNDS | MANUAL => {
             let requested = matches!(prompt, FAKE | MANUAL);

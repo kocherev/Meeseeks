@@ -184,6 +184,11 @@ pub enum Request {
         turn: String,
         arguments: serde_json::Value,
     },
+    HistoryTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
+    },
     MemoryTool {
         thread: String,
         turn: String,
