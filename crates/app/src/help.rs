@@ -58,8 +58,15 @@ pub fn notice(s: &Chat, l: Layout) -> Option<El> {
         };
         return Some(card(s, l, help, "notice", Some(save(l)), compact));
     }
+    let archived = matches!(s.latest.notice, None | Some(Notice::AgentUnavailable))
+        && s.profile(s.latest.agent).is_some_and(|p| p.archived);
+    let archive_notice = Help::new(
+        "Agent archived",
+        "Drafts and unsent messages stay on this device until the agent is restored.",
+    );
     let problem = s
         .error
+        .or(archived.then_some(archive_notice))
         .or_else(|| s.latest.notice.map(Help::from))
         .or_else(|| bad_image(s).then_some(Help::IMAGE))
         .or_else(|| (!s.available(s.latest.agent)).then(|| Notice::AgentUnavailable.into()));
@@ -177,6 +184,8 @@ pub(crate) fn pill(l: Layout, key: &str, title: &str, label: &str) -> El {
                     ..l.label
                 })
                 .color(l.t.ink)
+                .max_w(l.width.min(350.) - 26.)
+                .truncate()
                 .a11y_hidden(),
         )
 }
@@ -262,6 +271,7 @@ fn card(s: &Chat, l: Layout, help: Help, key: &str, action: Option<El>, compact:
 
 pub fn can_edit(s: &Chat) -> bool {
     s.page == Page::Chat
+        && s.available(s.latest.agent)
         && s.pending.is_none()
         && s.draft.text.is_empty()
         && s.attachment.is_none()

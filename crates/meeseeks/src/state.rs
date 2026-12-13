@@ -1,21 +1,57 @@
-use meeseeks_device::Agent;
+use meeseeks::roster::{ProfileSeed, Registry};
+use meeseeks_device::{
+    Agent, fingerprint,
+    roster::{Action, AgentProfile},
+};
 use std::env;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 
+pub const PROFILE_FORMAT: u32 = 8;
+
+pub struct Profile {
+    pub home: PathBuf,
+    pub db: turso::Connection,
+    pub registry: Registry,
+    runtime_home: Option<PathBuf>,
+    _lock: ProfileLock,
+}
+
 pub struct State {
     pub agent: Agent,
+    pub identity: AgentProfile,
+    pub main: bool,
     pub workspace: PathBuf,
     pub runtime_home: Option<PathBuf>,
     pub instructions: String,
     pub thread_id: Option<String>,
     policy: Option<String>,
     pub(crate) db: turso::Connection,
-    pub(crate) profile_lock: Arc<File>,
+}
+
+pub(crate) struct ProfileLock(File);
+
+impl ProfileLock {
+    pub(crate) fn acquire(home: &Path) -> Result<Self> {
+        let lock = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(home.join("core.lock"))?;
+        lock.try_lock()
+            .context("Could not lock this home. Close any other Meeseeks session first.")?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A child starting at shutdown can briefly retain a duplicate descriptor.
+        let _ = self.0.unlock();
+    }
 }
 
 fn private_dir(path: &Path) -> std::io::Result<()> {
@@ -28,7 +64,7 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     dirs.recursive(true).create(path)
 }
 
-impl State {
+impl Profile {
     pub fn home() -> Result<PathBuf> {
         let home = match env::var_os("MEESEEKS_HOME") {
             Some(path) => {
@@ -44,21 +80,41 @@ impl State {
     }
 
     pub async fn open(home: &Path) -> Result<Self> {
-        let lock = File::options()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(home.join("core.lock"))?;
-        lock.try_lock()
-            .context("Could not lock this home. Close any other Meeseeks session first.")?;
-        let workspace = home.join("workspace");
-        private_dir(&workspace)?;
+        let lock = ProfileLock::acquire(home)?;
+        let marker = home.join("PROFILE_FORMAT");
+        let previous = match marker.symlink_metadata() {
+            Ok(info) => {
+                ensure!(
+                    info.is_file() && info.len() <= 12,
+                    "Invalid profile format marker."
+                );
+                let contents = fs::read_to_string(&marker)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    ensure!(info.nlink() == 1, "Invalid profile format marker.");
+                }
+                let version = (7..=PROFILE_FORMAT).find(|n| contents == format!("{n}\n"));
+                ensure!(
+                    version.is_some(),
+                    "Unsupported profile format. Check the installed release."
+                );
+                version
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        workspace(home, Agent::Chad)?;
         let file = home.join("instructions.md");
         match File::create_new(&file) {
             Ok(mut out) => out.write_all(include_bytes!("../instructions.md"))?,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
             Err(e) => return Err(e.into()),
         }
+        ensure!(
+            file.symlink_metadata()?.is_file(),
+            "Expected an instructions file."
+        );
         let instructions = fs::read_to_string(file)?;
         let path = home.join("core.db");
         let db = turso::Builder::new_local(
@@ -68,6 +124,23 @@ impl State {
         .build()
         .await?
         .connect()?;
+        // Import before creating any legacy tables, including on login and offline restore.
+        let legacy = db
+            .query(
+                "SELECT 1 FROM sqlite_schema WHERE name='bot' AND type='table'",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        let seed = if legacy {
+            ProfileSeed::Legacy
+        } else {
+            ProfileSeed::New
+        };
+        let mut registry = Registry::open(db.clone(), seed, &instructions).await?;
+        import_chad_edits(&db, &mut registry, &instructions).await?;
         db.execute(
             "CREATE TABLE IF NOT EXISTS bot (
             id TEXT PRIMARY KEY NOT NULL CHECK (id = 'chief-of-staff'),
@@ -121,46 +194,121 @@ impl State {
                 ON CONFLICT(agent) DO NOTHING;",
         )
         .await?;
-        let (thread_id, policy) = Self::binding(&db, Agent::Chad).await?;
+        for agent in registry.snapshot().await?.active() {
+            workspace(home, agent)?;
+        }
+        if previous != Some(PROFILE_FORMAT) {
+            let staged = home.join(format!(".format-{}", uuid::Uuid::new_v4()));
+            let mut out = File::create_new(&staged)?;
+            writeln!(out, "{PROFILE_FORMAT}")?;
+            out.sync_all()?;
+            fs::rename(&staged, &marker)?;
+            #[cfg(unix)]
+            File::open(home)?.sync_all()?;
+        }
         Ok(Self {
-            agent: Agent::Chad,
-            workspace,
+            home: home.into(),
             runtime_home,
-            instructions,
-            thread_id,
-            policy,
             db,
-            profile_lock: Arc::new(lock),
+            registry,
+            _lock: lock,
         })
     }
 
-    pub async fn specialist(&self, home: &Path, agent: Agent) -> Result<Self> {
-        let instructions = match agent {
-            Agent::Chad => anyhow::bail!("Chad already owns the original workspace."),
-            Agent::Sales => include_str!("../sales.md"),
-        };
-        let mut workspace = home.to_owned();
-        for name in ["agents", agent.id(), "workspace"] {
-            workspace.push(name);
-            private_dir(&workspace)?;
-            let meta = workspace.symlink_metadata()?;
-            ensure!(meta.is_dir(), "Expected a private agent directory.");
-            #[cfg(unix)]
-            crate::local::private_home(&workspace)?;
-        }
-        let (thread_id, policy) = Self::binding(&self.db, agent).await?;
-        Ok(Self {
+    pub async fn main(&self) -> Result<State> {
+        let roster = self.registry.snapshot().await?;
+        let main = roster.profile(roster.main).context("Missing main agent.")?;
+        self.state(main, true).await
+    }
+
+    pub async fn state(&self, identity: &AgentProfile, main: bool) -> Result<State> {
+        ensure!(!identity.archived, "This agent is archived.");
+        let agent = identity.id;
+        let workspace = workspace(&self.home, agent)?;
+        let soul = self
+            .registry
+            .soul(agent, Some(identity.soul_revision))
+            .await?;
+        let (thread_id, policy) = State::binding(&self.db, agent).await?;
+        Ok(State {
             agent,
+            identity: identity.clone(),
+            main,
             workspace,
             runtime_home: self.runtime_home.clone(),
-            instructions: instructions.to_owned(),
+            instructions: soul.text,
             thread_id,
             policy,
             db: self.db.clone(),
-            profile_lock: self.profile_lock.clone(),
         })
     }
+}
 
+pub fn workspace(home: &Path, agent: Agent) -> Result<PathBuf> {
+    let mut path = home.to_owned();
+    let paths: &[&str] = if agent == Agent::Chad {
+        &["workspace"]
+    } else {
+        &["agents", agent.id(), "workspace"]
+    };
+    for component in paths {
+        path.push(component);
+        private_dir(&path)?;
+        ensure!(
+            path.symlink_metadata()?.is_dir(),
+            "Expected a private agent directory."
+        );
+        #[cfg(unix)]
+        crate::local::private_home(&path)?;
+    }
+    Ok(path)
+}
+
+// Old terminal users can still edit instructions.md between sessions.
+// An unchanged file must never overwrite a newer Soul from another client.
+async fn import_chad_edits(
+    db: &turso::Connection,
+    registry: &mut Registry,
+    instructions: &str,
+) -> Result<()> {
+    db.execute("CREATE TABLE IF NOT EXISTS chad_import(id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL)",()).await?;
+    let hash = fingerprint(instructions);
+    let last = db
+        .query("SELECT digest FROM chad_import WHERE id=1", ())
+        .await?
+        .next()
+        .await?;
+    if let Some(last) = last {
+        if last.get::<String>(0)? == hash {
+            return Ok(());
+        }
+        if registry.soul(Agent::Chad, None).await?.text != instructions {
+            let current = registry.snapshot().await?;
+            if current.profile(Agent::Chad).is_some_and(|p| p.archived) {
+                // Keep the previous digest so the first startup after restore imports the edit.
+                return Ok(());
+            }
+            registry
+                .apply(
+                    &format!("import.{}.{hash}", current.revision),
+                    current.revision,
+                    &Action::SetSoul {
+                        id: Agent::Chad,
+                        soul: instructions.to_owned(),
+                    },
+                )
+                .await?;
+        }
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO chad_import(id,digest) VALUES(1,?1)",
+        [hash],
+    )
+    .await?;
+    Ok(())
+}
+
+impl State {
     async fn binding(
         db: &turso::Connection,
         agent: Agent,
@@ -198,6 +346,39 @@ impl State {
         tx.commit().await?;
         self.thread_id = Some(id.to_owned());
         self.policy = Some(digest);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs::TryLockError;
+    use std::sync::Arc;
+
+    #[test]
+    fn only_the_last_profile_owner_releases_the_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let owner = Arc::new(ProfileLock::acquire(home)?);
+        let worker = owner.clone();
+        // A child between fork and exec holds a duplicate of the same open file.
+        let inherited = worker.0.try_clone()?;
+        let contender = File::options().write(true).open(home.join("core.lock"))?;
+        drop(owner);
+        assert!(matches!(
+            contender.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(worker);
+        let next = ProfileLock::acquire(home)?;
+        drop(inherited);
+        assert!(matches!(
+            contender.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(next);
+        contender.try_lock()?;
         Ok(())
     }
 }

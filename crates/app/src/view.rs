@@ -654,29 +654,24 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
             .min_w(0.)
             .center()
             .child(status),
-        None => profile(s, l),
+        // Keep the back action reachable even with a full-length display name.
+        None => profile(s, l, l.width - leading - chrome.trailing - 2. * 44.),
     };
     bar.key("header").child(start).child(center).child(end)
 }
 
-#[cfg(target_os = "ios")]
-fn profile(s: &Chat, l: Layout) -> El {
+fn profile(s: &Chat, l: Layout, width: f32) -> El {
+    #[cfg(target_os = "ios")]
     let status = if !s.latest.connected {
         "Offline"
     } else {
         roster::activity_label(roster::mood(s, s.latest.agent)).unwrap_or("")
     };
-    portrait_button(s, l, status)
-}
-
-#[cfg(not(target_os = "ios"))]
-fn profile(s: &Chat, l: Layout) -> El {
-    portrait_button(s, l, "")
-}
-
-fn portrait_button(s: &Chat, l: Layout, status: &str) -> El {
+    #[cfg(not(target_os = "ios"))]
+    let status = "";
     let t = l.t;
     let name = s.bot().name(s);
+    let label_width = (width - 28. - 5. - 5. - 12.).max(14.);
     let mut labels = col().items_center().child(
         text(name.to_owned())
             .font(TextStyle {
@@ -684,10 +679,18 @@ fn portrait_button(s: &Chat, l: Layout, status: &str) -> El {
                 weight: 550.,
                 ..l.label
             })
-            .color(t.ink),
+            .color(t.ink)
+            .max_w(label_width)
+            .truncate(),
     );
     if !status.is_empty() {
-        labels = labels.child(text(status).font(l.label).color(t.ink_soft));
+        labels = labels.child(
+            text(status)
+                .font(l.label)
+                .color(t.ink_soft)
+                .max_w(label_width)
+                .truncate(),
+        );
     }
     let label = if status.is_empty() {
         format!("{name} settings")

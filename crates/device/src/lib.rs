@@ -1,6 +1,6 @@
 //! Shared protocol and the local replica used by both the terminal and Apple clients.
 mod agent;
-pub use agent::Agent;
+pub use agent::{AgentId, AgentId as Agent};
 pub mod batch;
 pub mod image;
 pub mod pairing;
@@ -8,6 +8,7 @@ pub mod reactions;
 pub mod recall;
 pub mod reminder;
 mod replica;
+pub mod roster;
 pub mod session;
 pub use replica::{AccessDenied, Device};
 
@@ -85,6 +86,8 @@ pub enum Activity {
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Updates {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster: Option<roster::Roster>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<Vec<(Agent, Activity)>>,
     #[serde(flatten)]
     pub commands: Commands,
@@ -111,8 +114,13 @@ pub const REQUEST_LIMIT: usize = 64 * 1024;
 pub const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 pub const PAGE: i64 = 128;
 pub const FRAGMENT_LIMIT: usize = 64 * 1024;
-// A control byte may take six bytes in JSON. Leave room for the fragment and envelope.
-pub const CHANGES_LIMIT: usize = RESPONSE_LIMIT - 6 * FRAGMENT_LIMIT - 1024;
+// The largest roster needs 32 KiB, plus the active IDs, activity and envelope.
+// A control byte in a live fragment may take six bytes in JSON.
+pub const CHANGES_LIMIT: usize = RESPONSE_LIMIT - 6 * FRAGMENT_LIMIT - 40 * 1024;
+
+fn no_agent_tools(level: &u8) -> bool {
+    *level == 0
+}
 
 // Old terminals assume all receipts are Chad’s. Only an explicit null requests all agents.
 fn legacy_chat() -> Option<Agent> {
@@ -151,6 +159,8 @@ pub enum Request {
         task_tools: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         script_tools: bool,
+        #[serde(default, skip_serializing_if = "no_agent_tools")]
+        agent_tools: u8,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
@@ -162,6 +172,21 @@ pub enum Request {
         thread: String,
         turn: String,
         arguments: serde_json::Value,
+    },
+    AgentTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
+    },
+    Roster,
+    RosterEdit {
+        request: String,
+        expected_revision: i64,
+        action: roster::Action,
+    },
+    AgentSoul {
+        agent: Agent,
+        revision: Option<i64>,
     },
     Report {
         id: i64,
@@ -212,6 +237,8 @@ pub enum Request {
     Updates {
         after: i64,
         follow: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roster_revision: Option<i64>,
         seen: Option<(i64, usize)>,
         #[serde(default)]
         stream: bool,
@@ -237,7 +264,17 @@ impl Request {
         prompt: String,
         image: Option<String>,
     ) -> Self {
-        Self::queued(agent, request, prompt, image, true, reminder::PROGRAMS)
+        Self::queued(agent, request, prompt, image, true, reminder::PROGRAMS, 0)
+    }
+
+    /// Only for newly composed messages to the owner's known main agent.
+    pub fn submission_with_agent_tools(
+        agent: Agent,
+        request: String,
+        prompt: String,
+        image: Option<String>,
+    ) -> Self {
+        Self::queued(agent, request, prompt, image, true, reminder::PROGRAMS, 1)
     }
 
     fn queued(
@@ -247,6 +284,7 @@ impl Request {
         image: Option<String>,
         allow_lookup: bool,
         grant: i64,
+        agent_tools: u8,
     ) -> Self {
         let allow_reminder = matches!(
             grant,
@@ -261,6 +299,7 @@ impl Request {
             reminder_tools: allow_reminder && chat,
             task_tools: matches!(grant, reminder::SCHEDULES | reminder::PROGRAMS) && chat,
             script_tools: grant == reminder::PROGRAMS && chat,
+            agent_tools: if chat { agent_tools } else { 0 },
             agent,
             request,
             prompt,

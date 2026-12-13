@@ -103,7 +103,7 @@ pub struct Chat {
     pub latest: Snapshot,
     pub loaded: bool,
     pub draft: TextEdit,
-    pub recovery: HashMap<Agent, String>,
+    pub recovery: HashMap<Agent, RecoveredDraft>,
     pub pending: Option<String>,
     pub invite: TextEdit,
     pub pairing: bool,
@@ -135,6 +135,11 @@ pub struct Chat {
     pub at_bottom: bool,
 }
 
+pub struct RecoveredDraft {
+    pub name: String,
+    pub text: String,
+}
+
 impl Chat {
     pub fn apply(&mut self, mut data: Snapshot) {
         if !data.paired || data.logout_failed {
@@ -143,6 +148,11 @@ impl Chat {
         let failed = data.notice == Some(crate::session::Notice::CannotOpen);
         if !failed {
             self.recovery.clear();
+        }
+        if let (Some(base), Some(roster)) = (&self.preferences, &data.roster)
+            && self.latest.roster.as_ref().map(|r| r.revision) != Some(roster.revision)
+        {
+            self.looks.load_custom(base, roster);
         }
         if data.paired && !self.latest.paired {
             self.draft = TextEdit::new(&data.draft);
@@ -204,6 +214,7 @@ impl Chat {
         if !self.routes.accepts(&self.latest, &data) {
             return;
         }
+        let first_roster = self.latest.roster.is_none() && data.roster.is_some();
         data.selected = None;
         let located = data
             .located
@@ -231,6 +242,9 @@ impl Chat {
             tx.instant();
         }
         self.apply(data);
+        if first_roster && !located && !switched {
+            self.open_main(tx);
+        }
         if let Some(staged) = self.staged.take() {
             if first && !self.latest.paired && self.latest.notice.is_none() {
                 self.open_file(staged.path.clone());
@@ -309,6 +323,7 @@ impl Chat {
             self.reveal = None;
             return;
         }
+        self.routes.navigated = true;
         if let Some(job) = self.latest.jobs.iter().find(|job| job.id == Some(id)) {
             tx.scroll_center_in("thread", job.request.clone());
             self.enter_chat(tx);
@@ -365,6 +380,7 @@ impl Chat {
     }
 
     pub fn show_roster(&mut self, tx: &mut Tx) {
+        self.routes.navigated = true;
         self.enter_chat(tx);
         self.page = Page::Roster;
         #[cfg(target_os = "ios")]

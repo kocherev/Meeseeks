@@ -1,6 +1,5 @@
 use super::{Layout, notice};
 use crate::{character::avatar, chat::Chat, help::Help, session::Notice};
-use meeseeks_device::Agent;
 use meeseeks_studio::Mode;
 use rune::{Beat, El, ScrollSpec, Sequence, Tx, col, el, text};
 #[cfg(not(target_os = "ios"))]
@@ -11,6 +10,8 @@ use soft_glass::{Button, Variant, icons};
 pub(super) fn pairing(s: &Chat, l: Layout) -> El {
     let t = l.t;
     if s.latest.notice == Some(Notice::CannotOpen) {
+        let mut drafts: Vec<_> = s.recovery.iter().collect();
+        drafts.sort_by(|a, b| a.1.name.cmp(&b.1.name));
         let help = if s.recovery.is_empty() {
             s.error.unwrap_or_else(|| Notice::CannotOpen.into())
         } else {
@@ -58,21 +59,16 @@ pub(super) fn pairing(s: &Chat, l: Layout) -> El {
                             .align(rune::Align::Center),
                     ),
             )
-            .children(
-                Agent::ALL
-                    .into_iter()
-                    .filter(|agent| s.recovery.contains_key(agent))
-                    .map(|agent| {
-                        let label = format!("Copy {} draft", agent.name());
-                        crate::help::pill(l, &format!("copy-{}", agent.id()), &label, &label)
-                            .mt(10.)
-                            .on_press_tx(move |s: &mut Chat, tx: &mut Tx| {
-                                if let Some(draft) = s.recovery.get(&agent) {
-                                    tx.copy(draft);
-                                }
-                            })
-                    }),
-            )
+            .children(drafts.into_iter().map(|(&agent, draft)| {
+                let label = format!("Copy {} draft", draft.name);
+                crate::help::pill(l, &format!("copy-{}", agent.id()), &label, &label)
+                    .mt(10.)
+                    .on_press_tx(move |s: &mut Chat, tx: &mut Tx| {
+                        if let Some(draft) = s.recovery.get(&agent) {
+                            tx.copy(&draft.text);
+                        }
+                    })
+            }))
             .child(el().grow(1.));
     }
     let title = if l.compact {

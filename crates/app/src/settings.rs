@@ -55,6 +55,18 @@ impl Profile {
         match agent {
             Agent::Chad => Appearance::default().profile(),
             Agent::Sales => Self::named("Sprout", "Teal"),
+            Agent::Custom(_) => {
+                // A rename or a different roster order should never change the face.
+                let seed = agent
+                    .id()
+                    .bytes()
+                    .fold(0u32, |n, b| n.wrapping_mul(31).wrapping_add(u32::from(b)))
+                    as usize;
+                Self {
+                    character: seed % CHARACTERS.len(),
+                    color: (seed / CHARACTERS.len()) % COLORS.len(),
+                }
+            }
         }
     }
 
@@ -132,6 +144,19 @@ pub fn load_appearances(base: &Path) -> Looks {
 }
 
 impl Looks {
+    pub fn load_custom(&mut self, base: &Path, roster: &meeseeks_device::roster::Roster) {
+        for profile in &roster.agents {
+            let agent = profile.id;
+            if matches!(agent, Agent::Custom(_)) {
+                self.profiles.entry(agent).or_insert_with(|| {
+                    std::fs::read_to_string(character_file(base, agent))
+                        .map(|value| Appearance::load(&value).profile())
+                        .unwrap_or_else(|_| Profile::initial(agent))
+                });
+            }
+        }
+    }
+
     pub fn insert(&mut self, agent: Agent, look: Appearance) {
         // The original character file wins when legacy profiles disagree.
         if agent == Agent::Chad || self.profiles.is_empty() {
@@ -405,20 +430,19 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                     ))
                     .child(
                         col()
+                            .max_w(width - 76. - 14.)
                             .gap(2.)
                             .child(
                                 text(s.bot().name(s).to_owned())
                                     .font(l.heading())
-                                    .color(t.ink),
+                                    .color(t.ink)
+                                    .wrap_anywhere(),
                             )
                             .child(
-                                text(if s.board.active.is_some() {
-                                    "Local preview"
-                                } else {
-                                    s.latest.agent.role()
-                                })
-                                .font(l.body)
-                                .color(t.ink_soft),
+                                text(s.bot().role(s).to_owned())
+                                    .font(l.body)
+                                    .color(t.ink_soft)
+                                    .wrap_anywhere(),
                             ),
                     ),
             )

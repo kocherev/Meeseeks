@@ -104,8 +104,8 @@ fn a_fatal_storage_failure_allows_copying_only_local_drafts_until_restart() {
         });
     });
     settle(&mut rt);
-    assert_eq!(rt.state.recovery[&Agent::Chad], "Local thought");
-    assert_eq!(rt.state.recovery[&Agent::Sales], "Other thought");
+    assert_eq!(rt.state.recovery[&Agent::Chad].text, "Local thought");
+    assert_eq!(rt.state.recovery[&Agent::Sales].text, "Other thought");
     for key in ["copy-chad", "copy-sales"] {
         assert!(rt.presented(key).is_some(), "Missing {key}");
     }

@@ -17,6 +17,19 @@ impl Ledger {
         device: Option<&str>,
         tools: ChatTools,
     ) -> Result<Job> {
+        self.accept_owner_chat(agent, request, prompt, device, tools, 0)
+            .await
+    }
+
+    pub async fn accept_owner_chat(
+        &mut self,
+        agent: Agent,
+        request: &str,
+        prompt: &str,
+        device: Option<&str>,
+        tools: ChatTools,
+        agent_tools: u8,
+    ) -> Result<Job> {
         Self::validate_request(request)?;
         ensure!(reminder::chat(prompt), "Expected a chat message.");
         let tx = self.db.unchecked_transaction().await?;
@@ -27,9 +40,32 @@ impl Ledger {
                 (job.id, device, tools as i64),
             )
             .await?;
+            if agent_tools > 0 {
+                tx.execute(
+                    "INSERT INTO chat_grants(job,tools) VALUES(?1,?2)",
+                    (job.id, i64::from(agent_tools)),
+                )
+                .await?;
+            }
         }
         tx.commit().await?;
         Ok(job)
+    }
+
+    /// The caller must also verify that this device and this agent still have access.
+    pub async fn agent_origin(&self, id: i64, minimum: u8) -> Result<Option<String>> {
+        let row = self
+            .db
+            .query(
+                "SELECT a.device FROM chat_grants c JOIN reminder_actions a ON a.job=c.job
+             JOIN jobs j ON j.id=c.job WHERE c.job=?1 AND c.tools>=?2 AND j.status='running'",
+                (id, i64::from(minimum)),
+            )
+            .await?
+            .next()
+            .await?
+            .context("This message has no agent access.")?;
+        Ok(row.get(0)?)
     }
 
     /// None is the local owner. A missing grant is always an error.

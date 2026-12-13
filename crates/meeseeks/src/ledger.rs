@@ -53,6 +53,10 @@ impl Ledger {
                 receipt TEXT,
                 CHECK ((digest IS NULL) = (receipt IS NULL))
             );
+            CREATE TABLE IF NOT EXISTS chat_grants (
+                job INTEGER PRIMARY KEY REFERENCES reminder_actions(job),
+                tools INTEGER NOT NULL CHECK(tools>0)
+            );
             CREATE TABLE IF NOT EXISTS reminders (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
                 due INTEGER NOT NULL CHECK(due>0),
@@ -399,7 +403,7 @@ impl Ledger {
             .db
             .query(
                 "SELECT id,request,prompt,status,output,image IS NOT NULL,agent FROM jobs WHERE (?2 IS NULL OR agent=?2) ORDER BY id DESC LIMIT ?1",
-                (limit,agent.map(Agent::id)),
+                (limit,agent.as_ref().map(Agent::id)),
             )
             .await?;
         let mut jobs = Vec::new();

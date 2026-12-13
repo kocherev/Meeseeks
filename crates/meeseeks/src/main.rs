@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 use codex::Codex;
-use state::State;
+use state::{Profile, State};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -21,12 +21,13 @@ async fn main() -> Result<()> {
     }
     #[cfg(not(unix))]
     anyhow::ensure!(args.is_empty(), "Service commands require macOS or Linux.");
-    let home = State::home()?;
+    let home = Profile::home()?;
     #[cfg(unix)]
     if home.join("core.sock").try_exists()? {
-        return local::chat(&home, meeseeks_device::Agent::Chad).await;
+        return local::chat(&home, None).await;
     }
-    let mut state = State::open(&home).await?;
+    let profile = Profile::open(&home).await?;
+    let mut state = profile.main().await?;
     let mut runtime = None;
     let result = chat(&mut state, &mut runtime).await;
     if let Some(codex) = runtime {
@@ -41,8 +42,10 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
     let mut retry = None;
     if interactive {
         println!(
-            "Meeseeks {} · Chad · Chief of Staff · read-only",
-            env!("CARGO_PKG_VERSION")
+            "Meeseeks {} · {} · {} · read-only",
+            env!("CARGO_PKG_VERSION"),
+            state.identity.name,
+            state.identity.role
         );
         println!("Type a message, /status or /exit. Ctrl+C stops a reply.");
     }
@@ -92,7 +95,10 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
                 line = previous;
             }
             "/status" => {
-                println!("Chad · Chief of Staff · read-only");
+                println!(
+                    "{} · {} · read-only",
+                    state.identity.name, state.identity.role
+                );
                 println!("Workspace  {}", state.workspace.display());
                 println!(
                     "Thread     {}",
@@ -117,15 +123,15 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             if saved.is_some() && interactive {
                 println!("Conversation resumed.");
             }
-            let policy = codex::Mode::Standalone.policy();
-            if state.needs_policy(policy) {
-                state.remember(&id, policy).await?;
+            let policy = codex::Mode::Standalone.policy(state);
+            if state.needs_policy(&policy) {
+                state.remember(&id, &policy).await?;
             }
             codex
         };
         let thread = state.thread_id.as_deref().context("Missing thread ID.")?;
         if interactive {
-            print!("Chad · Chief of Staff › ");
+            print!("{} · {} › ", state.identity.name, state.identity.role);
             io::stdout().flush()?;
         }
         let question = notes.prompt(state.agent, &line).await?;

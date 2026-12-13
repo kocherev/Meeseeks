@@ -11,6 +11,26 @@ pub(super) const MAX_WAITERS: usize = 64;
 
 #[derive(Debug)]
 pub(super) struct Denied;
+
+#[derive(Debug)]
+pub(super) enum ClientError {
+    Upgrade,
+    Changed,
+}
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Upgrade => "Update this client to use the current agents.",
+            Self::Changed => "The agent or roster changed. Refresh and try again.",
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DeviceCall<'a> {
+    pub id: &'a str,
+    pub roster: bool,
+}
 impl std::fmt::Display for Denied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Device not authorized.")
@@ -161,9 +181,18 @@ async fn handle(
     let Json(request) = Json::<Request>::from_request(request, &())
         .await
         .map_err(|rejection| rejection.status())?;
-    let result = service.handle(request, Some(&id)).await.map_err(|err| {
+    let call = DeviceCall {
+        id: &id,
+        roster: multi_agent && headers.get("x-meeseeks-roster").is_some_and(|v| v == "1"),
+    };
+    let result = service.handle(request, Some(call)).await.map_err(|err| {
         if err.is::<Denied>() {
             StatusCode::UNAUTHORIZED
+        } else if let Some(kind) = err.downcast_ref::<ClientError>() {
+            match kind {
+                ClientError::Changed => StatusCode::CONFLICT,
+                ClientError::Upgrade => StatusCode::UPGRADE_REQUIRED,
+            }
         } else if err.is::<tokio::sync::TryAcquireError>() {
             StatusCode::SERVICE_UNAVAILABLE
         } else {

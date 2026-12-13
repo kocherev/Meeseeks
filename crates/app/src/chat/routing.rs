@@ -1,4 +1,4 @@
-use super::{Chat, ImageSource};
+use super::{Chat, ImageSource, Page, RecoveredDraft};
 use crate::roster::Bot;
 use crate::session::{Command, Snapshot};
 use meeseeks_device::Agent;
@@ -21,6 +21,8 @@ struct Editor {
 pub struct Routes {
     waiting: Option<Target>,
     parked: HashMap<Bot, Editor>,
+    pub(super) navigated: bool,
+    keep_roster: bool,
     pub generation: u64,
 }
 
@@ -28,6 +30,8 @@ impl Routes {
     pub(super) fn clear(&mut self) {
         self.waiting = None;
         self.parked.clear();
+        self.navigated = false;
+        self.keep_roster = false;
         self.generation += 1;
     }
 
@@ -53,25 +57,77 @@ impl Routes {
 }
 
 impl Chat {
+    pub fn profile(&self, agent: Agent) -> Option<&meeseeks_device::roster::AgentProfile> {
+        self.latest.roster.as_ref()?.profile(agent)
+    }
+
     // A fatal storage error closes the session. Only local text is available to copy out.
     pub(super) fn keep_local_text(&mut self) {
-        for (agent, mut editor) in self.routes.parked.drain() {
-            if let Bot::Connected(agent) = agent
+        for (bot, mut editor) in mem::take(&mut self.routes.parked) {
+            if let Bot::Connected(agent) = bot
                 && !editor.draft.text.is_empty()
             {
-                self.recovery
-                    .insert(agent, mem::take(&mut editor.draft.text));
+                self.recovery.insert(
+                    agent,
+                    RecoveredDraft {
+                        name: bot.name(self).to_owned(),
+                        text: mem::take(&mut editor.draft.text),
+                    },
+                );
             }
         }
         if !self.draft.text.is_empty() {
-            self.recovery
-                .insert(self.latest.agent, mem::take(&mut self.draft.text));
+            self.recovery.insert(
+                self.latest.agent,
+                RecoveredDraft {
+                    name: self.bot().name(self).to_owned(),
+                    text: mem::take(&mut self.draft.text),
+                },
+            );
         }
     }
 
+    pub fn active_agents(&self) -> impl Iterator<Item = Agent> + '_ {
+        let roster = self.latest.roster.as_ref();
+        let legacy = Agent::ALL.into_iter().filter(move |agent| {
+            roster.is_none()
+                && (self.latest.agents.contains(agent)
+                    || (self.latest.agents.is_empty() && *agent == Agent::Chad))
+        });
+        roster.into_iter().flat_map(|r| r.active()).chain(legacy)
+    }
+
     pub fn available(&self, agent: Agent) -> bool {
-        self.latest.agents.contains(&agent)
-            || (self.latest.agents.is_empty() && agent == Agent::Chad)
+        self.active_agents().any(|id| id == agent)
+    }
+
+    // Pairing can publish a provisional Chad snapshot before the first roster arrives.
+    pub(super) fn open_main(&mut self, tx: &mut Tx) {
+        let Some(roster) = &self.latest.roster else {
+            return;
+        };
+        if !self.latest.paired
+            || self.routes.navigated
+            || self.blocked()
+            || self.reveal.is_some()
+            || self.pending.is_some()
+            || self.attachment.is_some()
+            || !self.draft.text.is_empty()
+            || self.draft.is_composing()
+            || !matches!(self.page, Page::Chat | Page::Roster)
+        {
+            return;
+        }
+        if self.latest.agent != roster.main && self.session.is_some() {
+            let keep_roster = self.page == Page::Roster && roster.agents.len() > 1;
+            self.select(roster.main, tx);
+            self.routes.keep_roster = keep_roster && self.routes.waiting.is_some();
+        } else if self.page == Page::Roster
+            && roster.main == Agent::Chad
+            && roster.agents.len() == 1
+        {
+            self.enter_chat(tx);
+        }
     }
 
     pub fn blocked(&self) -> bool {
@@ -86,6 +142,8 @@ impl Chat {
         if self.blocked() || !self.latest.paired || !self.available(agent) {
             return;
         }
+        self.routes.navigated = true;
+        self.routes.keep_roster = false;
         self.reveal = None;
         if self.latest.agent == agent {
             self.enter_chat(tx);
@@ -95,6 +153,10 @@ impl Chat {
         if self.session.is_none() {
             self.routes.waiting = Some(Target::Agent(agent));
             let mut data = crate::preview::conversation(agent);
+            if self.latest.roster.is_some() {
+                data.roster = self.latest.roster.clone();
+                data.agents = self.latest.agents.clone();
+            }
             data.selected = Some(agent);
             self.update(data, tx);
             return;
@@ -122,6 +184,9 @@ impl Chat {
 
     pub(super) fn change_agent(&mut self, next: &Snapshot, tx: &mut Tx) {
         self.change_editor(Bot::Connected(next.agent), &next.draft, tx);
+        if mem::take(&mut self.routes.keep_roster) && self.reveal.is_none() {
+            self.page = Page::Roster;
+        }
     }
 
     pub(crate) fn change_editor(&mut self, target: Bot, draft: &str, tx: &mut Tx) {

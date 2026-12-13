@@ -19,6 +19,7 @@ fn profile() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();
+    legacy(home);
     std::os::unix::fs::symlink(std::env::current_exe().unwrap(), home.join("codex")).unwrap();
     temp
 }

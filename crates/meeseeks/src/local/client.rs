@@ -1,8 +1,8 @@
 use super::*;
-use crate::state::State;
+use crate::state::Profile;
 use anyhow::bail;
 use meeseeks::ledger::{Event, Job};
-use meeseeks_device::Agent;
+use meeseeks_device::{Agent, roster::Roster};
 use serde_json::json;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::Stdio;
@@ -28,22 +28,26 @@ async fn device(dir: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
+const HELP: &str = "Meeseeks Core
   meeseeks                       Chat locally, attaching if the service is running
   meeseeks login                 Sign in to this profile with ChatGPT
   meeseeks pair DIR              Create a private local test device
   meeseeks invite FILE.meeseeks  Save a single-use invitation for five minutes
   meeseeks join FILE.meeseeks DIR   Pair a new HTTPS client
   meeseeks devices | revoke ID   List or revoke paired devices
-  meeseeks device DIR queue [--agent NAME] MSG  Save a message offline
-  meeseeks device DIR sync | follow | history [--agent NAME]
+  meeseeks device DIR queue [--agent ID] MSG  Save a message offline
+  meeseeks device DIR sync | follow | history [--agent ID]
   meeseeks device DIR logout     Revoke this device and clear its cache
   meeseeks start | serve [--https PORT]  Enable HTTPS only on 127.0.0.1
   meeseeks serve --listen IP:PORT --host HOST   Serve paired devices at an explicit address
   meeseeks reset-devices         Revoke devices and hold unfinished jobs after an offline restore
   meeseeks status | stop         Inspect the service or stop it while idle
-  meeseeks chat --agent NAME      Use chad or sales on the running service
-  meeseeks submit [--agent NAME] [--id ID] [MESSAGE]   Queue one message (or read stdin)
+  meeseeks agents                 Show agent IDs, roles and the main agent
+  meeseeks agents apply REQUEST REVISION   Read one roster change as JSON from stdin
+  meeseeks agents soul ID [REVISION]       Read a versioned Soul record
+  meeseeks soul ID [REVISION]              Export the Markdown text to stdout
+  meeseeks chat --agent ID        Open a specific agent on the running service
+  meeseeks submit [--agent ID] [--id ID] [MESSAGE]   Queue one message (or read stdin)
   meeseeks submit '/remind in 10m Check notes'   Set a reminder or use /remind list
   meeseeks report N              Read an archived pilot report as JSON
   meeseeks memory set SCOPE TOPIC [VERSION]     Save an approved note from stdin
@@ -78,12 +82,46 @@ pub async fn run(args: &[String]) -> Result<()> {
     if let ["memory", "gate", file] = &args[..] {
         hindsight::gate::run(Path::new(file)).await;
     }
-    let home = State::home()?;
+    let home = Profile::home()?;
     private_home(&home)?;
     let home = home.as_path();
     let response = match &args[..] {
-        ["reminder-mcp"] => return super::tools::serve(home.into()).await,
-        ["chat", "--agent", id] => return chat(home, id.parse()?).await,
+        ["reminder-mcp"] => return super::tools::serve(home.into(), false).await,
+        ["owner-mcp"] => return super::tools::serve(home.into(), true).await,
+        ["chat", "--agent", id] => return chat(home, Some(id.parse()?)).await,
+        ["agents"] => exchange(home, Request::Roster).await?,
+        ["agents", "soul", id, rest @ ..] | ["soul", id, rest @ ..] if rest.len() <= 1 => {
+            let value = exchange(
+                home,
+                Request::AgentSoul {
+                    agent: id.parse()?,
+                    revision: rest.first().map(|r| r.parse()).transpose()?,
+                },
+            )
+            .await?;
+            if args[0] == "soul" {
+                let soul: meeseeks_device::roster::Soul = serde_json::from_value(value)?;
+                io::stdout().write_all(soul.text.as_bytes())?;
+                return Ok(());
+            }
+            value
+        }
+        ["agents", "apply", key, revision] => {
+            let mut text = String::new();
+            io::stdin()
+                .take(REQUEST_LIMIT as u64)
+                .read_to_string(&mut text)?;
+            ensure!(text.len() < REQUEST_LIMIT, "Change too large.");
+            exchange(
+                home,
+                Request::RosterEdit {
+                    request: key.to_string(),
+                    expected_revision: revision.parse()?,
+                    action: serde_json::from_str(&text)?,
+                },
+            )
+            .await?
+        }
         ["invite", file] => {
             let key = pairing::secret();
             let endpoint = serde_json::from_value(
@@ -109,7 +147,8 @@ pub async fn run(args: &[String]) -> Result<()> {
             return service::serve(home, Some((address.parse()?, host.to_string()))).await;
         }
         ["login"] => {
-            let state = State::open(home).await?;
+            let profile = Profile::open(home).await?;
+            let state = profile.main().await?;
             ensure!(
                 state.runtime_home.is_some(),
                 "This profile uses its original Codex home. Use codex login."
@@ -156,9 +195,19 @@ pub async fn run(args: &[String]) -> Result<()> {
             let path = std::env::var_os("MEESEEKS_HINDSIGHT_CONFIG")
                 .context("Configure Hindsight before reserving banks.")?;
             let client = hindsight::Client::open(Path::new(&path), home)?;
-            let state = State::open(home).await?;
+            let state = Profile::open(home).await?;
             let mut notes = meeseeks::memory::Notebook::open(state.db.clone()).await?;
-            json!(notes.reserve_banks(&client.destination).await?)
+            let agents = state
+                .registry
+                .snapshot()
+                .await?
+                .active()
+                .collect::<Vec<_>>();
+            json!(
+                notes
+                    .reserve_agent_banks(&client.destination, &agents)
+                    .await?
+            )
         }
         ["memory", rest @ ..] => exchange(home, memory_request(rest)?).await?,
         ["job", id] => {
@@ -179,9 +228,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         ["events", after, "--follow"] => return events(home, after.parse()?, true).await,
         ["submit", rest @ ..] => {
             let (agent, rest) = match rest {
-                ["--agent", id, rest @ ..] => (id.parse()?, rest),
+                ["--agent", id, rest @ ..] => (Some(id.parse()?), rest),
                 ["--agent"] => bail!("Missing agent ID."),
-                _ => (Agent::Chad, rest),
+                _ => (None, rest),
             };
             let (id, input) = match rest {
                 ["--id", key, input @ ..] => (Some(*key), input),
@@ -310,7 +359,12 @@ pub(super) async fn exchange(home: &Path, command: Request) -> Result<Value> {
     reply.map_err(anyhow::Error::msg)
 }
 
-async fn submit(home: &Path, agent: Agent, id: Option<&str>, prompt: String) -> Result<Value> {
+async fn submit(
+    home: &Path,
+    agent: Option<Agent>,
+    id: Option<&str>,
+    prompt: String,
+) -> Result<Value> {
     ensure!(!prompt.trim().is_empty(), "Enter a message.");
     let request = id
         .map(String::from)
@@ -318,11 +372,16 @@ async fn submit(home: &Path, agent: Agent, id: Option<&str>, prompt: String) -> 
     if id.is_none() {
         eprintln!("Request {request}");
     }
-    exchange(home, Request::submission(agent, request, prompt, None))
-        .await
-        .context(
-            "If delivery is uncertain, repeat submit with the same agent, --id and exact message.",
-        )
+    let roster: Roster = serde_json::from_value(exchange(home, Request::Roster).await?)?;
+    let agent = agent.unwrap_or(roster.main);
+    let command = if agent == roster.main {
+        Request::submission_with_agent_tools(agent, request, prompt, None)
+    } else {
+        Request::submission(agent, request, prompt, None)
+    };
+    exchange(home, command).await.context(
+        "If delivery is uncertain, repeat submit with the same agent, --id and exact message.",
+    )
 }
 
 async fn wait(home: &Path, id: i64, agent: Option<Agent>) -> Result<()> {
@@ -372,15 +431,20 @@ async fn events(home: &Path, mut after: i64, follow: bool) -> Result<()> {
     }
 }
 
-pub async fn chat(home: &Path, agent: Agent) -> Result<()> {
+pub async fn chat(home: &Path, agent: Option<Agent>) -> Result<()> {
     private_home(home)?;
+    let roster: Roster = serde_json::from_value(exchange(home, Request::Roster).await?)?;
+    let agent = agent.unwrap_or(roster.main);
+    let identity = roster
+        .profile(agent)
+        .filter(|a| !a.archived)
+        .context("Unknown or archived agent.")?;
     let jobs = exchange(home, Request::Jobs { agent: Some(agent) }).await?;
     let tty = io::stdin().is_terminal();
     if tty {
         println!(
             "{} · {} · attached · /jobs, /show N or /exit",
-            agent.name(),
-            agent.role()
+            identity.name, identity.role
         );
         if let Some(id) = jobs
             .as_array()
@@ -437,7 +501,7 @@ pub async fn chat(home: &Path, agent: Agent) -> Result<()> {
                 ))
             }
             _ => {
-                let receipt = submit(home, agent, None, line).await?;
+                let receipt = submit(home, Some(agent), None, line).await?;
                 let id = receipt["id"].as_i64().context("Missing job ID.")?;
                 eprintln!("Job {id} · closing this client leaves the job running.");
                 wait(home, id, Some(agent)).await
