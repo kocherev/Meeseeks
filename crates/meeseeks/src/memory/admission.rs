@@ -241,7 +241,7 @@ fn unsafe_context(sentence: &str) -> bool {
 }
 
 // Keep contractions intact here. Word tokenization would also accept "we ve".
-fn completed_decision(fact: &str) -> Option<&str> {
+pub(super) fn completed_decision(fact: &str) -> Option<&str> {
     let action = ["we've ", "i've ", "we have ", "i have ", "we ", "i "]
         .iter()
         .find_map(|lead| fact.strip_prefix(lead))?;

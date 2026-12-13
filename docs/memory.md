@@ -25,6 +25,8 @@ Core can resolve “it” only for an immediate follow-up to one visible, privat
 
 “What if we charged $1,000?” and “For this client only, waive onboarding” stay in the conversation. They leave the standard price alone. Give the customer and the lasting rule explicitly to save a separate exception. With automatic memory off, a request to update a quote does not change the notebook. For a deliberate correction, say “Update my memory: We charge $750 for onboarding.”
 
+The agent selects the saved topic even when you ask for a correction explicitly. Core checks the subject, currency and direction of the price change for both requested and automatic chat edits. If the saved price names a customer, include that customer again. To replace a different rule deliberately, use the owner command with the exact topic key and current revision.
+
 ### Identify one fact and one recipient
 
 In 0.0.16, name the saved subject and the agent that should see it. “Share the onboarding price memory with Alex” can identify one saved price. “Share the quote with Alex” can mean a document and does not grant memory access. If multiple rules have matching terms, add the customer or another distinguishing detail. “Undo that memory change” requires an immediately preceding change from this device with a visible source in the same chat.

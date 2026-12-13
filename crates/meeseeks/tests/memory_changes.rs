@@ -288,6 +288,13 @@ async fn forgetting_redacts_history_and_blocks_old_replay_undo_and_automatic_rec
             .await
             .is_err()
     );
+    assert!(
+        notes
+            .apply(&origin(Chad, 5), "edit", "color", 4, &correct("teal"))
+            .await
+            .is_err()
+    );
+    assert_eq!(notes.history(Chad, "color").await?, history);
     let grant = notes.set_capture(Chad, 0, true).await?;
     let auto = Origin {
         capture_revision: Some(grant.revision),
@@ -809,6 +816,63 @@ async fn corrections_read_only_the_current_source_or_its_own_retry() -> Result<(
             .correction_source(Chad, "price", 3, 4)
             .await?
             .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_requested_chat_correction_preserves_another_customers_shared_rule() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let original = "We now quote in euros for Acme.";
+    notes.set("chad", "currency", 0, Some(original)).await?;
+    notes
+        .apply(
+            &origin(Chad, 1),
+            "share",
+            "currency",
+            1,
+            &Action::Share { recipient: Sales },
+        )
+        .await?;
+    let history = notes.history(Chad, "currency").await?;
+    let shared = notes.visible(Sales).await?;
+    assert_eq!(shared.len(), 1);
+    let source = origin(Chad, 2);
+    let other = "We now quote in pounds for Beta.";
+    assert!(
+        notes
+            .apply(&source, "edit", "currency", 2, &correct(other))
+            .await
+            .is_err()
+    );
+    assert_eq!(notes.history(Chad, "currency").await?, history);
+    assert_eq!(notes.visible(Sales).await?, shared);
+
+    let update = correct("We now quote in pounds for Acme.");
+    let receipt = notes.apply(&source, "edit", "currency", 2, &update).await?;
+    assert_eq!(receipt.revision, 3);
+    assert!(notes.visible(Sales).await?.is_empty());
+    let owner = Origin {
+        job: None,
+        excerpt: None,
+        ..origin(Chad, 3)
+    };
+    notes
+        .apply(&owner, "owner", "currency", 3, &correct(other))
+        .await?;
+    assert_eq!(
+        notes.apply(&source, "edit", "currency", 2, &update).await?,
+        receipt
+    );
+    assert_eq!(
+        notes
+            .get("chad", "currency")
+            .await?
+            .unwrap()
+            .text
+            .as_deref(),
+        Some(other)
     );
     Ok(())
 }
