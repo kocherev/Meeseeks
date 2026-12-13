@@ -16,6 +16,9 @@ use std::{
 };
 use tokio::{sync::mpsc, time::timeout};
 
+#[path = "context/library.rs"]
+mod library;
+
 #[test]
 fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     let id = Agent::generate();
@@ -134,19 +137,25 @@ impl Server {
         let handle = move |headers: HeaderMap, Json(body): Json<Value>| {
             let mut response = state.lock().unwrap().clone();
             let mut status = StatusCode::OK;
-            let wait = body["follow"] == true
-                && response["context"]["revision"] == body["context_revision"];
+            let wait = (body["follow"] == true
+                && response["context"]["revision"] == body["context_revision"])
+                || body["op"] == response["hold"];
             if headers.get("x-meeseeks-context").is_none_or(|v| v != "1") {
                 status = StatusCode::BAD_REQUEST;
             } else if response["revoked"] == true {
                 status = StatusCode::UNAUTHORIZED;
             } else if response.get("context").is_none() && body.get("context_revision").is_some() {
                 status = StatusCode::UNPROCESSABLE_ENTITY;
-            } else if body["op"] == "memory_owner" {
+            } else if matches!(body["op"].as_str(), Some("memory_owner" | "library_owner")) {
                 if response["conflict"] == true {
                     status = StatusCode::CONFLICT;
                 }
-                response = response["memory"].take();
+                let key = if body["op"] == "memory_owner" {
+                    "memory"
+                } else {
+                    "library"
+                };
+                response = response[key].take();
             } else if body["op"] == "submit" {
                 if response["reject"] == true {
                     status = StatusCode::UNPROCESSABLE_ENTITY;
