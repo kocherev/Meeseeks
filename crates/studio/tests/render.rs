@@ -106,3 +106,30 @@ fn compare_keeps_full_size_inside_transition_layers() {
         }
     }
 }
+
+#[test]
+#[ignore = "Requires a working Rune GPU adapter"]
+fn working_has_clear_brows_and_a_small_smile_on_both_finishes() {
+    let frame = capture("working", false);
+    for left in [89, 509] {
+        let blue = |x: usize, y: usize| frame.as_chunks::<4>().0[(144 + y) * 960 + left + x][2];
+        // Look for dark strokes above the eyes on the 362 px portrait.
+        let clear = (145..171).all(|y| (150..266).all(|x| blue(x, y) > 145));
+        assert!(clear, "Working has a furrowed brow on panel {left}");
+        for x in [179, 235] {
+            let height = (160..251)
+                .filter(|&y| {
+                    let [r, g, b, _] = frame.as_chunks::<4>().0[(144 + y) * 960 + left + x];
+                    r > 190 && g > 190 && b > 160
+                })
+                .count();
+            assert!((66..=75).contains(&height), "Working eye height {height}");
+        }
+        let lip = |x| {
+            (249..289)
+                .find(|&y| blue(x, y) < 90)
+                .expect("visible smile")
+        };
+        assert!(lip(207) >= 2 + lip(188).max(lip(226)), "both corners lift");
+    }
+}

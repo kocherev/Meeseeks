@@ -140,6 +140,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reducing_motion_keeps_the_working_face_and_stops_animation() {
+        use meeseeks_device::{Activity, Agent};
+        let mut chat = Chat::default();
+        chat.apply(Snapshot {
+            paired: true,
+            connected: true,
+            busy_agents: vec![Agent::Chad],
+            activity: Some(vec![(Agent::Chad, Activity::Doing)]),
+            ..Snapshot::default()
+        });
+        let mut rt = Runtime::new(chat, view, (393., 852.), Env::new(false, 2.));
+        for reduced in [false, true, false] {
+            rt.set_system_reduced_motion(reduced);
+            rt.frame(0.05);
+            let slot = rt.effect_slots().next().expect("chat portrait");
+            assert_eq!(slot.data[2], Mode::Work as u8 as f32);
+            assert_eq!(slot.data[3], f32::from(!reduced));
+            assert_eq!(rt.reduced_motion, reduced);
+        }
+    }
+
     fn check_blink(look: Appearance) {
         let mut chat = Chat::default();
         chat.looks.insert(chat.latest.agent, look);

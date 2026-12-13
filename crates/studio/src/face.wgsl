@@ -144,8 +144,8 @@ fn brows(p:vec2f,base:vec4f,mode:u32,px:f32)->vec4f {
     let q = plane(p,26.65);
     let side = vec2f(abs(q.x),q.y);
     var c = base;
-    if mode==CONCERN || mode==WORK || mode==VIEW {
-        let slope = select(select(-.23,.46,mode==CONCERN),.13,mode==VIEW);
+    if mode==CONCERN || mode==VIEW {
+        let slope = select(.46,.13,mode==VIEW);
         let lift = select(0.,2.4,mode==VIEW && q.x<0.);
         let b = unroll(side-vec2f(9.,-16.-lift),slope);
         let arch = pill(vec2f(b.x,b.y-.037*b.x*b.x),vec2f(5.6,1.25));
@@ -165,7 +165,9 @@ fn eye(p:vec2f,side:u32,fur:bool,px:f32,under:vec4f)->vec4f {
     if abs(x)>10. || abs(q.y)>15. { return under; }
     let short = side==0u && params.lids.w>0.;
     let mode = u32(params.anchors.z);
-    let h = select(select(10.5,7.75,short),7.45,mode==WORK || mode==REPLY);
+    var h = select(10.5,7.75,short);
+    if mode==WORK { h = 8.9; }
+    if mode==REPLY { h = 7.45; }
     let closed = b[side+2u];
     let wink = params.lids[side]>0. || mode==SLEEP;
     let extent = vec2f(6.15+.8*(1.-closed)*(1.-closed),mix(h+1.,1.25,closed));
@@ -225,6 +227,34 @@ fn sampleFace(uvScreen:vec2f,pixelWidth:f32)->vec4f {
     return c;
 }
 
+// A pair of trailing strokes skims the lower arc of the portrait. Leave room
+// for the mouth on low faces such as Sprout and the Watering Can.
+fn ribbon(uv:vec2f,base:vec4f,t:f32,px:f32)->vec4f {
+    let scale = select(1.,params.anchors.w,params.anchors.w>0.);
+    let y = clamp(params.root.y+26.5*scale,78.,89.);
+    let p = uv*100.-vec2f(50.,y);
+    if p.y < -33. || p.y > 10. { return base; }
+    let head = mix(-46.,106.,t);
+    var c = base;
+    for(var i=0; i<2; i++) {
+        let lane = f32(i);
+        let end = head-10.*lane;
+        let q = p-vec2f(0.,4.2*lane);
+        let slope = -.019*q.x-.1;
+        let x = q.x+(q.y+.0095*q.x*q.x+.1*q.x)*slope/(1.+slope*slope);
+        let u = clamp(x,end-46.,end);
+        let a = (u-end+46.)/46.;
+        let d = length(q-vec2f(u,-.0095*u*u-.1*u));
+        let opacity = 1.-smoothstep(35.,45.,abs(u));
+        let glint = mix(vec3f(.27,.71,1.),vec3f(.82,1.,1.),a);
+        let trail = mix(vec3f(.22,.16,.94),vec3f(.12,.88,1.),a);
+        let color = select(glint,mix(trail,params.dye.rgb,.26),i==1);
+        let alpha = opacity*coverage(d-mix(.7,2.55,a),px);
+        c = over(c,vec4f(color*alpha,alpha));
+    }
+    return c;
+}
+
 // Studio draws small previews from a canvas at least 96 pixels wide.
 @fragment fn face(input:Quad)->@location(0) vec4f {
     let px = params.flags.x;
@@ -240,6 +270,9 @@ fn sampleFace(uvScreen:vec2f,pixelWidth:f32)->vec4f {
         c /= f32(n*n);
     } else {
         c = sampleFace(input.uv,px);
+    }
+    if params.flags.w>0. {
+        c = ribbon(input.uv,c,params.flags.w,px);
     }
     if params.flags.y==0. {
         let rgb = c.rgb/max(.0001,c.a);
