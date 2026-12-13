@@ -219,12 +219,15 @@ fn server() {
     let ephemeral = params["ephemeral"] == true;
     let isolated = ephemeral && home.join("check-handoffs").exists();
     let after_forget = home.join("new-context").exists() && key == "chad";
+    let after_library = home.join("new-sales").exists() && sales;
     let thread = if isolated {
         if expected_main {
             "thread-main-review"
         } else {
             "thread-peer"
         }
+    } else if after_library {
+        "thread-new-sales"
     } else if after_forget {
         "thread-new"
     } else if ephemeral {
@@ -252,6 +255,10 @@ fn server() {
                     .unwrap()
                     .contains("Private chat canary")
             );
+        } else if after_library && !home.join("sales-rotated").exists() {
+            assert_eq!(opening["method"], "thread/start");
+            assert!(params["threadId"].is_null());
+            std::fs::write(home.join("sales-rotated"), b"").unwrap();
         } else if after_forget && !home.join("new-started").exists() {
             assert_eq!(opening["method"], "thread/start");
             assert!(params["threadId"].is_null());

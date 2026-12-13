@@ -1,6 +1,7 @@
 //! Only ordinary owner chat can load instructions or query a feed.
 //! A management grant can expose assignments but never another agent's data.
 use super::*;
+use meeseeks::ledger::LibrarySource;
 use meeseeks_device::context::{CAPABILITIES, Grant};
 use serde::Serialize;
 
@@ -63,7 +64,7 @@ impl Service {
         thread: &str,
         turn: &str,
     ) -> Result<(Job, Grant)> {
-        self.refresh_library(store).await?;
+        self.check_external_policy(store).await?;
         let (job, grant) = store.context_turn(thread, turn).await?;
         ensure!(
             grant.version >= CAPABILITIES && grant.capability_revision.is_some(),
@@ -92,6 +93,10 @@ impl Service {
             "Library call limit reached."
         );
         active.library_calls += 1;
+        if matches!(call, Call::Read { .. } | Call::Lookup { .. }) {
+            // Publish only after the grant is checked again at turn completion.
+            active.withhold();
+        }
         match call {
             Call::List { .. } | Call::Read { .. } | Call::Lookup { .. } => {}
             other => {
@@ -105,14 +110,31 @@ impl Service {
                     .agent_origin(job.id, meeseeks::ledger::delegation::VERSION)
                     .await?;
                 store.verify_origin(device).await?;
+                let write = matches!(other, Call::Skill { .. } | Call::Connection { .. });
                 let result = store.manage_library(&job, other).await;
-                self.refresh_library(&mut store).await?;
+                if write {
+                    let changed = result.as_ref().is_ok_and(|v| v["ok"] == true);
+                    self.refresh_after_change(&mut store, changed.then_some(job.id))
+                        .await?;
+                } else {
+                    self.library_turn(&mut store, thread, turn).await?;
+                    if result.is_ok() {
+                        store
+                            .ledger
+                            .bind_source(job.id, &LibrarySource::Management)
+                            .await?;
+                    }
+                }
                 return result;
             }
         }
 
         // An unavailable feed cannot grant rights to a skill. Independent skills stay usable.
-        let access = store.library.feeds.access(job.agent).await.ok();
+        let access = if store.library.configured {
+            store.library.feeds.access(job.agent).await.ok()
+        } else {
+            None
+        };
         let capabilities = access
             .as_ref()
             .map(|a| a.capabilities())
@@ -137,6 +159,10 @@ impl Service {
                     .skills
                     .read(job.agent, &id, &version, &capabilities)
                     .await?;
+                store
+                    .ledger
+                    .bind_source(job.id, &LibrarySource::Skill { id, version })
+                    .await?;
                 reply(skill)
             }
             Call::Lookup { id, query } => {
@@ -146,6 +172,7 @@ impl Service {
                     .feeds
                     .prepare(job.agent, &access.generation, &id, &query)
                     .await?;
+                self.library_turn(&mut store, thread, turn).await?;
                 drop(store);
                 let result = pending.read().await?;
                 let mut store = self.store.lock().await;
@@ -155,6 +182,11 @@ impl Service {
                     "The active request changed."
                 );
                 let data = store.library.feeds.finish(result).await?;
+                store
+                    .ledger
+                    .bind_source(job.id, &LibrarySource::Feed { id })
+                    .await?;
+                self.library_turn(&mut store, thread, turn).await?;
                 return reply(data);
             }
             _ => unreachable!(),
@@ -216,10 +248,18 @@ impl Store {
             Call::Connection {
                 expected_revision,
                 change,
-            } => Operation::Connection {
-                expected_revision,
-                change,
-            },
+            } => {
+                // An operator file may change between the grant check and the write.
+                // Only the revision already seen by Core can authorize this switch.
+                ensure!(
+                    expected_revision == self.library.feed_revision,
+                    "Refresh the connection list."
+                );
+                Operation::Connection {
+                    expected_revision,
+                    change,
+                }
+            }
             _ => unreachable!(),
         };
         if !skills::intent::allows(&job.prompt, &self.roster, &operation) {

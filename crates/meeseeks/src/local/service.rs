@@ -27,6 +27,7 @@ mod delegation;
 mod gateway;
 mod invitations;
 mod library;
+pub(crate) use library::check_terminal;
 mod notes;
 mod push;
 mod scripts;
@@ -409,6 +410,7 @@ impl Service {
                                 err
                             }
                         })?;
+                    store.reconcile_library(None).await?;
                     self.announce_roster();
                     return Ok(serde_json::to_value(receipt)?);
                 }
@@ -752,7 +754,7 @@ impl Service {
                 } => {
                     store.memory_scope(scope)?;
                     let note = store.notes.set(scope, key, *version, Some(text)).await?;
-                    store.protect_memory(None).await?;
+                    store.protect_context(None).await?;
                     return Ok(json!({"scope":scope, "key":key, "revision":note.revision}));
                 }
                 Request::MemoryRetire {
@@ -762,7 +764,7 @@ impl Service {
                 } => {
                     store.memory_scope(scope)?;
                     let note = store.notes.set(scope, key, *version, None).await?;
-                    store.protect_memory(None).await?;
+                    store.protect_context(None).await?;
                     return Ok(
                         json!({"scope":scope, "key":key, "revision":note.revision, "retired":true}),
                     );
@@ -882,6 +884,7 @@ impl Service {
             if store.stopping.is_some() {
                 return Ok(());
             }
+            self.check_external_policy(&mut store).await?;
             let identity = store.roster.profile(agent).context("Missing agent.")?;
             let main = store.roster.main == agent;
             let automatic_memory = store.policies.get(&agent).is_some_and(|p| p.enabled);
@@ -1035,6 +1038,7 @@ impl Service {
                 }
             };
             let mut store = self.store.lock().await;
+            self.check_external_policy(&mut store).await?;
             if store.ledger.context_revision(agent).await? != state.context_revision {
                 // A completed provider turn can race a withdrawal. Never publish its stale text.
                 if let Some(message) = store.active.get(&agent).and_then(|a| a.withdrawal) {
@@ -1042,7 +1046,7 @@ impl Service {
                     output = message.into();
                 } else {
                     status = "failed";
-                    output = "The available memory changed during this request. Ask again to use the current information.".into();
+                    output = "Access changed during this request. Ask again to use the current information.".into();
                 }
             } else if status == "complete"
                 && let Some(selection) = selected

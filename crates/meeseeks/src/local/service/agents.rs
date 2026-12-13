@@ -193,6 +193,12 @@ impl Service {
                 ));
             }
         };
+        store
+            .reconcile_library(Some((
+                job.id,
+                "The roster change was saved. I will use the updated role in the next message.",
+            )))
+            .await?;
         self.announce_roster();
         confirmed(
             &json!({"saved":true,"receipt":receipt,"profile":store.roster.profile(receipt.agent),"main":store.roster.main}),

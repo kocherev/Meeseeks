@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn check() {
+    after_read();
     import();
     owner();
     chat();
@@ -155,6 +156,7 @@ fn chat() {
     let before = revision();
     ask("chad", DISABLE, 4, before);
     assert_eq!(revision(), before + 1);
+    fs::write(home.join("new-sales"), b"").unwrap();
     ask("sales", "library-revoked", 4, before);
     ask("sales", "library-no-feed", 4, revision());
     ask("chad", REMOVE, 4, revision());
@@ -254,6 +256,21 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, prompt: &str, sales:
         "library-old" | "library-stale" | "library-revoked" | "library-policy" => {
             deny(call(&list));
             deny(call(&lookup));
+        }
+        "library-hold" => {
+            let doc = parse(call(&read));
+            assert!(
+                doc["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Compare the supplied quotes")
+            );
+            fs::write(home.join("read-finished"), b"").unwrap();
+            until(|| home.join("allow-completion").exists());
+        }
+        "library-resume" => {
+            assert_eq!(thread, "thread-new-sales");
+            deny(call(&read));
         }
         "library-bridge" => {
             deny(call(&lookup));
@@ -428,4 +445,53 @@ fn import() {
         query(home, &["skills", "audit"]).as_array().unwrap().len(),
         1
     );
+}
+
+fn after_read() {
+    let temp = memory::profile();
+    let home = temp.path();
+    let server = serve(home);
+    let dir = home.join("owner");
+    let phone = dir.to_str().unwrap();
+    run(home, &["pair", phone]);
+    let edit = |id, rev, change| {
+        send_request(
+            home,
+            phone,
+            json!({
+                "op":"library_owner","request":id,"operation":{"kind":"skill","expected_revision":rev,"change":change}
+            }),
+            200,
+            true,
+        )
+    };
+    edit(
+        "install",
+        0,
+        json!({"action":"add","agent":"sales","id":"quote-comparison","version":"1.0.0","group":"General"}),
+    );
+    let ask = |prompt| {
+        query(home, &["submit", "--agent", "sales", prompt])["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let job = ask("library-hold");
+    until(|| home.join("read-finished").exists());
+    edit(
+        "disable",
+        1,
+        json!({"action":"set_enabled","agent":"sales","id":"quote-comparison","enabled":false}),
+    );
+    fs::write(home.join("allow-completion"), b"").unwrap();
+    let id = job.to_string();
+    let _ = cli(home).args(["wait", &id]).output().unwrap();
+    let saved = query(home, &["job", &id]);
+    assert_eq!(saved["status"], "failed", "{saved}");
+    assert!(!saved.to_string().contains("HIDDEN_SKILL_OUTPUT"));
+    drop(server);
+    fs::write(home.join("new-sales"), b"").unwrap();
+    let _server = serve(home);
+    let last = ask("library-resume");
+    run(home, &["wait", &last.to_string()]);
+    assert!(home.join("sales-rotated").exists());
 }

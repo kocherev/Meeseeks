@@ -1,19 +1,25 @@
 //! A reviewed catalog and per-agent approvals share the profile lock with the roster.
 mod chat;
+mod retention;
 use super::*;
 use meeseeks::{connections, skills};
 use meeseeks_device::library::{Confirmation, Operation, Response};
+pub(crate) use retention::check_terminal;
 
 pub(super) struct Library {
     skills: skills::Library,
     feeds: connections::Connections,
     // Polling a quiet device must not open the operator directory.
     revision: i64,
+    feed_revision: i64,
+    configured: bool,
+    pending: bool,
 }
 
 impl Library {
     pub(super) async fn open(profile: &Profile, root: Option<std::path::PathBuf>) -> Result<Self> {
         let db = &profile.db;
+        let configured = root.is_some();
         let skills = skills::Library::open(db.clone()).await?;
         let feeds = match connections::Connections::open(db.clone(), root, &profile.home).await {
             Ok(client) => client,
@@ -26,6 +32,9 @@ impl Library {
             skills,
             feeds,
             revision: 0,
+            feed_revision: 0,
+            configured,
+            pending: true,
         };
         library.refresh().await?;
         Ok(library)
@@ -35,18 +44,22 @@ impl Library {
         self.revision
     }
 
-    async fn refresh(&mut self) -> Result<bool> {
+    async fn refresh(&mut self) -> Result<()> {
+        let feeds = self.feeds.revision().await?;
         let revision = self
             .skills
             .revision()
             .await?
-            .checked_add(self.feeds.revision().await?)
+            .checked_add(feeds)
             .context("Library revision limit reached.")?;
         ensure!(
             revision >= self.revision,
             "Library revision moved backwards."
         );
-        Ok(std::mem::replace(&mut self.revision, revision) != revision)
+        self.pending |= self.revision != revision;
+        self.revision = revision;
+        self.feed_revision = feeds;
+        Ok(())
     }
 
     async fn execute(
@@ -101,10 +114,7 @@ impl Library {
 
 impl Service {
     pub(super) async fn refresh_library(&self, store: &mut Store) -> Result<()> {
-        if store.library.refresh().await? {
-            self.changed.send_replace(());
-        }
-        Ok(())
+        self.refresh_after_change(store, None).await
     }
 
     pub(super) async fn import_skill(

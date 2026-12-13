@@ -24,7 +24,7 @@ In Sales’ chat, ask it to use its quote comparison skill on two offers. It can
 
 The paired owner API uses [typed operations](../crates/device/src/library.rs) at context version 4 or later. A fresh text message records the policy revision known to the sending device. Older and queued messages keep their original access. A change to the roster, memory policy, installed library, assignments or connection policy expires earlier library access. Ordinary chat can still arrive. Refresh the client and send a new message to use the new policy.
 
-Revocation stops future reads. Earlier answers and material already sent to a model can remain in conversation history. Removing an assignment does not erase those records. Each turn allows twelve library calls and returns up to eight entries per page. The local catalog, policy checks and file lookups use no model. Reading instructions and interpreting a lookup in chat consumes model context.
+If an agent loses a skill or feed it used, Core stops any unfinished answer and starts a fresh provider context for that agent. It hides the affected stretch of chat from model history search, starting at the earliest protected read in that context. Earlier sources stay searchable. The owner still sees the full chat. This also applies when a main agent that used management data loses the role. Previously delivered answers, provider records and backups can remain. Each turn allows twelve library calls and returns up to eight entries per page. The local catalog, policy checks and file lookups use no model. Reading instructions and interpreting a lookup in chat consumes model context.
 
 ## Manage the library from the terminal
 

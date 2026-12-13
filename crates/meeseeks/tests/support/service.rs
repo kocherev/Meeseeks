@@ -1048,7 +1048,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         } else {
             prompt
         };
-        let answer = if selection {
+        let answer = if text == "library-hold" {
+            "HIDDEN_SKILL_OUTPUT".to_owned()
+        } else if selection {
             if prompt.contains("late edit") {
                 fs::write(home.join("selecting"), b"").unwrap();
                 until(|| home.join("resume-selection").exists());
