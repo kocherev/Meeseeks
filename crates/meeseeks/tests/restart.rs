@@ -194,7 +194,9 @@ fn server() {
                     .contains("Private chat canary")
             );
         } else if std::fs::read_to_string(home.join(if sales { "sends-sales" } else { "sends" }))
-            .is_ok_and(|log| log.is_empty() || log.lines().any(|s| s != "batch"))
+            .is_ok_and(|log| {
+                log.is_empty() || log.lines().any(|s| s != "batch" && s != "selection")
+            })
         {
             assert_eq!(opening["method"], "thread/resume");
             assert_eq!(params["threadId"], thread);

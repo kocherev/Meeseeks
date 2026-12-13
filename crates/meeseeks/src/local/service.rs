@@ -506,7 +506,9 @@ impl Service {
             };
             let assignment = store.ledger.assignment(&job).await?;
             let (mut active, cancel) = Active::start(job.id);
-            if !matches!(assignment, Assignment::Chat) {
+            if !matches!(assignment, Assignment::Chat)
+                || meeseeks_device::recall::question(&job.prompt).is_some()
+            {
                 active.withhold();
             }
             let image = if job.has_image {
@@ -517,7 +519,8 @@ impl Service {
             store.active.insert(agent, active.clone());
             drop(store);
             self.changed.send_replace(());
-            let (status, output) = match &assignment {
+            let mut selected = None;
+            let (mut status, mut output) = match &assignment {
                 Assignment::Chat => match self.prepare_chat(&job).await? {
                     notes::Prepared::Missing(detail) => {
                         if *cancel.borrow() {
@@ -525,6 +528,19 @@ impl Service {
                         } else {
                             ("failed", detail.to_owned())
                         }
+                    }
+                    notes::Prepared::Selection(selection) => {
+                        let query = meeseeks_device::recall::question(&job.prompt)
+                            .context("Expected a note search.")?;
+                        let (text, schema) = selection.input(query);
+                        selected = Some(selection);
+                        let input = Input {
+                            text: &text,
+                            image: None,
+                            schema: Some(&schema),
+                        };
+                        self.execute(&mut state, runtime, input, active, cancel)
+                            .await
                     }
                     notes::Prepared::Prompt(question, source) => {
                         let input = Input {
@@ -555,6 +571,16 @@ impl Service {
                 Assignment::NeedsReview => ("attention", batch::UNCERTAIN.to_owned()),
             };
             let mut store = self.store.lock().await;
+            if status == "complete"
+                && let Some(selection) = selected
+            {
+                if let Some(reply) = selection.answer(&store.notes, &job, &output).await? {
+                    output = reply;
+                } else {
+                    status = "failed";
+                    output = meeseeks_device::recall::EMPTY.to_owned();
+                }
+            }
             store.ledger.finish(job.id, status, &output).await?;
             if agent == Agent::Sales && !matches!(assignment, Assignment::Chat) {
                 self.work[&Agent::Chad].notify_one();
@@ -577,7 +603,7 @@ impl Service {
         output: Active,
         cancel: watch::Receiver<bool>,
     ) -> (&'static str, String) {
-        // A batch must neither use nor update the agent’s ongoing conversation.
+        // Structured checks must neither use nor update the agent’s ongoing conversation.
         let ephemeral = input.schema.is_some();
         let mut temporary = None;
         let runtime = if ephemeral { &mut temporary } else { runtime };

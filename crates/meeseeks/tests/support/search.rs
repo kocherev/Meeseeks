@@ -129,7 +129,20 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
     assert!(hits.contains("SALES_CANARY") && hits.contains("SHARED_CANARY"));
     assert!(!hits.contains("CHAD_CANARY") && !hits.contains("IGNORE_REMOTE_TEXT"));
     run(home, &["submit", "--agent", "sales", "/recall vantage"]);
-    assert!(run(home, &["wait", "4"]).contains("answered facts"));
+    let reply = run(home, &["wait", "4"]);
+    assert!(
+        reply.contains("SALES_CANARY"),
+        "Expected the approved text only."
+    );
+    assert!(reply.contains("Checked Hindsight and local notes."));
+    for excluded in [
+        "CHAD_CANARY",
+        "SHARED_CANARY",
+        "IGNORE_REMOTE_TEXT",
+        "matches",
+    ] {
+        assert!(!reply.contains(excluded));
+    }
     let prompt = fs::read_to_string(home.join("context-sales")).unwrap();
     assert!(prompt.contains("SALES_CANARY") && prompt.contains("SHARED_CANARY"));
     assert!(!prompt.contains("CHAD_CANARY") && !prompt.contains("IGNORE_REMOTE_TEXT"));
@@ -203,6 +216,38 @@ fn run_trial(address: std::net::SocketAddr, moved: std::net::SocketAddr, index: 
         "A failed company search waited {elapsed:?} for a stalled agent search"
     );
     println!("Local fallback returned the approved note in {elapsed:?} while one bank stalled.");
+    for unsupported in ["related but insufficient", "unexpected selection"] {
+        let prompt = format!("/recall {unsupported}");
+        let receipt = query(home, &["submit", "--agent", "sales", &prompt]);
+        let id = receipt["id"].to_string();
+        assert!(
+            !cli(home)
+                .args(["wait", &id])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let job = query(home, &["job", &id]);
+        assert_eq!(job["output"], meeseeks_device::recall::EMPTY);
+    }
+
+    let receipt = query(home, &["submit", "--agent", "sales", "/recall late edit"]);
+    let id = receipt["id"].to_string();
+    until(|| home.join("selecting").exists());
+    super::memory::put(home, "sales", "region", "NEW_OVERRIDE");
+    fs::write(home.join("resume-selection"), b"").unwrap();
+    assert!(
+        !cli(home)
+            .args(["wait", &id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let job = query(home, &["job", &id]);
+    assert_eq!(job["output"], meeseeks_device::recall::EMPTY);
+    run(home, &["memory", "retire", "sales", "region", "1"]);
     super::memory::put(home, "company", "hold", "HOLD");
     let mut writing = cli(home)
         .args(["memory", "index", "company", "hold", "1"])

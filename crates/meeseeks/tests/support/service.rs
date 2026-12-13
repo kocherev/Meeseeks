@@ -941,7 +941,20 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             "Batch used a private chat thread"
         );
         let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
-        let text = if structured {
+        let selection = request["params"]["outputSchema"]["properties"]["matches"].is_object();
+        let text = if selection {
+            assert!(structured);
+            fs::write(
+                home.join(if sales {
+                    "context-sales"
+                } else {
+                    "context-chad"
+                }),
+                prompt,
+            )
+            .unwrap();
+            "selection"
+        } else if structured {
             assert!(!prompt.contains("CANARY"));
             "batch"
         } else if prompt.ends_with("market-review") || prompt.ends_with("vantage") {
@@ -958,7 +971,19 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         } else {
             prompt
         };
-        let answer = if structured {
+        let answer = if selection {
+            if prompt.contains("late edit") {
+                fs::write(home.join("selecting"), b"").unwrap();
+                until(|| home.join("resume-selection").exists());
+            }
+            if prompt.contains("related but insufficient") {
+                json!({"matches":[]}).to_string()
+            } else if prompt.contains("unexpected selection") {
+                json!({"matches":[1,99],"answer":"PRIVATE"}).to_string()
+            } else {
+                json!({"matches":[1]}).to_string()
+            }
+        } else if structured {
             handoff::reply(&home, sales, &request["params"])
         } else {
             format!("{}answered {text}", if sales { "sales " } else { "" })
