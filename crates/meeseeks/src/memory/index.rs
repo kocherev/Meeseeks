@@ -1,5 +1,5 @@
 //! Remote search can rank document IDs. Only the local owner approves the text.
-use super::{Agent, Note, Notebook, decode, valid_scope};
+use super::{Agent, Note, Notebook, decode, history, valid_scope};
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 
@@ -64,35 +64,36 @@ impl Notebook {
             .filter(|n| n.revision == revision)
             .context("Check the current note version before indexing.")?;
         let text = note.text.context("Retired notes cannot be indexed.")?;
-        let tx = self.db.unchecked_transaction().await?;
-        reserve(&tx, scope, destination).await?;
-        tx.execute(
-            "INSERT OR IGNORE INTO note_index(document,bank,confirmed)
+        history::write(&mut self.db, async |tx| {
+            reserve(tx, scope, destination).await?;
+            tx.execute(
+                "INSERT OR IGNORE INTO note_index(document,bank,confirmed)
              SELECT ?1,bank,0 FROM memory_banks WHERE scope=?2 AND destination=?3",
-            (note.id.as_str(), scope, destination),
-        )
-        .await?;
-        let row = tx
-            .query(
-                "SELECT b.bank,i.confirmed FROM approved_notes n
+                (note.id.as_str(), scope, destination),
+            )
+            .await?;
+            let row = tx
+                .query(
+                    "SELECT b.bank,i.confirmed FROM approved_notes n
              JOIN memory_banks b ON b.scope=n.scope
              JOIN note_index i ON n.document=i.document AND i.bank=b.bank
              WHERE n.document=?1 AND b.destination=?2",
-                (note.id.as_str(), destination),
-            )
-            .await?
-            .next()
-            .await?
-            .context("Note changed before indexing.")?;
-        let bank = row.get(0)?;
-        let indexed = row.get::<i64>(1)? == 1;
-        tx.commit().await?;
-        Ok(Publication {
-            bank,
-            document: note.id,
-            text,
-            indexed,
+                    (note.id.as_str(), destination),
+                )
+                .await?
+                .next()
+                .await?
+                .context("Note changed before indexing.")?;
+            let bank = row.get(0)?;
+            let indexed = row.get::<i64>(1)? == 1;
+            Ok(Publication {
+                bank,
+                document: note.id,
+                text,
+                indexed,
+            })
         })
+        .await
     }
 
     pub async fn confirm_index(&mut self, item: &Publication) -> Result<()> {
@@ -125,9 +126,11 @@ impl Notebook {
              WHERE b.scope IN (?1,'company') AND b.destination=?2 AND EXISTS (
                SELECT 1 FROM approved_notes n JOIN note_index i ON n.document=i.document
                WHERE n.scope=b.scope AND n.body IS NOT NULL AND i.confirmed=1 AND i.bank=b.bank
-                 AND (n.scope=?1 OR NOT EXISTS (
+                 AND (n.scope=?1 OR (NOT EXISTS (
                    SELECT 1 FROM approved_notes a
-                   WHERE a.scope=?1 AND a.name=n.name AND a.body IS NOT NULL))
+                   WHERE a.scope=?1 AND a.name=n.name AND a.body IS NOT NULL)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM note_shares s WHERE s.recipient=?1 AND s.name=n.name)))
              )",
                 (agent.id(), destination),
             )
@@ -163,9 +166,11 @@ impl Notebook {
                  JOIN note_index i ON i.document=n.document
                  JOIN memory_banks b ON b.bank=i.bank AND n.scope=b.scope
                  WHERE b.destination=?4 AND n.scope=?1 AND n.body IS NOT NULL AND i.confirmed=1
-                   AND (n.scope=?3 OR NOT EXISTS (
+                   AND (n.scope=?3 OR (NOT EXISTS (
                      SELECT 1 FROM approved_notes a
-                     WHERE a.scope=?3 AND a.name=n.name AND a.body IS NOT NULL))
+                     WHERE a.scope=?3 AND a.name=n.name AND a.body IS NOT NULL)
+                     AND NOT EXISTS (
+                       SELECT 1 FROM note_shares s WHERE s.recipient=?3 AND s.name=n.name)))
                  ORDER BY h.key",
                     (
                         scope,
@@ -177,7 +182,7 @@ impl Notebook {
                 .await?;
             let mut rank = 0;
             while let Some(row) = rows.next().await? {
-                let note = decode(row)?;
+                let note = decode(&row)?;
                 if notes.iter().any(|n| n.key == note.key)
                     || ranked.iter().any(|(_, n)| n.key == note.key)
                 {
