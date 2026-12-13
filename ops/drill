@@ -39,7 +39,9 @@ cp -R "$root/releases/second" "$root/releases/old"
     sha256sum meeseeks codex health maint meeseeks.service >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
-for format in 6 7 8; do
+current=$(cat "$root/releases/first/PROFILE_FORMAT")
+[[ "$current" =~ ^[1-9][0-9]*$ && "$current" -ge 10 ]]
+for ((format=6; format<current; format++)); do
     (
         cd "$root/releases/old"
         printf '%s\n' "$format" >PROFILE_FORMAT
@@ -50,15 +52,15 @@ done
 # A stale executable can have a freshly generated manifest and the wrong label.
 (
     cd "$root/releases/old"
-    printf '9\n' >PROFILE_FORMAT
-    printf '%s\n' '#!/bin/sh' '[ "$1" = profile-format ] || exit 1' 'echo 8' >meeseeks
+    printf '%s\n' "$current" >PROFILE_FORMAT
+    printf '%s\n' '#!/bin/sh' '[ "$1" = profile-format ] || exit 1' "echo $((current-1))" >meeseeks
     sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 grep -q 'profile format' "$root/rejected"
 mkdir "$root/future" "$root/linked"
 touch "$root/future/core.lock" "$root/linked/core.lock"
-printf '10\n' >"$root/future/PROFILE_FORMAT"
+printf '%s\n' "$((current+1))" >"$root/future/PROFILE_FORMAT"
 ln -s "$root/releases/first/PROFILE_FORMAT" "$root/linked/PROFILE_FORMAT"
 reject "$maint" activate "$root/future" "$root" second
 reject "$maint" activate "$root/linked" "$root" second
