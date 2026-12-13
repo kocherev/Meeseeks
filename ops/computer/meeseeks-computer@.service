@@ -1,0 +1,67 @@
+[Unit]
+Description=Meeseeks isolated computer %i
+CollectMode=inactive-or-failed
+ConditionControlGroupController=v2
+ConditionControlGroupController=cpu memory pids
+
+[Service]
+Type=exec
+# Keep each instance directly observable by the opt-in cgroup v2 check.
+Slice=system.slice
+# For an accepted local stream %i includes a connection counter, peer PID and UID.
+User=mc%i
+DynamicUser=yes
+UMask=0077
+RootDirectory=/opt/meeseeks/computer
+WorkingDirectory=/work
+MountAPIVFS=no
+TemporaryFileSystem=/work:rw,nosuid,nodev,noexec,mode=1777,size=1M,nr_inodes=128
+# These paths are relative to the unit root. Hide the private temporary dirs
+# implied by DynamicUser and the API filesystem exceptions in ProtectSystem.
+InaccessiblePaths=+/tmp +/var +/run +/proc +/sys +/dev +/home +/root
+ProtectSystem=strict
+PrivateMounts=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+PrivateIPC=yes
+DevicePolicy=strict
+# systemd opens the null log streams before entering the root. /dev stays hidden.
+DeviceAllow=/dev/null rw
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+# The accepted socket needs only read/write and two identity checks.
+SystemCallFilter=execve clone fork vfork wait4 waitid prctl getgroups getrlimit getrusage
+SystemCallFilter=read readv write writev close close_range pipe pipe2 dup dup2 dup3 fcntl poll ppoll
+SystemCallFilter=getsockname getsockopt rt_sigaction rt_sigprocmask rt_sigpending rt_sigsuspend sigaltstack
+SystemCallFilter=open openat access faccessat faccessat2 fstat stat lstat newfstatat statx statfs fstatfs
+SystemCallFilter=getcwd chdir getdents getdents64 readlink readlinkat lseek pread64 pwrite64
+SystemCallFilter=mkdir mkdirat rmdir unlink unlinkat rename renameat renameat2 umask ftruncate
+SystemCallFilter=brk madvise mremap
+TasksMax=16
+CPUQuota=50%
+MemoryMax=64M
+MemorySwapMax=0
+LimitAS=96M
+LimitCPU=3
+LimitCORE=0
+LimitNPROC=16
+LimitFSIZE=64K
+LimitNOFILE=32
+OOMPolicy=kill
+RuntimeMaxSec=12s
+TimeoutStartSec=3s
+TimeoutStopSec=1s
+KillMode=control-group
+KillSignal=SIGKILL
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+ExecStart=/worker
