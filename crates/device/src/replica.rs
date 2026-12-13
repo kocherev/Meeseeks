@@ -528,13 +528,21 @@ impl Device {
             reminder::PROGRAMS,
             agent_tools,
         );
-        if let Some(grant) = context {
-            payload = payload.with_context(grant);
+        if let (Some(grant), Some(roster)) = (context, roster.as_ref()) {
+            payload = payload.with_context(grant).with_delegation(roster);
         }
         ensure!(
             serde_json::to_vec(&payload)?.len() < REQUEST_LIMIT,
             "Message too large."
         );
+        let Request::Submit {
+            agent_tools,
+            context,
+            ..
+        } = payload
+        else {
+            unreachable!()
+        };
         let tx = self.db.unchecked_transaction().await?;
         if let Some(data) = attachment {
             tx.execute(
@@ -624,7 +632,8 @@ impl Device {
                 "SELECT o.request,o.prompt,a.data,o.agent,o.recall,o.reminder,o.agent_tools,o.context_grant FROM outbox o
              LEFT JOIN attachments a ON o.request=a.request
              WHERE o.job IS NULL AND o.agent IN (SELECT agent FROM agents WHERE known=1)
-                AND (o.context_grant IS NULL OR (SELECT context_active FROM settings WHERE id=1)=1)
+                AND (o.context_grant IS NULL OR json_extract(o.context_grant,'$.version') <=
+                     (SELECT json_extract(context_settings,'$.version') FROM settings WHERE id=1 AND context_active=1))
              ORDER BY o.id",
                 (),
             )

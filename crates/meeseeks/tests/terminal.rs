@@ -130,3 +130,33 @@ fn unknown_profile_formats_are_rejected_before_writing_any_profile_data() {
         assert!(!home.path().join("instructions.md").exists());
     }
 }
+
+#[test]
+fn opening_a_format_nine_profile_marks_it_for_linked_jobs() {
+    let profile = tempdir().unwrap();
+    let marker = profile.path().join("PROFILE_FORMAT");
+    std::fs::write(&marker, "9\n").unwrap();
+    let binary = env!("CARGO_BIN_EXE_meeseeks");
+    let advertised = Command::new(binary)
+        .arg("profile-format")
+        .env("MEESEEKS_HOME", profile.path())
+        .output()
+        .unwrap();
+    assert!(advertised.status.success());
+    let version = std::str::from_utf8(&advertised.stdout).unwrap().trim();
+    assert!(
+        version.parse::<u32>().unwrap() >= 10,
+        "Format 9 workers cannot resume linked work."
+    );
+    assert_eq!(std::fs::read(&marker).unwrap(), b"9\n");
+    for _ in 0..2 {
+        let result = Command::new(binary)
+            .env("MEESEEKS_HOME", profile.path())
+            .env("PATH", profile.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(std::fs::read(&marker).unwrap(), advertised.stdout);
+    }
+}

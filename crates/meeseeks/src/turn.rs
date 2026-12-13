@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::codex::{Codex, Input, timing};
+use crate::codex::{Codex, Input, Mode, timing};
 
 const CHECK_AFTER: Duration = Duration::from_secs(8);
 const SILENCE: Duration = Duration::from_secs(45);
@@ -52,9 +52,19 @@ impl Wait {
     }
 }
 
+async fn cancelled(cancel: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancel {
+        Some(rx) => {
+            let _ = rx.wait_for(|stop| *stop).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 pub async fn reply(
     codex: &mut Codex,
     thread: &str,
+    mode: Mode,
     input: Input<'_>,
     mut out: impl Write,
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
@@ -65,7 +75,11 @@ pub async fn reply(
     }
     let mut usage = usage::Usage::new(codex.previous_usage.take());
     let turn = tokio::select! {
+        biased;
         result = codex.start_turn(thread, input) => result?,
+        // A temporary process can be discarded before it reports a turn ID.
+        // A saved chat needs that ID to interrupt the exact conversation.
+        _ = cancelled(&mut cancel), if mode.ephemeral() => return Ok(Outcome::Interrupted),
         _ = tokio::signal::ctrl_c() => bail!("Stopped while waiting for Codex to accept the message."),
     };
     report(Progress::Accepted(&turn));
@@ -83,12 +97,7 @@ pub async fn reply(
                 ensure!(stopping.is_none(), "Stopped before Codex confirmed the interruption.");
                 None
             }
-            _ = async {
-                match cancel.as_mut() {
-                    Some(rx)=>{let _=rx.wait_for(|stop|*stop).await;},
-                    None=>std::future::pending::<()>().await,
-                }
-            }, if stopping.is_none()=>None,
+            _ = cancelled(&mut cancel), if stopping.is_none()=>None,
             _ = sleep_until(wait.stop) => {
                 ensure!(stopping.is_none(), "Codex did not confirm the interruption. Turn outcome unknown.");
                 eprintln!("\nNo reply progress. Stopping this turn…");

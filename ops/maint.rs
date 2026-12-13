@@ -6,7 +6,9 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FORMAT: &[u8] = b"9\n";
+#[path = "../crates/meeseeks/src/state/format.rs"]
+mod format;
+use format::PROFILE_FORMAT;
 
 fn require(valid: bool, message: &str) -> Result<()> {
     if !valid {
@@ -51,7 +53,7 @@ fn compatible_profile(profile: &Path) -> Result<()> {
         meta.is_file()
             && meta.nlink() == 1
             && meta.len() <= 12
-            && matches!(fs::read(marker)?.as_slice(), b"7\n" | b"8\n" | FORMAT),
+            && format::supported(&fs::read(marker)?).is_some(),
         "Unsupported profile format. Use the matching release.",
     )
 }
@@ -250,7 +252,7 @@ fn verified_worker(bundle: &Path) -> Result<PathBuf> {
         )?;
     }
     require(
-        fs::read(bundle.join("PROFILE_FORMAT"))? == FORMAT,
+        format::supported(&fs::read(bundle.join("PROFILE_FORMAT"))?) == Some(PROFILE_FORMAT),
         "Use a release with a compatible profile format.",
     )?;
     let actual = Command::new("sha256sum")
@@ -261,14 +263,14 @@ fn verified_worker(bundle: &Path) -> Result<PathBuf> {
         actual.status.success() && actual.stdout == fs::read(bundle.join("SHA256SUMS"))?,
         "Release checksum mismatch.",
     )?;
-    // A rebuilt manifest cannot tell us if the worker understands a custom agent.
+    // A fresh manifest cannot tell us if the worker understands linked jobs.
     let worker = bundle.join("meeseeks");
     let reported = Command::new(&worker)
         .env_clear()
         .arg("profile-format")
         .output()?;
     require(
-        reported.status.success() && reported.stdout == FORMAT,
+        reported.status.success() && format::supported(&reported.stdout) == Some(PROFILE_FORMAT),
         "The worker does not support this profile format.",
     )?;
     Ok(worker)

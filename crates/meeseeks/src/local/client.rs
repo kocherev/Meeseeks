@@ -64,6 +64,7 @@ const HELP: &str = "Meeseeks Core
   meeseeks memory banks                       Reserve bank IDs with the service stopped
   meeseeks jobs                  List the latest 20 receipts
   meeseeks job N | wait N        Read job details or wait for the answer
+  meeseeks cancel N              Stop a job or an active handoff linked to it
   meeseeks events [AFTER] [--follow]    Replay status changes from a cursor";
 
 pub async fn run(args: &[String]) -> Result<()> {
@@ -195,6 +196,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         ["status"] => exchange(home, Request::Status).await?,
         ["stop"] => exchange(home, Request::Stop).await?,
         ["jobs"] => exchange(home, Request::Jobs { agent: None }).await?,
+        ["cancel", id] => exchange(home, Request::Cancel { id: id.parse()? }).await?,
         ["report", id] => exchange(home, Request::Report { id: id.parse()? }).await?,
         ["memory", "banks"] => {
             let path = std::env::var_os("MEESEEKS_HINDSIGHT_CONFIG")
@@ -425,10 +427,18 @@ async fn submit(
         .await?;
         let capture: meeseeks::memory::Capture =
             serde_json::from_value(settings["capture"].clone())?;
-        command.with_context(meeseeks_device::context::Grant {
-            version: meeseeks_device::context::VERSION,
-            capture_revision: capture.enabled.then_some(capture.revision),
-        })
+        // Older servers offered memory settings before advertising newer tools.
+        let version = settings["context_version"]
+            .as_u64()
+            .and_then(|v| v.try_into().ok())
+            .unwrap_or(1);
+        command
+            .with_context(meeseeks_device::context::Grant {
+                version,
+                capture_revision: capture.enabled.then_some(capture.revision),
+                roster_revision: None,
+            })
+            .with_delegation(&roster)
     } else {
         command
     };
