@@ -14,6 +14,13 @@ const SILENCE: Duration = Duration::from_secs(45);
 const RETRY_WAIT: Duration = Duration::from_secs(90);
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
+mod activity;
+
+pub enum Progress<'a> {
+    Accepted(&'a str),
+    Activity(meeseeks_device::Activity),
+}
+
 pub enum Outcome {
     Done(String),
     Stalled,
@@ -50,7 +57,7 @@ pub async fn reply(
     input: Input<'_>,
     mut out: impl Write,
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    bind: impl FnOnce(&str),
+    mut report: impl FnMut(Progress<'_>),
 ) -> Result<Outcome> {
     if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
         return Ok(Outcome::Interrupted);
@@ -59,13 +66,14 @@ pub async fn reply(
         result = codex.start_turn(thread, input) => result?,
         _ = tokio::signal::ctrl_c() => bail!("Stopped while waiting for Codex to accept the message."),
     };
-    bind(&turn);
+    report(Progress::Accepted(&turn));
     let accepted = Instant::now();
     let mut wait = Wait::new(accepted);
     let mut probe = None;
     let mut stopping = None;
     let mut stalled = false;
     let mut reply = Reply::default();
+    let mut items = activity::Items::default();
     loop {
         let msg = tokio::select! {
             biased;
@@ -142,6 +150,11 @@ pub async fn reply(
             timing("accepted to retry notice", accepted);
             eprintln!("Codex is retrying…");
             continue;
+        }
+        if stopping.is_none()
+            && let Some(activity) = items.update(&msg)
+        {
+            report(Progress::Activity(activity));
         }
         let first = reply.item.is_none();
         if reply.update(&mut out, &msg)? && stopping.is_none() {

@@ -69,8 +69,20 @@ impl Commands {
     }
 }
 
+/// Transient presentation hints. Never include prompts, tool arguments or model output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    Thinking,
+    Viewing,
+    Doing,
+    Replying,
+}
+
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Updates {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Vec<(Agent, Activity)>>,
     #[serde(flatten)]
     pub commands: Commands,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -198,6 +210,8 @@ pub enum Request {
         stream: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reactions_after: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<Vec<(Agent, Activity)>>,
     },
     Cancel {
         id: i64,

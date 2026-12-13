@@ -740,6 +740,7 @@ impl Device {
             seen,
             stream: true,
             reactions_after: None,
+            activity: None,
         })
         .await
     }
@@ -806,6 +807,7 @@ impl Device {
                     seen: None,
                     stream: false,
                     reactions_after: None,
+                    activity: None,
                 })
                 .await?;
             wait = false;
