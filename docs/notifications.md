@@ -4,6 +4,8 @@ Push is off unless the owner configures Apple Push Notification service (APNs) a
 
 The app checks the code against its saved pairing before selecting a result. This works before the network reconnects. Taps cannot select messages while signed out or while alerts are off. Alerts from earlier pairings cannot select a message after pairing again. Older servers omit the code, so updated apps skip automatic selection for those alerts. Update both the server and the apps for full protection.
 
+A tap can arrive while the device is offline. A receipt for a newer outgoing message can arrive before the result named in the alert. The device waits for the ordered inbox updates. The app then opens the visible message, or clears the pending alert if the result is hidden or unavailable. A different pairing still invalidates the route.
+
 ## Signed pilot
 
 1. Enable Push Notifications on the app's explicit Apple App ID. Use the same bundle ID on both platforms. Sign both builds with matching provisioning profiles. Check the signed [iPhone entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment) and [Mac entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.aps-environment).

@@ -2,7 +2,7 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.16** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
+**Core v0.0.17** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
 
 | Path | Authority |
 | --- | --- |
@@ -19,7 +19,7 @@ Clients send `x-meeseeks-agents: 1` and `x-meeseeks-roster: 1`. The events page 
 
 A new message addressed to the main agent may request `agent_tools: 1`. Core records the original authority and checks the current role and device again at execution. A retry or a subsequent promotion cannot add management rights. Legacy clients without roster support get HTTP 426 after the first roster change. Their pairing remains valid. Older single-agent clients must also upgrade before receiving any other agent’s history. Keep `pairing-v2.json` in place.
 
-With context protocol 3, a new message to the main agent can request `agent_tools: 2` for [delegation](delegation.md). Include the positive `context.roster_revision` seen when composing the message. A roster change can remove that permission. It does not move the message to another agent. Keep the original grant across retries. The owner can stop linked work with any linked job number.
+With context protocol 3, a new message to the main agent can request `agent_tools: 2` for [delegation](delegation.md). Include the positive `context.roster_revision` seen when composing the message. An ordinary chat edit to an existing profile also needs this revision. Older requests can still create a new agent without a skill. The main agent’s own Soul uses its separate proposal and approval. An exact retry of a saved rename can recover the original receipt. A roster change can remove permission to start new work. It does not move the message to another agent. Keep the original grant across retries. The owner can stop linked work with any linked job number.
 
 For [legacy lead reviews](qualification.md), only `archive_review: true` allows the device to send the saved request. A rolled-back server rejects the new field. A server that receives the old field returns the saved receipt or archives the request without invoking an agent.
 
