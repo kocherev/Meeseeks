@@ -495,7 +495,7 @@ async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()>
                 assert_eq!(timeline[0].status, "local");
             }
         }
-        assert_eq!(server.cache_version().await?, 6);
+        assert_eq!(server.cache_version().await?, 7);
         let device = server.device().await?;
         assert_eq!(device.sync(false).await?["sent"], 2);
         let sent = server.submissions();
@@ -519,44 +519,89 @@ async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()>
 
 #[tokio::test]
 async fn v5_upgrade_preserves_drafts_and_only_grants_library_access_to_new_work() -> Result<()> {
+    upgrade_with_grant(
+        5,
+        "Before the library",
+        "Use my library",
+        json!({"version":3,"capture_revision":1,"roster_revision":2}),
+        4,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn v6_upgrade_keeps_library_messages_and_drafts_without_granting_a_computer() -> Result<()> {
+    upgrade_with_grant(
+        6,
+        "Check the price",
+        "Use my computer",
+        json!({"version":4,"capture_revision":1,"roster_revision":2,"capability_revision":3}),
+        5,
+    )
+    .await
+}
+
+async fn upgrade_with_grant(
+    cache_version: i64,
+    prompt: &str,
+    next_prompt: &str,
+    original: Value,
+    next_version: u8,
+) -> Result<()> {
     let mut server = Server::start().await?;
-    server.reply.lock().unwrap()["context"]["version"] = json!(3);
+    server.reply.lock().unwrap()["context"]["version"] = original["version"].clone();
     let device = server.device().await?;
     device.sync(false).await?;
-    let queued = device.queue("Before the library").await?;
+    let queued = device.queue(prompt).await?;
     device.draft_for(Agent::Sales, "Next quote ☕").await?;
     drop(device);
 
-    // Version 5 has the same columns and understands only pre-library grants.
-    server
-        .cache()
-        .await?
-        .execute_batch("PRAGMA user_version=5;")
-        .await?;
-    server.reply.lock().unwrap()["context"]["version"] = json!(4);
+    // These cache versions share the schema. Check the saved wire format before migration.
+    {
+        let db = server.cache().await?;
+        let row = db
+            .query("SELECT context_grant FROM outbox", ())
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&row.get::<String>(0)?)?,
+            original
+        );
+        db.execute_batch(&format!("PRAGMA user_version={cache_version};"))
+            .await?;
+    }
+    assert_eq!(server.cache_version().await?, cache_version);
+    server.reply.lock().unwrap()["context"]["version"] = json!(next_version);
     let device = server.device().await?;
     assert_eq!(device.read_draft(Agent::Sales).await?, "Next quote ☕");
-    assert_eq!(device.context().await?.unwrap().version, 3);
+    assert_eq!(
+        original["version"],
+        device.context().await?.unwrap().version
+    );
     assert_eq!(device.sync(false).await?["sent"], 1);
     let sent = server.submissions();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["request"], queued["request"]);
+    assert_eq!(sent[0]["prompt"], prompt);
     assert_eq!(sent[0]["agent_tools"], 2);
-    assert_eq!(
-        sent[0]["context"],
-        json!({"version":3,"capture_revision":1,"roster_revision":2})
-    );
-    let fresh = device.queue("Use my library").await?;
+    assert_eq!(sent[0]["context"], original);
+    let fresh = device.queue(next_prompt).await?;
     drop(device);
-    assert_eq!(server.cache_version().await?, 6);
+    assert_eq!(server.cache_version().await?, 7);
+    server.reply.lock().unwrap()["context"]["version"] = original["version"].clone();
     let device = server.device().await?;
+    assert_eq!(device.sync(false).await?["sent"], 0);
+    assert!(server.submissions().is_empty());
+    server.reply.lock().unwrap()["context"]["version"] = json!(next_version);
     assert_eq!(device.sync(false).await?["sent"], 1);
     let sent = server.submissions();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["request"], fresh["request"]);
     assert_eq!(
         sent[0]["context"],
-        json!({"version":4,"capture_revision":1,"roster_revision":2,"capability_revision":3})
+        json!({"version":next_version,"capture_revision":1,"roster_revision":2,"capability_revision":3})
     );
     assert_eq!(device.read_draft(Agent::Sales).await?, "Next quote ☕");
     Ok(())
@@ -611,8 +656,20 @@ async fn session_refreshes_consent_and_recovers_after_a_stale_reply() -> Result<
 
 #[tokio::test]
 async fn revocation_recovers_the_original_grant_with_the_unsent_message() -> Result<()> {
+    for grant in [
+        json!({"version":1,"capture_revision":1}),
+        json!({"version":4,"capture_revision":1,"roster_revision":2,"capability_revision":3}),
+        json!({"version":5,"capture_revision":1,"roster_revision":2,"capability_revision":3}),
+    ] {
+        recover_unsent(grant).await?;
+    }
+    Ok(())
+}
+
+async fn recover_unsent(grant: Value) -> Result<()> {
     use meeseeks_device::session::{Notice, Session};
     let server = Server::start().await?;
+    server.reply.lock().unwrap()["context"]["version"] = grant["version"].clone();
     let queued;
     {
         let device = server.device().await?;
@@ -641,7 +698,7 @@ async fn revocation_recovers_the_original_grant_with_the_unsent_message() -> Res
         .path();
     let saved: Value = serde_json::from_slice(&std::fs::read(recovery.join("message-1.json"))?)?;
     assert_eq!(saved["request"], queued["request"]);
-    assert_eq!(saved["context"], json!({"version":1,"capture_revision":1}));
+    assert_eq!(saved["context"], grant);
     Ok(())
 }
 
