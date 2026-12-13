@@ -1,6 +1,8 @@
 //! Resolve owner-entered times. The host's time zone never chooses a reminder's day.
-use jiff::{Timestamp, civil::Time, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, civil::Time, tz::TimeZone};
 use meeseeks_device::reminder::{INVALID, PAST};
+
+mod cron;
 
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -31,23 +33,36 @@ fn word(s: &str) -> Option<(&str, &str)> {
     Some((head, tail.trim_start_matches(' ')))
 }
 
-/// Use the first instance of a repeated hour and shift a missing time by the DST gap.
-/// Looking forward from now coalesces downtime without moving tomorrow's wall clock.
+fn zone(name: &str) -> Option<TimeZone> {
+    TimeZone::get(name).ok().filter(|tz| !tz.is_unknown())
+}
+
+/// Looking forward from now coalesces downtime without replaying missed occurrences.
 pub(crate) fn next(rule: &str, now: i64) -> Option<i64> {
+    if rule.len() >= 640 || rule.chars().any(char::is_control) {
+        return None;
+    }
     let (cadence, rest) = word(rule)?;
-    let (clock, zone) = word(rest)?;
+    let instant = Timestamp::from_millisecond(now).ok()?;
+    if cadence == "every" {
+        let delay = interval(rest).filter(|&ms| ms >= 60_000)?;
+        let due = instant
+            .checked_add(SignedDuration::from_millis(delay))
+            .ok()?;
+        return Some(due.as_millisecond());
+    }
+    if cadence == "cron" {
+        return cron::next(rest, instant);
+    }
+
+    // Plain calendar rules shift missing times forward by the DST gap.
+    let (clock, name) = word(rest)?;
     if clock.len() != 5 || clock.as_bytes()[2] != b':' {
         return None;
     }
     let time = Time::strptime("%H:%M", clock).ok()?;
-    let tz = TimeZone::get(zone).ok()?;
-    if tz.is_unknown() {
-        return None;
-    }
-    let mut date = Timestamp::from_millisecond(now)
-        .ok()?
-        .to_zoned(tz.clone())
-        .date();
+    let tz = zone(name)?;
+    let mut date = instant.to_zoned(tz.clone()).date();
     for _ in 0..8 {
         let day = date.weekday().to_monday_zero_offset() as usize;
         let matches = match cadence {
@@ -71,13 +86,15 @@ pub(crate) fn split(body: &str) -> Option<(&str, &str)> {
     if body.len() > 640 || body.chars().any(char::is_control) {
         return None;
     }
-    let (kind, rest) = word(body)?;
-    let (_, tail) = word(rest)?;
-    let text = if matches!(kind, "in" | "at") {
-        tail
-    } else {
-        word(tail)?.1
+    let (kind, mut text) = word(body)?;
+    let fields = match kind {
+        "in" | "at" | "every" => 1,
+        "cron" => 6,
+        _ => 2,
     };
+    for _ in 0..fields {
+        text = word(text)?.1;
+    }
     Some((body[..body.len() - text.len()].trim_end(), text))
 }
 
@@ -119,13 +136,18 @@ pub(crate) fn display(due: i64, rule: Option<&str>) -> String {
     let Ok(ts) = Timestamp::from_millisecond(due) else {
         return "Check the saved time".into();
     };
-    if let Some(rule) = rule
-        && let Some((_, name)) = rule.rsplit_once(' ')
-        && let Ok(zone) = TimeZone::get(name)
-    {
-        return format!("{} · {rule}", ts.to_zoned(zone).strftime("%b %-d %H:%M %Z"));
+    let utc = ts.strftime("%Y-%m-%d %H:%M:%S UTC");
+    if let Some(rule) = rule {
+        if rule.starts_with("every ") {
+            return format!("{utc} · {rule}");
+        }
+        if let Some((_, name)) = rule.rsplit_once(' ')
+            && let Some(tz) = zone(name)
+        {
+            return format!("{} · {rule}", ts.to_zoned(tz).strftime("%b %-d %H:%M %Z"));
+        }
     }
-    ts.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
+    utc.to_string()
 }
 
 #[cfg(test)]
@@ -139,6 +161,136 @@ mod tests {
 
     fn at(s: &str) -> i64 {
         s.parse::<Timestamp>().unwrap().as_millisecond()
+    }
+
+    #[test]
+    fn intervals_start_from_acceptance_and_advance_once_from_a_late_poll() {
+        let now = at("2026-03-08T06:55:00.123Z");
+        let spec = parse("every 15m Check queue", now).unwrap();
+        assert_eq!(spec.repeat, Some("every 15m"));
+        assert_eq!(spec.text, "Check queue");
+        assert_eq!(spec.due, now + 900_000);
+        assert!(display(spec.due, spec.repeat).ends_with("UTC · every 15m"));
+        let late = now + 7_200_100;
+        assert_eq!(next(spec.repeat.unwrap(), late), Some(late + 900_000));
+        assert_eq!(next("every 60s", now), Some(now + 60_000));
+        assert_eq!(next("every 1h", now), Some(now + 3_600_000));
+        assert_eq!(next("every 366d", now), Some(now + 366 * 86_400_000));
+        assert_eq!(next("every 1m", i64::MAX), None);
+        assert_eq!(next("every 1m", Timestamp::MAX.as_millisecond()), None);
+    }
+
+    #[test]
+    fn cron_keeps_the_zone_and_skips_missed_minutes() {
+        let rule = "cron 0 9 * * 1-5 America/New_York";
+        let spec = parse(
+            "cron 0 9 * * 1-5 America/New_York Check queue",
+            at("2026-03-06T14:00Z"),
+        )
+        .unwrap();
+        assert_eq!(spec.repeat, Some(rule));
+        assert_eq!(spec.text, "Check queue");
+        assert_eq!(spec.due, at("2026-03-09T13:00Z"));
+        assert!(display(spec.due, spec.repeat).contains("09:00 EDT · cron 0 9"));
+        assert_eq!(
+            next(rule, at("2026-03-12T13:10Z")),
+            Some(at("2026-03-13T13:00Z"))
+        );
+        for (rule, now, expected) in [
+            (
+                "cron * * * * * UTC",
+                "2026-12-31T23:59:59.999Z",
+                "2027-01-01T00:00Z",
+            ),
+            (
+                "cron */15 9-12,15 * MAR MON-FRI UTC",
+                "2026-03-09T12:45Z",
+                "2026-03-09T15:00Z",
+            ),
+            (
+                "cron 0 0 29 2 * UTC",
+                "2096-02-29T00:00Z",
+                "2104-02-29T00:00Z",
+            ),
+            (
+                "cron 0 0 1 * 7 UTC",
+                "2026-03-05T00:00Z",
+                "2026-03-08T00:00Z",
+            ),
+            (
+                "cron 0 0 1 * 0 UTC",
+                "2026-03-30T00:00Z",
+                "2026-04-01T00:00Z",
+            ),
+        ] {
+            assert_eq!(next(rule, at(now)), Some(at(expected)), "{rule}");
+        }
+        assert_eq!(
+            next("cron * * * * * UTC", Timestamp::MAX.as_millisecond()),
+            None
+        );
+    }
+
+    #[test]
+    fn cron_skips_gaps_and_uses_only_the_first_occurrence_of_a_fold() {
+        for (fields, now, expected) in [
+            ("30 2", "2026-03-08T06:59Z", "2026-03-09T06:30Z"),
+            ("* *", "2026-03-08T06:59Z", "2026-03-08T07:00Z"),
+            ("30 1", "2026-11-01T04:00Z", "2026-11-01T05:30Z"),
+            ("30 1", "2026-11-01T05:30Z", "2026-11-02T06:30Z"),
+            ("* *", "2026-11-01T06:10Z", "2026-11-01T07:00Z"),
+        ] {
+            let rule = format!("cron {fields} * * * America/New_York");
+            assert_eq!(
+                next(&rule, at(now)),
+                Some(at(expected)),
+                "{rule} after {now}"
+            );
+        }
+        assert_eq!(
+            next(
+                "cron 15 2 * * * Australia/Lord_Howe",
+                at("2026-10-03T15:00Z")
+            ),
+            Some(at("2026-10-04T15:15Z"))
+        );
+    }
+
+    #[test]
+    fn reject_invalid_or_unreachable_recurrences() {
+        let now = at("2026-01-01T00:00Z");
+        for rule in [
+            "every 0s",
+            "every 59s",
+            "every 367d",
+            "every 9223372036854775807h",
+            "every -1m",
+            "every +5m",
+            "every 1.5m",
+            "every 1h30m",
+            "every 1h UTC",
+            "cron @daily UTC",
+            "cron 0 9 * * 1-5",
+            "cron 0 0 9 * * 1-5 UTC",
+            "cron 0 9 * * 1-5 UTC extra",
+            "cron 0 9 * * 1-5 Etc/Unknown",
+            "cron 0 9 * * * Unknown/Place",
+            "cron 0 9 * * * +05:00",
+            "cron 60 9 * * * UTC",
+            "cron */0 * * * * UTC",
+            "cron 0 24 * * * UTC",
+            "cron 0 9 * * 5-1 UTC",
+            "cron 0 9 * * 8 UTC",
+            "cron 0 9 31 2 * UTC",
+            "cron 0 9 * * * UTC ",
+            "cron 0,,30 9 * * * UTC",
+            "cron 0 9 * * * UTC\nrun",
+        ] {
+            assert!(
+                matches!(resolve(rule, "Check queue", now), Err(INVALID)),
+                "{rule}"
+            );
+        }
     }
 
     #[test]
