@@ -1,6 +1,7 @@
 use crate::{
     character::{CHARACTERS, COLORS, MATERIALS, avatar},
     chat::{Chat, Page},
+    roster::Bot,
     session::Command,
     view::{Layout, notice},
 };
@@ -24,6 +25,48 @@ pub struct Appearance {
 
 const MEESEEKS: usize = CHARACTERS.len();
 
+#[derive(Clone, Copy)]
+pub struct Profile {
+    pub character: usize,
+    pub color: usize,
+}
+
+#[derive(Default)]
+pub struct Looks {
+    material: usize,
+    profiles: HashMap<Agent, Profile>,
+}
+
+impl Profile {
+    pub fn named(character: &str, color: &str) -> Self {
+        Self {
+            character: CHARACTERS
+                .iter()
+                .position(|&name| name == character)
+                .unwrap_or(MEESEEKS),
+            color: COLORS
+                .iter()
+                .position(|&(name, _)| name == color)
+                .unwrap_or(Appearance::default().color),
+        }
+    }
+
+    fn initial(agent: Agent) -> Self {
+        match agent {
+            Agent::Chad => Appearance::default().profile(),
+            Agent::Sales => Self::named("Sprout", "Teal"),
+        }
+    }
+
+    fn with_material(self, material: usize) -> Appearance {
+        Appearance {
+            character: self.character,
+            color: self.color,
+            material,
+        }
+    }
+}
+
 impl Default for Appearance {
     fn default() -> Self {
         Self {
@@ -39,10 +82,10 @@ impl Appearance {
         self.character == MEESEEKS
     }
 
-    fn initial(agent: Agent) -> Self {
-        match agent {
-            Agent::Chad => Self::default(),
-            Agent::Sales => Self::load("Sprout\nFluffy\nTeal"),
+    fn profile(self) -> Profile {
+        Profile {
+            character: self.character,
+            color: self.color,
         }
     }
 
@@ -50,20 +93,13 @@ impl Appearance {
     pub fn load(value: &str) -> Self {
         let mut lines = value.lines();
         let (face, material, color) = (lines.next(), lines.next(), lines.next());
-        Self {
-            character: CHARACTERS
-                .iter()
-                .position(|&n| Some(n) == face)
-                .unwrap_or(MEESEEKS),
-            material: MATERIALS
+        let profile = Profile::named(face.unwrap_or_default(), color.unwrap_or_default());
+        profile.with_material(
+            MATERIALS
                 .iter()
                 .position(|&n| Some(n) == material)
                 .unwrap_or_default(),
-            color: COLORS
-                .iter()
-                .position(|&(n, _)| Some(n) == color)
-                .unwrap_or(Self::default().color),
-        }
+        )
     }
 
     pub fn encode(self) -> String {
@@ -85,47 +121,80 @@ fn character_file(base: &Path, agent: Agent) -> PathBuf {
     }
 }
 
-pub fn load_appearances(base: &Path) -> HashMap<Agent, Appearance> {
-    Agent::ALL
-        .into_iter()
-        .map(|agent| {
-            let look = std::fs::read_to_string(character_file(base, agent))
-                .map(|value| Appearance::load(&value))
-                .unwrap_or_else(|_| Appearance::initial(agent));
-            (agent, look)
-        })
-        .collect()
+pub fn load_appearances(base: &Path) -> Looks {
+    let mut looks = Looks::default();
+    for agent in Agent::ALL {
+        if let Ok(value) = std::fs::read_to_string(character_file(base, agent)) {
+            looks.insert(agent, Appearance::load(&value));
+        }
+    }
+    looks
+}
+
+impl Looks {
+    pub fn insert(&mut self, agent: Agent, look: Appearance) {
+        // The original character file wins when legacy profiles disagree.
+        if agent == Agent::Chad || self.profiles.is_empty() {
+            self.material = look.material;
+        }
+        self.profiles.insert(agent, look.profile());
+    }
+
+    fn get(&self, agent: Agent) -> Appearance {
+        self.profiles
+            .get(&agent)
+            .copied()
+            .unwrap_or_else(|| Profile::initial(agent))
+            .with_material(self.material)
+    }
 }
 
 impl Chat {
-    pub fn look(&self, agent: Agent) -> Appearance {
-        self.looks
-            .get(&agent)
-            .copied()
-            .unwrap_or_else(|| Appearance::initial(agent))
+    pub fn appearance_for(&self, bot: Bot) -> Appearance {
+        match bot {
+            Bot::Connected(agent) => self.looks.get(agent),
+            Bot::Local(i) => self.board.locals[i]
+                .profile
+                .with_material(self.looks.material),
+        }
     }
 
     pub fn appearance(&self) -> Appearance {
-        self.bot().look(self)
+        self.appearance_for(self.bot())
     }
 
-    pub fn change_appearance(&mut self, update: impl FnOnce(&mut Appearance)) {
+    fn change_profile(&mut self, update: impl FnOnce(&mut Profile)) {
         if self.blocked() || self.page != Page::Settings {
             return;
         }
         if let Some(i) = self.board.active {
-            update(&mut self.board.locals[i].look);
+            update(&mut self.board.locals[i].profile);
             return;
         }
         let agent = self.latest.agent;
-        let look = self
+        let profile = self
             .looks
+            .profiles
             .entry(agent)
-            .or_insert_with(|| Appearance::initial(agent));
-        update(look);
+            .or_insert_with(|| Profile::initial(agent));
+        update(profile);
+        self.save_look(agent);
+    }
+
+    pub fn change_material(&mut self, material: usize) {
+        if self.blocked() || self.page != Page::Settings {
+            return;
+        }
+        self.looks.material = material;
+        // Save the shared finish once, with the original character's own shape and color.
+        self.save_look(Agent::Chad);
+    }
+
+    fn save_look(&mut self, agent: Agent) {
         if let Some(base) = &self.preferences {
             let path = character_file(base, agent);
             let temporary = path.with_extension("new");
+            let look = self.looks.get(agent);
             if std::fs::write(&temporary, look.encode())
                 .and_then(|_| std::fs::rename(&temporary, path))
                 .is_err()
@@ -139,21 +208,25 @@ impl Chat {
     }
 }
 
-fn materials(s: &Chat, t: Theme) -> El {
+fn materials(s: &Chat, l: Layout) -> El {
+    let sidebar = l.sidebar.is_some();
     let items: Vec<_> = MATERIALS.iter().map(|&name| (name, name)).collect();
     Segmented {
         size: Size::Lg,
         ..Default::default()
     }
     .view(
-        t,
+        l.t,
         "material",
         "Material",
         &items,
         MATERIALS[s.appearance().material],
-        |s: &mut Chat, name| {
+        move |s: &mut Chat, name| {
             if let Some(index) = MATERIALS.iter().position(|&n| n == name) {
-                s.change_appearance(|look| look.material = index);
+                s.change_material(index);
+                if sidebar {
+                    crate::character::prepare_sidebar(s);
+                }
             }
         },
     )
@@ -190,7 +263,7 @@ fn colors(s: &Chat, t: Theme) -> El {
                         ),
                 )
                 .on_press_tx(move |s: &mut Chat, tx| {
-                    s.change_appearance(|look| look.color = i);
+                    s.change_profile(|look| look.color = i);
                     tx.haptic(Haptic::Selection);
                 }),
         );
@@ -251,7 +324,7 @@ fn faces(s: &Chat, l: Layout, width: f32, finish: Option<Appearance>) -> El {
                     still,
                 ))
                 .on_press_tx(move |s: &mut Chat, tx| {
-                    s.change_appearance(|look| look.character = i);
+                    s.change_profile(|look| look.character = i);
                     tx.haptic(Haptic::Selection);
                 }),
         );
@@ -349,7 +422,7 @@ pub fn settings(s: &Chat, l: Layout) -> El {
                             ),
                     ),
             )
-            .child(materials(s, t))
+            .child(materials(s, l))
             .child(colors(s, t))
             .child(faces(s, l, width, finish))
             .child(el().h(1.).w_full().fill(t.line))

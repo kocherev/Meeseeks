@@ -53,7 +53,7 @@ fn frame(look: Appearance, mood: Mode) -> (usize, &'static [u8]) {
     (slot, &bytes[offset(slot)..offset(slot + 1)])
 }
 
-fn body(cache: &ImageCache, look: Appearance, mood: Mode) -> Image {
+pub(super) fn body(cache: &ImageCache, look: Appearance, mood: Mode) -> Image {
     let (slot, bytes) = frame(look, mood);
     let mut key = [0; 32];
     key[..8].copy_from_slice(b"avatar02");
@@ -70,6 +70,19 @@ pub struct Gallery {
     ready: Option<Appearance>,
     pending: Option<Appearance>,
     bodies: Vec<Image>,
+    sidebar: Vec<Image>,
+}
+
+// Sidebar characters can use colors and poses outside the current set of picker tiles.
+pub fn prepare_sidebar(s: &mut crate::chat::Chat) {
+    if let Some(cache) = s.images.as_ref().filter(|_| !headless()) {
+        s.gallery.sidebar = crate::roster::bots(s)
+            .filter_map(|id| {
+                let look = s.appearance_for(id);
+                (!look.meeseeks()).then(|| body(cache, look, id.mood(s)))
+            })
+            .collect();
+    }
 }
 
 impl Gallery {
@@ -83,7 +96,7 @@ impl Gallery {
 
     fn poll(&mut self, target: Option<(&ImageCache, Appearance)>) -> bool {
         let Some((cache, look)) = target.filter(|_| !headless()) else {
-            if !self.bodies.is_empty() {
+            if !self.bodies.is_empty() || !self.sidebar.is_empty() {
                 *self = Self::default();
             }
             return false;
@@ -97,7 +110,7 @@ impl Gallery {
                 .collect();
         }
         // Rune's cache keeps weak references. Hold the decoded bodies through the view commit.
-        if self.pending.is_some() && self.bodies.iter().all(Image::is_ready) {
+        if self.pending.is_some() && self.bodies.iter().chain(&self.sidebar).all(Image::is_ready) {
             self.ready = self.pending.take();
             return true;
         }

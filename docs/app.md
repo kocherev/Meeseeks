@@ -23,7 +23,7 @@ Hold a message on iPhone or use a secondary click on Mac. Choose 👍, 👎, ❤
 
 Reactions sync after reconnecting. If two devices edit the same reaction while offline, the last edit accepted by the server wins. Replaying a request with its original operation ID cannot undo a later edit. Reactions never start a model turn or send an alert.
 
-Open the gear or the agent’s name at the top of the conversation to change the character, material and color for that agent on this device. You can also opt in to [notifications](notifications.md). Wait for **Ready on this device** and check one alert on the physical device.
+Open the gear or the agent’s name at the top of the conversation to choose that agent’s character and color. Choose **Fluffy**, **Flat** or **Glass** to change the finish for all agents on this device. You can also opt in to [notifications](notifications.md). Wait for **Ready on this device** and check one alert on the physical device.
 
 Open search with the magnifying glass or ⌘F. Results filter as you type. Press Return or choose **Search earlier messages** to include older pages in the local archive. Select **Show in conversation** to return to the exact message. Use ⌘, for settings and Escape to return.
 

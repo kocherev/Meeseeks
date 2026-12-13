@@ -123,7 +123,7 @@ pub struct Chat {
     pub editor_height: f32,
     pub settings_from_roster: bool,
     pub error: Option<Help>,
-    pub looks: HashMap<Agent, crate::settings::Appearance>,
+    pub looks: crate::settings::Looks,
     pub preferences: Option<PathBuf>,
     pub images: Option<ImageCache>,
     pub gallery: crate::character::Gallery,

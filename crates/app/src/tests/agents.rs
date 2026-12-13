@@ -224,12 +224,16 @@ fn returning_file_picker_and_agent_removed_from_the_roster_cannot_redirect_a_dra
 
 #[cfg(feature = "preview")]
 #[test]
-fn sales_and_chad_restore_independent_character_choices_using_the_original_chad_file() {
+fn one_finish_survives_reopening_without_changing_agent_shapes_or_colors() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("character");
     let chad = "Star\nGlass\nBlue\n";
-    std::fs::write(&file, chad).unwrap();
+    let sales = home.path().join("character-sales");
+    std::fs::write(&sales, "Sprout\nFlat\nPink\n").unwrap();
     let mut rt = open(920., 750., 0);
+    rt.state.looks = settings::load_appearances(&file);
+    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFlat\nBlue\n");
+    std::fs::write(&file, chad).unwrap();
     rt.update(|s, _| {
         s.preferences = Some(file.clone());
         s.looks = settings::load_appearances(&file);
@@ -238,22 +242,65 @@ fn sales_and_chad_restore_independent_character_choices_using_the_original_chad_
     settle(&mut rt);
     assert_eq!(rt.state.appearance().encode(), chad);
     tap(&mut rt, "agent-sales");
-    assert_ne!(rt.state.appearance().encode(), chad);
+    assert_eq!(rt.state.appearance().encode(), "Sprout\nGlass\nPink\n");
     for key in ["profile", "face-3", "color-2", "material-item-1", "done"] {
-        assert!(rt.accessibility_action(key, Action::Click, None), "{key}");
-        rt.frame(0.1);
-    }
-    let restored = settings::load_appearances(&file);
-    assert_eq!(restored[&Agent::Sales].encode(), "Mug\nFlat\nAmber\n");
-    assert_eq!(restored[&Agent::Chad].encode(), chad);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), chad);
-    tap(&mut rt, "agent-chad");
-    for key in ["profile", "face-24", "material-item-1", "color-4", "done"] {
         select(&mut rt, key);
     }
-    let restored = settings::load_appearances(&file);
-    assert_eq!(restored[&Agent::Chad].encode(), "Meeseeks\nFlat\nTeal\n");
-    assert_eq!(restored[&Agent::Sales].encode(), "Mug\nFlat\nAmber\n");
+    rt.state.looks = settings::load_appearances(&file);
+    assert_eq!(rt.state.appearance().encode(), "Mug\nFlat\nAmber\n");
+    tap(&mut rt, "agent-chad");
+    assert_eq!(rt.state.appearance().encode(), "Star\nFlat\nBlue\n");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "Star\nFlat\nBlue\n"
+    );
+    for key in ["profile", "face-24", "material-item-0", "color-4", "done"] {
+        select(&mut rt, key);
+    }
+    rt.state.looks = settings::load_appearances(&file);
+    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFluffy\nTeal\n");
+    tap(&mut rt, "agent-sales");
+    assert_eq!(rt.state.appearance().encode(), "Mug\nFluffy\nAmber\n");
+}
+
+#[cfg(feature = "preview")]
+#[test]
+fn one_finish_covers_pinned_unpinned_and_new_characters() {
+    let mut rt = open(920., 750., 0);
+    rt.update(|s, _| {
+        s.board = roster::Board::examples();
+        s.apply(preview::conversation(Agent::Chad));
+    });
+    rt.frame(0.1);
+    let check = |rt: &Runtime<Chat>, material: usize| {
+        let finishes = rt
+            .effect_slots()
+            .map(|slot| slot.data[1] as usize / character::COLORS.len())
+            .collect::<Vec<_>>();
+        let agents = Agent::ALL.len() + rt.state.board.locals.len();
+        assert!(finishes.len() > agents, "{finishes:?}");
+        assert!(finishes.iter().all(|&m| m == material), "{finishes:?}");
+    };
+    for (key, material) in [("agent-chad", 1), ("agent-local-2", 2), ("agent-sales", 0)] {
+        select(&mut rt, key);
+        select(&mut rt, "profile");
+        select(&mut rt, &format!("material-item-{material}"));
+        check(&rt, material);
+        select(&mut rt, "done");
+        check(&rt, material);
+    }
+    select(&mut rt, "agent-local-2");
+    assert_eq!(rt.state.appearance().encode(), "Camera\nFluffy\nPink\n");
+    for key in ["profile", "material-item-1", "done", "add-agent"] {
+        select(&mut rt, key);
+    }
+    rt.update(|s, _| s.board.name = TextEdit::new("Willow"));
+    rt.frame(0.1);
+    select(&mut rt, "create-agent");
+    assert_eq!(rt.state.board.locals.len(), 9);
+    select(&mut rt, "agent-local-8");
+    assert_eq!(rt.state.appearance().material, 1);
+    check(&rt, 1);
 }
 
 #[cfg(feature = "preview")]
