@@ -51,12 +51,20 @@ pub struct Input<'a> {
     pub schema: Option<&'a Value>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Tokens {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+}
+
 pub struct Codex {
     child: Child,
     input: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     id: u64,
     early: VecDeque<Value>,
+    pub previous_usage: Option<Tokens>,
 }
 
 impl Codex {
@@ -112,6 +120,7 @@ impl Codex {
             child,
             id: 0,
             early: VecDeque::new(),
+            previous_usage: None,
         })
     }
 
@@ -197,6 +206,8 @@ impl Codex {
                 }]}]
             })).await?;
         }
+        // A resumed thread's cumulative counters include work before this connection.
+        self.previous_usage = saved.is_none().then(Tokens::default);
         Ok(id.to_owned())
     }
 

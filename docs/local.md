@@ -79,6 +79,14 @@ If the service is stopped and there is no socket, running `target/debug/meeseeks
 | Ctrl+C | Ask Codex to stop the current reply. At the input prompt, quit. |
 | `/exit` or Ctrl+D | Close Meeseeks and its local Codex process. |
 
+## Read turn usage
+
+Direct mode and foreground `serve` print one diagnostic line to standard error when a turn ends. For example, `Reported turn · 42 tokens in (12 cached) · 3 out · 1 compaction` means Codex reported 42 input tokens, including 12 cached tokens, and 3 output tokens across the turn. The counts come from changes in [Codex's cumulative counters](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server-protocol/schema/json/v2/ThreadTokenUsageUpdatedNotification.json). They cannot determine credits, price or the number of model calls.
+
+The first turn after a resume has no starting count. Missing or reset counters can also make a turn total unavailable. In these cases, `last reported` shows only the latest available input and output breakdown. Meeseeks keeps the latest totals in memory for that connection. It discards them after a missing report or a reply recovered from history because the stream may have lost token updates.
+
+Meeseeks counts completed [context compactions](https://learn.chatgpt.com/docs/app-server#trigger-thread-compaction) in the live stream and the completed reply. Codex can [assign new IDs in saved history](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L1878-L1888), so Meeseeks uses the larger count. It checks up to 64 distinct IDs of 1–128 bytes in each and prints `64+` at the limit. Reading these events adds no model requests. The diagnostic line omits IDs and text, and stays out of the saved reply.
+
 ## When a reply is slow
 
 After 8 seconds without new text, the runtime logs a waiting notice. Before the first text, it asks Codex for the latest turn while continuing to read live events. It can recover a completed answer only when the turn ID matches. It checks again every 20 seconds while waiting. These checks never submit your message. Notices are visible in direct mode and foreground `serve`.

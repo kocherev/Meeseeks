@@ -76,13 +76,14 @@ fn main() {
             );
         }
         let result = child.wait_with_output().unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let text = format!("{stdout}{}", String::from_utf8_lossy(&result.stderr));
         assert_eq!(result.status.success(), success, "{case}: {text}");
         assert!(!text.contains("PRIVATE"), "{case}: {text}");
+        assert!(
+            !stdout.contains("tokens in") && !stdout.contains("compaction"),
+            "{case}: {text}"
+        );
         text
     };
 
@@ -90,8 +91,12 @@ fn main() {
     assert!(run("unsafe", "Hello", false).contains("read-only"));
     let first = run("start", "Remember plum", true);
     assert_eq!(first.matches("Got it.").count(), 1, "{first}");
-    assert!(
-        first.contains("thread-A") && first.contains("42"),
+    assert!(first.contains("thread-A"), "{first}");
+    assert_eq!(
+        first
+            .matches("Reported turn · 42 tokens in (12 cached) · 3 out · 1 compaction")
+            .count(),
+        1,
         "{first}"
     );
     std::fs::write(home.join("instructions.md"), "Keep it brief.").unwrap();
@@ -100,8 +105,16 @@ fn main() {
     assert!(run("external", "Recall", false).contains("external tools"));
     assert!(run("disconnect", "Recall", false).contains("disconnected"));
     assert!(run("failed", "Recall", false).contains("usage limit"));
-    let recovered = run("lost-events", "Recall", true);
+    let recovered = run("lost-events", "Recall\nContinue", true);
     assert_eq!(recovered.matches("plum").count(), 1, "{recovered}");
+    assert!(
+        recovered.contains("Turn usage unavailable · 1 compaction"),
+        "{recovered}"
+    );
+    assert!(
+        recovered.contains("Continuing") && !recovered.contains("Reported turn"),
+        "{recovered}"
+    );
     #[cfg(unix)]
     {
         let text = run("interrupt", "Wait\nContinue", true);
@@ -110,7 +123,14 @@ fn main() {
             "{text}"
         );
     }
-    assert!(run("resume", "Recall", true).contains("plum"));
+    let resumed = run("resume", "Recall", true);
+    assert!(resumed.contains("plum"));
+    assert!(
+        resumed
+            .contains("Turn usage unavailable · last reported · 42 tokens in (12 cached) · 3 out")
+            && !resumed.contains("10042"),
+        "{resumed}"
+    );
     println!("Restart, failed recovery, account and policy checks passed.");
 }
 
@@ -330,8 +350,16 @@ fn server() {
     assert_eq!(refusal["result"]["decision"], "decline");
 
     let emit = |method: &str, mut params: Value| {
-        params["threadId"] = json!(id);
+        if params["threadId"].is_null() {
+            params["threadId"] = json!(id);
+        }
         println!("{}", json!({"method":method,"params":params}));
+    };
+    let tokens = |input, cached, output| {
+        json!({
+            "inputTokens":input,"cachedInputTokens":cached,
+            "outputTokens":output,"totalTokens":input+output
+        })
     };
     if case == "lost-events" {
         // Only the persisted turn contains the answer. Bound the test if the client never checks.
@@ -343,6 +371,11 @@ fn server() {
             "item/started",
             json!({"turnId":"turn-1","item":{"type":"reasoning","id":"r"}}),
         );
+        // The last snapshot before a stream gap may omit the call that produced the answer.
+        emit(
+            "thread/tokenUsage/updated",
+            json!({"turnId":"turn-1","tokenUsage":{"total":tokens(30, 9, 2)}}),
+        );
         let query = next();
         assert_eq!(query["method"], "thread/turns/list");
         assert_eq!(query["params"]["threadId"], id);
@@ -353,11 +386,11 @@ fn server() {
             json!({"id":query["id"],"result":{"data":[{
                 "id":"turn-1","status":"completed","items":[
                     {"type":"userMessage","text":"PRIVATE"},
+                    {"type":"contextCompaction","id":"PRIVATE"},
                     {"type":"agentMessage","id":"answer","text":"plum"}
                 ]
             }]}})
         );
-        return;
     }
     if case == "failed" {
         emit(
@@ -380,6 +413,8 @@ fn server() {
             "turn/completed",
             json!({"turn":{"id":"turn-1","status":"interrupted"}}),
         );
+    }
+    if case == "interrupt" || case == "lost-events" {
         let follow_up = next();
         assert_eq!(follow_up["method"], "turn/start");
         assert_eq!(follow_up["params"]["threadId"], id);
@@ -391,6 +426,10 @@ fn server() {
         println!(
             "{}",
             json!({"id":follow_up["id"],"result":{"turn":{"id":"turn-2"}}})
+        );
+        emit(
+            "thread/tokenUsage/updated",
+            json!({"turnId":"turn-2","tokenUsage":{"total":tokens(100, 39, 6)}}),
         );
         emit(
             "turn/completed",
@@ -418,12 +457,45 @@ fn server() {
         "item/completed",
         json!({"turnId":"turn-1","item":{"type":"agentMessage","id":"a","text":reply}}),
     );
-    emit(
-        "thread/tokenUsage/updated",
-        json!({"turnId":"turn-1","tokenUsage":{"last":{"inputTokens":42,"cachedInputTokens":12,"outputTokens":3,"totalTokens":45}}}),
-    );
+    let usage = |total: Value, last: Value| {
+        emit(
+            "thread/tokenUsage/updated",
+            json!({"turnId":"turn-1","tokenUsage":{"total":total,"last":last}}),
+        );
+    };
+    let mut items = vec![];
+    if case == "start" {
+        usage(tokens(30, 9, 2), tokens(30, 9, 2));
+        usage(tokens(42, 12, 3), tokens(12, 3, 1));
+        // Codex can send a context-size estimate after compaction with unchanged totals.
+        usage(
+            tokens(42, 12, 3),
+            json!({"inputTokens":0,"cachedInputTokens":0,"outputTokens":0,"totalTokens":28}),
+        );
+        let compact = json!({"type":"contextCompaction","id":"PRIVATE"});
+        for _ in 0..2 {
+            emit("item/completed", json!({"turnId":"turn-1","item":compact}));
+        }
+        items.push(json!({"type":"contextCompaction","id":"reconstructed"}));
+        for (thread, turn) in [(id, "stale"), ("other", "turn-1")] {
+            emit(
+                "item/completed",
+                json!({
+                    "threadId":thread,"turnId":turn,"item":{"type":"contextCompaction","id":"other"}
+                }),
+            );
+            emit(
+                "thread/tokenUsage/updated",
+                json!({
+                    "threadId":thread,"turnId":turn,"tokenUsage":{"total":tokens(99, 22, 5)}
+                }),
+            );
+        }
+    } else {
+        usage(tokens(10042, 5012, 300), tokens(42, 12, 3));
+    }
     emit(
         "turn/completed",
-        json!({"turn":{"id":"turn-1","status":"completed"}}),
+        json!({"turn":{"id":"turn-1","status":"completed","items":items}}),
     );
 }

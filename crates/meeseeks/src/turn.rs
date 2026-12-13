@@ -15,6 +15,7 @@ const RETRY_WAIT: Duration = Duration::from_secs(90);
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
 mod activity;
+mod usage;
 
 pub enum Progress<'a> {
     Accepted(&'a str),
@@ -62,6 +63,7 @@ pub async fn reply(
     if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
         return Ok(Outcome::Interrupted);
     }
+    let mut usage = usage::Usage::new(codex.previous_usage.take());
     let turn = tokio::select! {
         result = codex.start_turn(thread, input) => result?,
         _ = tokio::signal::ctrl_c() => bail!("Stopped while waiting for Codex to accept the message."),
@@ -126,6 +128,7 @@ pub async fn reply(
                     writeln!(out)?;
                     timing("accepted to recovered reply", accepted);
                     eprintln!("Recovered the completed reply from Codex.");
+                    usage.report_recovered(saved);
                     return reply.answer();
                 }
                 if saved["id"] == turn && saved["status"] == "inProgress" {
@@ -140,11 +143,14 @@ pub async fn reply(
         }
         if msg["method"] == "turn/completed" && params["turn"]["id"] == turn {
             timing("accepted to completion", accepted);
-            return reply.finish(&mut out, &params["turn"], stalled);
+            let result = reply.finish(&mut out, &params["turn"], stalled);
+            codex.previous_usage = usage.report(&params["turn"]);
+            return result;
         }
         if params["turnId"] != turn {
             continue;
         }
+        usage.update(&msg);
         if msg["method"] == "error" && params["willRetry"] == true && stopping.is_none() {
             wait.retry(Instant::now());
             timing("accepted to retry notice", accepted);
@@ -172,7 +178,6 @@ struct Reply {
     shown: String,
     // Deltas carry only an item ID. Either boundary can identify a progress message.
     progress: HashSet<String>,
-    tokens: Value,
 }
 
 impl Reply {
@@ -192,7 +197,6 @@ impl Reply {
             self.final_answer(out, turn)?;
         }
         writeln!(out)?;
-        self.usage();
         match turn["status"].as_str() {
             Some("completed") => self.answer(),
             Some("interrupted") if stalled && self.item.is_none() => Ok(Outcome::Stalled),
@@ -227,10 +231,6 @@ impl Reply {
                     return Ok(false);
                 }
                 self.show(out, &item["id"], &item["text"], true)?
-            }
-            Some("thread/tokenUsage/updated") => {
-                self.tokens = params["tokenUsage"]["last"].clone();
-                return Ok(false);
             }
             _ => return Ok(false),
         };
@@ -321,17 +321,6 @@ impl Reply {
         out.write_all(text.as_bytes())?;
         out.flush()?;
         Ok(true)
-    }
-
-    fn usage(&self) {
-        let n = &self.tokens;
-        if let (Some(input), Some(cached), Some(output)) = (
-            n["inputTokens"].as_u64(),
-            n["cachedInputTokens"].as_u64(),
-            n["outputTokens"].as_u64(),
-        ) {
-            eprintln!("Last call · {input} tokens in ({cached} cached) · {output} out");
-        }
     }
 }
 
