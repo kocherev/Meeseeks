@@ -17,13 +17,13 @@ This covers local recovery. Check systemd, outbound network access, off-host sto
 
 ## Build a release
 
-On a trusted Linux builder matching the host architecture and Ubuntu version, pin the source revision and [official Codex executable](https://github.com/openai/codex/releases). Verify its provenance before bundling. Record the chosen versions and the manifest hash outside the bundle. After activation, compare the running service’s `meeseeks status` fields `version` and `profile_format` with the release and its `PROFILE_FORMAT` file. Check the running executable against the release path as well.
+On a trusted Linux builder matching the host architecture and Ubuntu version, pin the source revision and the [official Codex release](https://github.com/openai/codex/releases). Verify both `codex` and `codex-code-mode-host` from the same version and target. Set `CODEX_BIN` and `CODE_MODE_HOST_BIN` to the verified executables. Codex needs the host beside it to run tool calls in code mode. Record the chosen versions and the manifest hash outside the bundle. After activation, compare the running service’s `meeseeks status` fields `version` and `profile_format` with the release and its `PROFILE_FORMAT` file. Check the running executable against the release path as well.
 
 ```bash
 set -eu
 make check
 cargo build --locked --release -p meeseeks
-ops/bundle target/release/meeseeks "$CODEX_BIN" "$OUT"
+ops/bundle target/release/meeseeks "$CODEX_BIN" "$CODE_MODE_HOST_BIN" "$OUT"
 sha256sum "$OUT/SHA256SUMS"
 ```
 
@@ -49,7 +49,7 @@ install -d -m 0755 "$base" "$base/releases" /etc/meeseeks
 install -d -m 0700 -o meeseeks -g meeseeks "$state" "$profile" "$profile/runtime"
 sudo -u meeseeks touch "$profile/core.lock"
 mkdir -m 0755 "$release"
-install -m 0755 "$OUT"/{meeseeks,codex,health,maint} "$release/"
+install -m 0755 "$OUT"/{meeseeks,codex,codex-code-mode-host,health,maint} "$release/"
 install -m 0644 "$OUT"/{meeseeks.service,PROFILE_FORMAT,SHA256SUMS} "$release/"
 (cd "$release" && sha256sum --check SHA256SUMS)
 "$release/maint" activate "$profile" "$base" "$RELEASE"

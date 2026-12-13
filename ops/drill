@@ -19,8 +19,11 @@ artifact() {
 
 profile="$root/[source] * ?"
 mkdir "$root/releases" "$profile"
-ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
-reject ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
+printf '%s\n' '#!/bin/sh' 'exit 1' >"$root/codex-code-mode-host"
+chmod 700 "$root/codex-code-mode-host"
+ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/codex-code-mode-host" "$root/releases/first"
+reject ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/codex-code-mode-host" "$root/releases/first"
+cmp "$root/codex-code-mode-host" "$root/releases/first/codex-code-mode-host"
 cp -R "$root/releases/first" "$root/releases/second"
 export MEESEEKS_HOME="$profile" MEESEEKS_HOST=127.0.0.1 SCENARIO=service
 unset MEESEEKS_APNS_CONFIG MEESEEKS_HINDSIGHT_CONFIG MEESEEKS_CONNECTIONS
@@ -32,11 +35,19 @@ export PATH="$root/current:$PATH"
 touch "$MEESEEKS_HOME/core.lock"
 maint="$root/releases/first/maint"
 "$maint" activate "$MEESEEKS_HOME" "$root" first
+host="$root/releases/second/codex-code-mode-host"
+mv "$host" "$host.saved"
+reject "$maint" activate "$profile" "$root" second
+printf '%s\n' '#!/bin/sh' 'exit 0' >"$host"
+chmod 755 "$host"
+reject "$maint" activate "$profile" "$root" second
+grep -q 'checksum mismatch' "$root/rejected"
+mv "$host.saved" "$host"
 cp -R "$root/releases/second" "$root/releases/old"
 (
     cd "$root/releases/old"
     rm -f PROFILE_FORMAT
-    sha256sum meeseeks codex health maint meeseeks.service >SHA256SUMS
+    sha256sum meeseeks codex codex-code-mode-host health maint meeseeks.service >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 current=$(cat "$root/releases/first/PROFILE_FORMAT")
@@ -45,7 +56,7 @@ for ((format=6; format<current; format++)); do
     (
         cd "$root/releases/old"
         printf '%s\n' "$format" >PROFILE_FORMAT
-        sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
+        sha256sum meeseeks codex codex-code-mode-host health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
     )
     reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 done
@@ -54,7 +65,7 @@ done
     cd "$root/releases/old"
     printf '%s\n' "$current" >PROFILE_FORMAT
     printf '%s\n' '#!/bin/sh' '[ "$1" = profile-format ] || exit 1' "echo $((current-1))" >meeseeks
-    sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
+    sha256sum meeseeks codex codex-code-mode-host health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 grep -q 'profile format' "$root/rejected"
