@@ -2,8 +2,10 @@
 mod agent;
 pub use agent::{AgentId, AgentId as Agent};
 pub mod batch;
+pub mod connections;
 pub mod context;
 pub mod image;
+pub mod library;
 pub mod memory;
 pub mod pairing;
 pub mod reactions;
@@ -12,6 +14,7 @@ pub mod reminder;
 mod replica;
 pub mod roster;
 pub mod session;
+pub mod skills;
 pub use replica::{AccessDenied, Device};
 
 use anyhow::{Context, Result, ensure};
@@ -205,6 +208,20 @@ pub enum Request {
         request: Option<String>,
         arguments: serde_json::Value,
     },
+    LibraryTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
+    },
+    LibraryOwner {
+        request: String,
+        operation: library::Operation,
+    },
+    ImportSkill {
+        request: String,
+        expected_revision: i64,
+        package: serde_json::Value,
+    },
     Roster,
     RosterEdit {
         request: String,
@@ -304,6 +321,9 @@ impl Request {
                 roster_revision: grant
                     .roster_revision
                     .filter(|&r| r > 0 && grant.version >= context::DELEGATION),
+                capability_revision: grant
+                    .capability_revision
+                    .filter(|&r| r > 0 && grant.version >= context::CAPABILITIES),
             });
         }
         self

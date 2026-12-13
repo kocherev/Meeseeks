@@ -120,6 +120,8 @@ Measure matched runs with synthetic conversations. Include corrections, forgotte
 
 ## Skills and integrations
 
+See [assigning and importing skills](docs/skills.md), [approved read-only connections](docs/connections.md) and [release evidence](docs/releases.md).
+
 Keep one versioned library of [skills](https://learn.chatgpt.com/docs/build-skills) with separate assignments per agent. The owner can ask Chad or the chosen main agent to install, group, inspect, assign, disable, update or remove skills. Show only assigned skills in a specialist’s context and load instructions on demand. Distinguish removing an assignment from uninstalling a shared version.
 
 Verify source, version, licence and requested access before installation. Require approval for new trust or access. A skill cannot grant a connection or permission. Keep credentials outside prompts. Recheck access on every call, including routines and delegated jobs. Test retries, conflicting versions, failed installs and removal while in use.

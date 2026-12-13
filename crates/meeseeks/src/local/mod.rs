@@ -6,6 +6,7 @@ mod tls;
 mod tools;
 
 pub use client::{chat, run};
+pub(crate) use service::check_terminal;
 
 use anyhow::{Context, Result, ensure};
 pub(crate) use meeseeks_device::private_home;

@@ -1,4 +1,5 @@
 //! Reviewed, single-file skills. Nothing here resolves paths, fetches a URL or runs a command.
+use super::Manifest;
 use anyhow::{Context, Result, bail, ensure};
 use meeseeks_device::fingerprint;
 use serde::{Deserialize, Serialize};
@@ -20,26 +21,12 @@ pub struct Package {
     pub content: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Manifest {
-    pub id: String,
-    pub version: String,
-    pub source: String,
-    pub license: String,
-    pub digest: String,
-    pub access: Vec<String>,
-    pub description: String,
-}
-
-impl Manifest {
-    pub(super) fn check_digest(&self, content: &str) -> Result<()> {
-        ensure!(
-            self.digest == fingerprint(content),
-            "Skill content changed since review."
-        );
-        Ok(())
-    }
+pub(super) fn check_digest(manifest: &Manifest, content: &str) -> Result<()> {
+    ensure!(
+        manifest.digest == fingerprint(content),
+        "Skill content changed since review."
+    );
+    Ok(())
 }
 
 const BUILT_INS: [(&str, &str, &str); 3] = [
@@ -154,7 +141,8 @@ fn source_valid(source: &str) -> bool {
 }
 
 impl Package {
-    pub(super) fn reviewed(&self) -> Result<Manifest> {
+    /// Validate the supplied bytes and metadata. The operator reviews their provenance.
+    pub fn reviewed(&self) -> Result<Manifest> {
         ensure!(
             valid_id(&self.id) && !BUILT_INS.iter().any(|item| item.0 == self.id),
             "Choose a distinct skill name using lowercase letters, digits and hyphens."

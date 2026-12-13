@@ -20,6 +20,7 @@ pub(super) struct Current {
     pub instance: String,
     pub digest: String,
     pub policy: source::Policy,
+    online: bool,
 }
 
 impl Connections {
@@ -61,9 +62,19 @@ impl Connections {
         Ok(Self { db, root })
     }
 
-    /// Remember the last valid revision across restarts. An observed outage
-    /// also ends the lifetime of queued grants, even after the same file returns.
+    /// Keep other tools available during an outage without reusing an older feed grant.
+    pub async fn revision(&self) -> Result<i64> {
+        Ok(self.observe().await?.revision)
+    }
+
     pub(super) async fn current(&self) -> Result<Current> {
+        let state = self.observe().await?;
+        ensure!(state.online || self.root.is_none(), INVALID);
+        Ok(state)
+    }
+
+    /// An observed outage ends queued access even if the same policy returns later.
+    async fn observe(&self) -> Result<Current> {
         let mut policy = source::Policy::default();
         let mut digest = String::new();
         if let Some(path) = &self.root
@@ -112,8 +123,8 @@ impl Connections {
             revision = next;
             epoch = next;
         }
-        ensure!(online || self.root.is_none(), INVALID);
         Ok(Current {
+            online,
             revision,
             epoch,
             instance: row.get(0)?,

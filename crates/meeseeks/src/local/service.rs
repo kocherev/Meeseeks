@@ -26,6 +26,8 @@ mod agents;
 mod delegation;
 mod gateway;
 mod invitations;
+mod library;
+pub(crate) use library::check_terminal;
 mod notes;
 mod push;
 mod scripts;
@@ -37,6 +39,7 @@ struct Store {
     workers: HashMap<Agent, Arc<Notify>>,
     ledger: Ledger,
     notes: Notebook,
+    library: library::Library,
     policies: HashMap<Agent, meeseeks::memory::Capture>,
     devices: Devices,
     push: push::Outbox,
@@ -180,6 +183,11 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
         store: Mutex::new(Store {
             ledger,
             policies: notes.policies().await?,
+            library: library::Library::open(
+                &state,
+                std::env::var_os("MEESEEKS_CONNECTIONS").map(Into::into),
+            )
+            .await?,
             notes,
             devices,
             push,
@@ -297,6 +305,7 @@ impl Service {
                             | Request::RosterEdit { .. }
                             | Request::AgentSoul { .. }
                             | Request::MemoryOwner { .. }
+                            | Request::LibraryOwner { .. }
                             | Request::React(_)
                             | Request::Cancel { .. }
                             | Request::Push { .. }
@@ -310,6 +319,7 @@ impl Service {
                 if matches!(
                     request,
                     Request::MemoryOwner { .. }
+                        | Request::LibraryOwner { .. }
                         | Request::Submit {
                             context: Some(_),
                             ..
@@ -360,6 +370,18 @@ impl Service {
                     }));
                 }
                 Request::Roster => return Ok(serde_json::to_value(&store.roster)?),
+                Request::LibraryOwner { request, operation } => {
+                    return self.library_owner(&mut store, request, operation).await;
+                }
+                Request::ImportSkill {
+                    request,
+                    expected_revision,
+                    package,
+                } => {
+                    return self
+                        .import_skill(&mut store, request, *expected_revision, package)
+                        .await;
+                }
                 Request::AgentSoul { agent, revision } => {
                     return Ok(serde_json::to_value(
                         store.profile.registry.soul(*agent, *revision).await?,
@@ -388,6 +410,7 @@ impl Service {
                                 err
                             }
                         })?;
+                    store.reconcile_library(None).await?;
                     self.announce_roster();
                     return Ok(serde_json::to_value(receipt)?);
                 }
@@ -399,6 +422,14 @@ impl Service {
                     return self
                         .memory_owner(&mut store, *agent, request.as_deref(), arguments)
                         .await;
+                }
+                Request::LibraryTool {
+                    thread,
+                    turn,
+                    arguments,
+                } => {
+                    drop(store);
+                    return self.library_tool(thread, turn, arguments).await;
                 }
                 Request::HistoryTool {
                     thread,
@@ -723,7 +754,7 @@ impl Service {
                 } => {
                     store.memory_scope(scope)?;
                     let note = store.notes.set(scope, key, *version, Some(text)).await?;
-                    store.protect_memory(None).await?;
+                    store.protect_context(None).await?;
                     return Ok(json!({"scope":scope, "key":key, "revision":note.revision}));
                 }
                 Request::MemoryRetire {
@@ -733,7 +764,7 @@ impl Service {
                 } => {
                     store.memory_scope(scope)?;
                     let note = store.notes.set(scope, key, *version, None).await?;
-                    store.protect_memory(None).await?;
+                    store.protect_context(None).await?;
                     return Ok(
                         json!({"scope":scope, "key":key, "revision":note.revision, "retired":true}),
                     );
@@ -853,6 +884,7 @@ impl Service {
             if store.stopping.is_some() {
                 return Ok(());
             }
+            self.check_external_policy(&mut store).await?;
             let identity = store.roster.profile(agent).context("Missing agent.")?;
             let main = store.roster.main == agent;
             let automatic_memory = store.policies.get(&agent).is_some_and(|p| p.enabled);
@@ -1006,6 +1038,7 @@ impl Service {
                 }
             };
             let mut store = self.store.lock().await;
+            self.check_external_policy(&mut store).await?;
             if store.ledger.context_revision(agent).await? != state.context_revision {
                 // A completed provider turn can race a withdrawal. Never publish its stale text.
                 if let Some(message) = store.active.get(&agent).and_then(|a| a.withdrawal) {
@@ -1013,7 +1046,7 @@ impl Service {
                     output = message.into();
                 } else {
                     status = "failed";
-                    output = "The available memory changed during this request. Ask again to use the current information.".into();
+                    output = "Access changed during this request. Ask again to use the current information.".into();
                 }
             } else if status == "complete"
                 && let Some(selection) = selected

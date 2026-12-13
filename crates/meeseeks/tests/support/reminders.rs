@@ -88,7 +88,11 @@ pub(super) fn conversation() {
 
 // Exercise the actual Rust stdio server, with host metadata separate from arguments.
 pub(super) fn call(home: &Path, thread: &str, turn: &str) {
-    let mut client = mcp::Client::start(home, "reminder-mcp", &["reminders", "memory", "history"]);
+    let mut client = mcp::Client::start(
+        home,
+        "reminder-mcp",
+        &["reminders", "memory", "history", "library"],
+    );
     let create = match turn {
         "runtally" => json!({"action":"script","script":"tally","when":"in 10m"}),
         "brief" => json!({"action":"task","when":"in 10m","message":"Write the brief."}),

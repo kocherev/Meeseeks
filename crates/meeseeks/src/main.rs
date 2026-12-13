@@ -27,6 +27,8 @@ async fn main() -> Result<()> {
         return local::chat(&home, None).await;
     }
     let profile = Profile::open(&home).await?;
+    #[cfg(unix)]
+    local::check_terminal(&profile).await?;
     let mut state = profile.main().await?;
     let mut runtime = None;
     let result = chat(&mut state, &mut runtime).await;

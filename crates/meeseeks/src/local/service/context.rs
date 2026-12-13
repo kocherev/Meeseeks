@@ -42,7 +42,11 @@ impl Store {
     }
 
     pub(super) fn context_settings(&self) -> Result<Settings> {
-        let mut revision = self.roster.revision;
+        let mut revision = self
+            .roster
+            .revision
+            .checked_add(self.library.revision())
+            .context("Context version limit reached.")?;
         let mut agents = Vec::with_capacity(self.roster.agents.len());
         let capture = &self.policies;
         for profile in &self.roster.agents {
@@ -75,6 +79,15 @@ impl Store {
             (1..=VERSION).contains(&grant.version),
             gateway::ClientError::Upgrade
         );
+        if let Some(revision) = grant.capability_revision {
+            ensure!(
+                grant.version >= meeseeks_device::context::CAPABILITIES && revision > 0,
+                "Unsupported library permission."
+            );
+            if revision != self.context_settings()?.revision {
+                grant.capability_revision = None;
+            }
+        }
         if let Some(revision) = grant.capture_revision {
             let current = self.policies.get(&agent).copied().unwrap_or_default();
             // An ordinary queued message can still be delivered after consent is withdrawn.

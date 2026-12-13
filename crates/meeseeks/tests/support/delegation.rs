@@ -17,7 +17,10 @@ fn permissions() {
     let device = dir.to_str().unwrap();
     run(home, &["pair", device]);
     let settings = query(home, &["memory", "settings", "chad"]);
-    assert_eq!(settings["context_version"], 3);
+    assert_eq!(
+        settings["context_version"],
+        meeseeks_device::context::VERSION
+    );
     for context in [
         Value::Null,
         json!({"version":2,"roster_revision":1}),
@@ -365,7 +368,14 @@ fn invoke(home: &Path, thread: &str, turn: &str, recipient: &str) -> String {
     let mut client = mcp::Client::start(
         home,
         "owner-mcp",
-        &["reminders", "agents", "memory", "history", "delegate"],
+        &[
+            "reminders",
+            "agents",
+            "memory",
+            "history",
+            "delegate",
+            "library",
+        ],
     );
     let call = json!({"agent":recipient});
     for (turn, args) in [
@@ -446,7 +456,14 @@ pub(super) fn turns(
                 let mut client = mcp::Client::start(
                     home,
                     "owner-mcp",
-                    &["reminders", "agents", "memory", "history", "delegate"],
+                    &[
+                        "reminders",
+                        "agents",
+                        "memory",
+                        "history",
+                        "delegate",
+                        "library",
+                    ],
                 );
                 for (name, args) in [
                     ("memory", json!({"action":"list"})),
@@ -475,7 +492,14 @@ pub(super) fn turns(
             let mut client = mcp::Client::start(
                 home,
                 "owner-mcp",
-                &["reminders", "agents", "memory", "history", "delegate"],
+                &[
+                    "reminders",
+                    "agents",
+                    "memory",
+                    "history",
+                    "delegate",
+                    "library",
+                ],
             );
             for query in [
                 json!({"action":"search","query":"reviewed"}),
