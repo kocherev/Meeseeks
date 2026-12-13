@@ -116,6 +116,7 @@ pub struct Chat {
     pub page: Page,
     pub board: crate::roster::Board,
     pub sidebar_hidden: bool,
+    pub keyboard_overlap: std::cell::OnceCell<rune::Live<f32>>,
     pub picker: Option<crate::reactions::Picker>,
     #[cfg(target_os = "ios")]
     pub editor_height: f32,

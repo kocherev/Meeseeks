@@ -57,6 +57,7 @@ fn list(s: &Chat, l: Layout) -> El {
         .mt(-above)
         .mb(-below)
         .key(if searching { "results" } else { "thread" })
+        .frame_motion(crate::view::composer::resize(l))
         .w_full()
         .items_center()
         .grow(1.)

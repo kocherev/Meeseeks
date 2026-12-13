@@ -361,13 +361,15 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
     } else {
         l.paper()
     });
+    let follows_keyboard = l.phone && s.latest.paired && s.page == Page::Chat;
+    let inset = bottom.max(cx.keyboard_inset());
     let mut panes = row()
         .w_full()
         .h_full()
         .pt(top.max(chrome.top))
         .pl(left)
         .pr(right)
-        .pb(bottom.max(cx.keyboard_inset()));
+        .pb(if follows_keyboard { bottom } else { inset });
     if !s.loaded || s.signing_out {
         let mut status = col().items_center().gap(12.).child(avatar(
             s.appearance(),
@@ -414,6 +416,24 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
             Page::Chat | Page::Roster => pane
                 .child(thread::history(s, l))
                 .child(composer(s, l).paint_order(2)),
+        };
+        let pane = if follows_keyboard {
+            // A single jump in bottom padding leaves the growth stack catching up
+            // after the keyboard stops. Reflow the viewport on each step instead.
+            let extra = inset - bottom;
+            let overlap = s.keyboard_overlap.get_or_init(|| rune::Live::new(extra));
+            if t.reduced_motion {
+                overlap.snap(extra);
+            } else {
+                overlap.set(extra);
+            }
+            pane.child(
+                el().key("keyboard-space")
+                    .shrink_by(0.)
+                    .live_height(overlap.smooth_with(composer::resize(l))),
+            )
+        } else {
+            pane
         };
         panes = panes.child(pane);
     }

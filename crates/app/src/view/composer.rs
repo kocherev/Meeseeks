@@ -20,9 +20,19 @@ pub(super) const ADD: Icon = Icon::svg(
     r#"<svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/></svg>"#,
 );
 
-fn resize(l: Layout) -> rune::Curve {
+pub(crate) fn resize(l: Layout) -> rune::Curve {
     let [x1, y1, x2, y2] = l.t.ease;
     rune::Curve::tween(l.t.dur, rune::Easing::cubic(x1, y1, x2, y2))
+}
+
+pub(crate) fn bottom_gap(l: Layout) -> f32 {
+    if l.compact {
+        6.
+    } else if l.small {
+        10.
+    } else {
+        14.
+    }
 }
 
 pub(crate) fn composer(s: &Chat, l: Layout) -> El {
@@ -33,13 +43,7 @@ pub(crate) fn composer(s: &Chat, l: Layout) -> El {
         .w(l.width)
         .gap(8.)
         .pt(if l.compact { 4. } else { 8. })
-        .pb(if l.compact {
-            6.
-        } else if l.small {
-            10.
-        } else {
-            14.
-        });
+        .pb(bottom_gap(l));
     if !l.compact {
         dock = dock.children(notice(s, l));
     }

@@ -71,6 +71,67 @@ fn stale_sync_cannot_erase_a_newer_draft() {
 }
 
 #[test]
+fn messages_travel_with_the_keyboard_in_both_directions() {
+    let mut rt = open(402., 874., 12);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    settle(&mut rt);
+    settle(&mut rt);
+    let y = |rt: &Runtime<Chat>| rect(rt, "chad-local-12")[1];
+    let rest = y(&rt);
+    let gap = rect(&rt, "dock")[1] - rest;
+    let raised = rest - (328. - 34.);
+    for (inset, end) in [(328., raised), (0., rest)] {
+        let start = y(&rt);
+        rt.set_keyboard_inset(inset);
+        rt.frame(0.);
+        for frame in 1..=18 {
+            rt.frame(1. / 60.);
+            let bubble = y(&rt);
+            assert!(
+                (rect(&rt, "dock")[1] - bubble - gap).abs() < 1.,
+                "gap changed at frame {frame}"
+            );
+            if frame == 4 {
+                assert!(bubble > start.min(end) && bubble < start.max(end));
+            }
+        }
+        assert!((y(&rt) - end).abs() < 1.);
+    }
+    rt.set_keyboard_inset(328.);
+    rt.frame(0.);
+    rt.frame(0.05);
+    let midway = y(&rt);
+    rt.set_keyboard_inset(0.);
+    rt.frame(0.);
+    assert!((y(&rt) - midway).abs() < 1.);
+    settle(&mut rt);
+    assert!((y(&rt) - rest).abs() < 1.);
+
+    rt.set_system_reduced_motion(true);
+    rt.set_keyboard_inset(328.);
+    rt.frame(0.);
+    assert!((y(&rt) - raised).abs() < 1.);
+}
+
+#[test]
+fn keyboard_travel_preserves_the_readers_scroll_position() {
+    let mut rt = open(402., 874., 24);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    rt.update(|_, tx| tx.scroll_to_y("thread", 0.));
+    settle(&mut rt);
+    settle(&mut rt);
+    let first = rect(&rt, "user-local-1")[1];
+    for inset in [328., 0.] {
+        rt.set_keyboard_inset(inset);
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+            assert!((rect(&rt, "user-local-1")[1] - first).abs() < 1.);
+            assert!(!rt.state.at_bottom);
+        }
+    }
+}
+
+#[test]
 fn keyboard_and_home_indicator_do_not_cover_the_editor() {
     for (w, h, area, keyboard) in [
         (393., 852., [59., 0., 34., 0.], 336.),

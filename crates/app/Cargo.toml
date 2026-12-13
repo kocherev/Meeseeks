@@ -36,6 +36,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-ui-kit = { version = "=0.3.2", default-features = false, features = [
     "std", "bitflags", "block2", "objc2-core-foundation", "objc2-quartz-core",
+    "NSLayoutAnchor", "NSLayoutConstraint", "UIKeyboardLayoutGuide", "UILayoutGuide", "UITrackingLayoutGuide",
     "UIAction", "UIMenu", "UIMenuElement", "UIImagePickerController", "UINavigationController",
     "UIAccessibility", "UIAccessibilityContainer", "UIAccessibilityIdentification", "UIApplication",
     "UIBlurEffect", "UIButton", "UIButtonConfiguration", "UIColor",
