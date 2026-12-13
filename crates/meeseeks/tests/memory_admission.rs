@@ -44,6 +44,146 @@ fn direct_commitments_preferences_and_business_decisions_need_no_command() {
 }
 
 #[test]
+fn completed_decisions_preserve_the_owners_exact_statement() {
+    for source in [
+        "We've decided to charge $500 for onboarding.",
+        "We’ve decided to charge $500 for onboarding.",
+        "We have agreed to charge $500 for onboarding.",
+        "We have decided to charge $500 for onboarding.",
+    ] {
+        check(Decision, source, true);
+        check(BusinessRule, source, true);
+    }
+    for source in [
+        "I’ve decided to ship on Tuesdays.",
+        "I have chosen the annual plan.",
+        "We've approved the supplier contract.",
+        "We have switched to monthly billing.",
+        "We've decided that onboarding will cost $500.",
+    ] {
+        check(Decision, source, true);
+        check(BusinessRule, source, false);
+    }
+    let source = "We've decided to charge $500 for onboarding.";
+    let request = format!("{source} Can you prepare the updated proposal?");
+    validate_capture(Decision, &request, source, source).unwrap();
+    for text in [
+        "We've decided to charge $750 for onboarding.",
+        "We've decided to charge $500.",
+        "We charge $500 for onboarding.",
+    ] {
+        assert!(validate_capture(Decision, &request, source, text).is_err());
+    }
+}
+
+#[test]
+fn a_named_pricing_correction_keeps_the_service_amount_and_account() {
+    for fact in [
+        "we're increasing the onboarding fee to $750",
+        "we’re increasing onboarding to $750",
+        "we are raising the onboarding price to £750",
+        "we've increased our onboarding fee to €750",
+        "we have changed the onboarding fee to $750",
+        "we're charging $750 for onboarding",
+        "our onboarding fee is now $750",
+        "the onboarding price is $750",
+        "we now charge $750 for onboarding",
+    ] {
+        let prompt = format!("Actually, {fact}.");
+        for reason in [BusinessRule, Decision, Requested] {
+            validate_capture(reason, &prompt, fact, fact)
+                .unwrap_or_else(|err| panic!("{reason:?}, {prompt}, {err}"));
+        }
+    }
+    let fact = "we're raising the onboarding fee for Acme to $750";
+    let prompt = format!("Actually, {fact}.");
+    validate_capture(BusinessRule, &prompt, fact, fact).unwrap();
+    for text in [
+        "we're raising the onboarding fee to $750",
+        "we're raising the onboarding fee for Beta to $750",
+        "we're raising the onboarding fee for Acme to $500",
+    ] {
+        assert!(validate_capture(BusinessRule, &prompt, fact, text).is_err());
+    }
+}
+
+#[test]
+fn uncertain_or_dependent_price_changes_cannot_replace_a_standing_fact() {
+    for source in [
+        "We haven't decided to charge $500 for onboarding.",
+        "We haven’t decided to charge $500 for onboarding.",
+        "We've decided we shouldn't charge $500 for onboarding.",
+        "We have decided we wouldn’t charge $500 for onboarding.",
+        "We decided we can't charge $500 for onboarding.",
+        "We've decided whether to charge $500 for onboarding.",
+        "We've decided to charge $500 for onboarding if approved.",
+        "We’ve decided to charge $500 for onboarding as a one-off.",
+        "We've decided to charge $500 for onboarding this month.",
+        "We've decided to charge $500 for onboarding next week.",
+        "We decided to charge $500 for onboarding as an exception.",
+        "We’ve decided to charge $500 for onboarding today.",
+        "We have decided to charge $500 for onboarding for this client only.",
+        "We’ve decided to use the API token for onboarding.",
+        "Actually, we're increasing it to $750.",
+        "Actually, we’re increasing that to $750.",
+        "Actually, we're increasing the fee to $750.",
+        "Actually, we’re increasing the price to $750.",
+        "Actually, we're increasing the rate to $750.",
+        "Actually, we’re increasing their fee to $750.",
+        "Actually, we now charge $750 for that client.",
+        "Actually, we've decided to charge $750 for them.",
+        "Actually, we now charge $50O for onboarding.",
+        "Actually, we now charge them $750 for onboarding.",
+        "Actually, we now charge him $750 for onboarding.",
+        "Actually, we now charge $750 for it.",
+        "Actually, our onboarding fee might be $750.",
+        "Actually, we’re raising the onboarding fee to $750 or $900.",
+        "Actually, we’re increasing the onboarding fee to $750 for this invoice.",
+        "For this client only, waive onboarding.",
+    ] {
+        for reason in [Decision, BusinessRule, Commitment, Preference, Requested] {
+            check(reason, source, false);
+        }
+    }
+    for source in [
+        "We've decided.",
+        "We have decided to.",
+        "We've decided to charge $500.",
+        "We are increasing sales to 750 units.",
+        "Our travel budget is now $750.",
+        "The invoice from Acme is $750.",
+        "Their onboarding fee is now $750.",
+        "They charge $750 for onboarding.",
+        "We are considering charging $750 for onboarding.",
+        "Our fee is now $750.",
+        "We’re increasing the current price to $750.",
+        "We’ve decided to charge $500 per month.",
+        "We've decided to bill $500.",
+        "We've decided to charge $500 for onboarding for one month.",
+        "We've decided to charge $500 for onboarding as a test.",
+        "We've decided to charge $500 for onboarding assuming approval.",
+        "We've decided on $500.",
+        "We have chosen.",
+        "We ve decided to ship on Tuesdays.",
+    ] {
+        for reason in [Decision, BusinessRule] {
+            check(reason, source, false);
+        }
+    }
+}
+
+#[test]
+fn a_proposed_correction_cannot_supply_the_missing_subject() {
+    let excerpt = "we're increasing it to $750";
+    let source = format!("Actually, {excerpt}.");
+    for reason in [BusinessRule, Decision, Requested] {
+        for text in [excerpt, "We're increasing the onboarding fee to $750."] {
+            assert!(validate_capture(reason, &source, excerpt, text).is_err());
+        }
+    }
+}
+
+#[test]
 fn requested_facts_can_drop_request_framing_and_normalize_spacing() {
     for (request, excerpt, text) in [
         (
