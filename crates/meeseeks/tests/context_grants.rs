@@ -211,3 +211,76 @@ async fn skill_access_keeps_the_original_policy_across_restart_and_retry() -> Re
     assert!(ledger.context_origin(first.id).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_removed_source_retires_only_the_affected_context_and_never_the_owner_history()
+-> Result<()> {
+    use meeseeks::ledger::LibrarySource;
+    let db = turso::Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let source = LibrarySource::Feed {
+        id: "prices".to_owned(),
+    };
+    let access = ChatAccess {
+        tools: ChatTools::Scripts,
+        management: 0,
+        context: Some(Grant {
+            version: 4,
+            capture_revision: None,
+            roster_revision: None,
+            capability_revision: Some(1),
+        }),
+    };
+    for (id, agent) in [
+        (1i64, Agent::Sales),
+        (2, Agent::Sales),
+        (3, Agent::Chad),
+        (4, Agent::Sales),
+        (5, Agent::Sales),
+    ] {
+        let job = ledger
+            .accept_with_access(
+                agent,
+                &format!("source-{id}"),
+                "Compare prices",
+                None,
+                &access,
+            )
+            .await?;
+        assert_eq!(job.id, id);
+        assert!(ledger.bind_source(id, &source).await.is_err());
+        if id == 5 {
+            break;
+        }
+        ledger.claim_for(agent).await?;
+        if id >= 2 {
+            ledger.bind_source(id, &source).await?;
+        }
+        ledger.finish(id, "complete", "Private comparison").await?;
+        assert!(ledger.bind_source(id, &source).await.is_err());
+    }
+    drop(ledger);
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    assert_eq!(ledger.library_sources().await?.len(), 2);
+    ledger.detach_library(Agent::Sales).await?;
+    ledger.detach_library(Agent::Sales).await?;
+    assert_eq!(ledger.context_revision(Agent::Sales).await?, 1);
+    assert_eq!(ledger.context_revision(Agent::Chad).await?, 0);
+    assert_eq!(
+        ledger.library_sources().await?.get(&Agent::Chad),
+        Some(&vec![source])
+    );
+    ledger.claim_for(Agent::Sales).await?;
+    ledger.finish(5, "complete", "New chat").await?;
+    for (id, agent, visible) in [
+        (1, Agent::Sales, true),
+        (2, Agent::Sales, false),
+        (3, Agent::Chad, true),
+        (4, Agent::Sales, false),
+        (5, Agent::Sales, true),
+    ] {
+        assert_eq!(!ledger.history_job(agent, 6, id).await?.is_empty(), visible);
+        assert_eq!(ledger.get(id).await?.unwrap().status, "complete");
+    }
+    Ok(())
+}

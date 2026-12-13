@@ -10,6 +10,8 @@ pub use access::ChatAccess;
 mod archive;
 pub mod delegation;
 mod history;
+mod sources;
+pub use sources::LibrarySource;
 mod reactions;
 mod reminders;
 pub(crate) use history::withdraw_history;
@@ -165,6 +167,7 @@ impl Ledger {
         .await?;
         delegation::install(&db).await?;
         history::install(&db).await?;
+        sources::install(&db).await?;
         Ok(Self { db })
     }
 
