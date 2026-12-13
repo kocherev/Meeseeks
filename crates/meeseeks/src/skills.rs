@@ -24,6 +24,55 @@ pub enum Actor {
     Main(AgentId),
 }
 
+/// The model can select an edition and group. Only Core supplies the agent IDs.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialSkill {
+    pub id: String,
+    pub version: String,
+    pub expected_revision: i64,
+    #[serde(default = "general")]
+    pub group: String,
+}
+
+fn general() -> String {
+    "General".into()
+}
+
+impl InitialSkill {
+    pub(crate) async fn add(
+        &self,
+        db: &Connection,
+        main: AgentId,
+        request: &str,
+        agent: AgentId,
+        replay: bool,
+    ) -> Result<Receipt> {
+        if !replay {
+            let (manifest, _) = package::curated(&self.id, &self.version)?;
+            ensure!(
+                manifest.access.is_empty(),
+                "A starter skill cannot require extra access."
+            );
+        }
+        let add = Action::Add {
+            agent,
+            id: self.id.clone(),
+            version: self.version.clone(),
+            group: self.group.clone(),
+        };
+        record(
+            db,
+            Actor::Main(main),
+            request,
+            self.expected_revision,
+            Change::Manage(&add),
+            Some(replay),
+        )
+        .await
+    }
+}
+
 /// The short, scoped view for a context menu or the model.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Entry {
@@ -84,54 +133,67 @@ impl Library {
         expected: i64,
         change: Change<'_>,
     ) -> Result<Receipt> {
-        ensure!(
-            package::label(request, 128) && expected >= 0,
-            "Provide a request ID and current library revision."
-        );
-        let request = fingerprint(request);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let result = async {
-            let actor = store::authorize(&tx, actor).await?;
-            let digest = fingerprint(&serde_json::to_string(&(actor, expected, &change))?);
-            if let Some(receipt) = store::replay(&tx, &request, &digest).await? {
-                return Ok(receipt);
-            }
-            ensure!(
-                store::revision(&tx).await? == expected,
-                "The skill library changed. Check the current revision."
-            );
-            let revision = expected
-                .checked_add(1)
-                .context("Skill library revision limit reached.")?;
-            let (action, manifest, assignment) = change.apply(&tx).await?;
-            let receipt = Receipt {
-                revision,
-                actor,
-                action: action.into(),
-                agent: assignment.as_ref().map(|a| a.agent),
-                id: manifest.id,
-                version: manifest.version,
-                digest: manifest.digest,
-                enabled: assignment
-                    .as_ref()
-                    .filter(|_| action != "remove")
-                    .map(|a| a.enabled),
-                group: assignment.map(|a| a.group),
-                at_ms: jiff::Timestamp::now().as_millisecond(),
-            };
-            tx.execute(
-                "INSERT INTO skill_changes(revision,request,digest,receipt) VALUES(?1,?2,?3,?4)",
-                (revision, request, digest, serde_json::to_string(&receipt)?),
-            )
-            .await?;
-            Ok(receipt)
-        }
-        .await;
+        let result = record(&tx, actor, request, expected, change, None).await;
         store::finish(tx, result).await
     }
+}
+
+async fn record(
+    db: &Connection,
+    actor: Actor,
+    request: &str,
+    expected: i64,
+    change: Change<'_>,
+    roster_replay: Option<bool>,
+) -> Result<Receipt> {
+    ensure!(
+        package::label(request, 128) && expected >= 0,
+        "Provide a request ID and current library revision."
+    );
+    let request = fingerprint(request);
+    let actor = store::authorize(db, actor).await?;
+    let digest = fingerprint(&serde_json::to_string(&(actor, expected, &change))?);
+    let saved = store::replay(db, &request, &digest).await?;
+    ensure!(
+        roster_replay.is_none_or(|replay| saved.is_some() == replay),
+        "The skill and agent receipts do not match."
+    );
+    if let Some(receipt) = saved {
+        return Ok(receipt);
+    }
+    ensure!(
+        store::revision(db).await? == expected,
+        "The skill library changed. Check the current revision."
+    );
+    let revision = expected
+        .checked_add(1)
+        .context("Skill library revision limit reached.")?;
+    let (action, manifest, assignment) = change.apply(db).await?;
+    let receipt = Receipt {
+        revision,
+        actor,
+        action: action.into(),
+        agent: assignment.as_ref().map(|a| a.agent),
+        id: manifest.id,
+        version: manifest.version,
+        digest: manifest.digest,
+        enabled: assignment
+            .as_ref()
+            .filter(|_| action != "remove")
+            .map(|a| a.enabled),
+        group: assignment.map(|a| a.group),
+        at_ms: jiff::Timestamp::now().as_millisecond(),
+    };
+    db.execute(
+        "INSERT INTO skill_changes(revision,request,digest,receipt) VALUES(?1,?2,?3,?4)",
+        (revision, request, digest, serde_json::to_string(&receipt)?),
+    )
+    .await?;
+    Ok(receipt)
 }
 
 impl Change<'_> {
