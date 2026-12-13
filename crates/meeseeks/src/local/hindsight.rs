@@ -1,5 +1,6 @@
 //! Optional index of approved notes. Core resolves each hit against local scope and revocation.
 use anyhow::{Result, anyhow, ensure};
+use meeseeks::memory::MAX_DOCUMENT_TAGS;
 use meeseeks_device::read_private;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::Deserialize;
@@ -9,6 +10,7 @@ use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path, time::Dur
 pub(super) mod gate;
 
 const RESPONSE_LIMIT: usize = 64 * 1024;
+const DOCUMENTS_HEADER: &str = "x-meeseeks-documents";
 // A private gate checks the exact Core payload, including on older installations.
 const GATE_BUDGET: usize = 256;
 // Hindsight can rank many superseded IDs before the current revision. This only
@@ -29,12 +31,17 @@ pub struct Client {
     http: reqwest::Client,
     origin: String,
     pub destination: String,
-    recall_budget: usize,
+    via_gate: bool,
     pub chat_queries: bool,
 }
 
 fn uuid(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
+}
+
+fn valid_tags(tags: &[String]) -> bool {
+    let mut seen = HashSet::new();
+    tags.len() <= MAX_DOCUMENT_TAGS && tags.iter().all(|id| uuid(id) && seen.insert(id))
 }
 
 fn valid_bank(bank: &str) -> bool {
@@ -141,11 +148,7 @@ impl Client {
         Ok(Self {
             http,
             destination,
-            recall_budget: if config.url.starts_with("unix://") {
-                GATE_BUDGET
-            } else {
-                RANKING_BUDGET
-            },
+            via_gate: config.url.starts_with("unix://"),
             origin: origin.to_owned(),
             chat_queries: config.chat_queries,
         })
@@ -156,16 +159,20 @@ impl Client {
         bank: &str,
         suffix: &str,
         payload: Value,
+        tags: &[String],
         timeout: Duration,
     ) -> Result<Value> {
         ensure!(valid_bank(bank), "Invalid memory bank.");
         let url = format!("{}/v1/default/banks/{bank}/memories{suffix}", self.origin);
         // reqwest errors may include the full URL. Never return the transport error or body.
-        let mut response = self
-            .http
-            .post(url)
-            .timeout(timeout)
-            .json(&payload)
+        let mut request = self.http.post(url).timeout(timeout).json(&payload);
+        if self.via_gate && !tags.is_empty() {
+            // Older gates ignore this header and require the original request body.
+            let mut ids = HeaderValue::from_str(&tags.join(","))?;
+            ids.set_sensitive(true);
+            request = request.header(DOCUMENTS_HEADER, ids);
+        }
+        let mut response = request
             .send()
             .await
             .map_err(|_| anyhow!("Hindsight request failed."))?;
@@ -188,11 +195,15 @@ impl Client {
         serde_json::from_slice(&body).map_err(|_| anyhow!("Invalid Hindsight response."))
     }
 
-    pub async fn index(&self, bank: &str, document: &str, text: &str) -> Result<()> {
+    /// Only a matching gate receipt confirms that the upstream write included the tag.
+    pub async fn index(&self, bank: &str, document: &str, text: &str) -> Result<bool> {
         ensure!(uuid(document) && bounded(text), "Invalid approved memory.");
-        let payload = index_payload(document, text);
+        let mut payload = index_payload(document, text);
+        if !self.via_gate {
+            payload["items"][0]["tags"] = json!([document]);
+        }
         let ack = self
-            .post(bank, "", payload, Duration::from_secs(20))
+            .post(bank, "", payload, &[], Duration::from_secs(20))
             .await?;
         ensure!(
             ack["success"] == true
@@ -201,14 +212,26 @@ impl Client {
                 && ack["async"] == false,
             "Hindsight did not confirm the memory."
         );
-        Ok(())
+        Ok(!self.via_gate || ack["tagged_document"] == document)
     }
 
-    pub async fn recall(&self, bank: &str, query: &str) -> Result<Vec<String>> {
+    pub async fn recall(&self, bank: &str, query: &str, tags: &[String]) -> Result<Vec<String>> {
         ensure!(bounded(query), "Invalid memory query.");
-        let payload = recall_payload(query, self.recall_budget);
+        ensure!(valid_tags(tags), "Invalid document list.");
+        let mut payload = recall_payload(
+            query,
+            if self.via_gate {
+                GATE_BUDGET
+            } else {
+                RANKING_BUDGET
+            },
+        );
+        if !self.via_gate && !tags.is_empty() {
+            payload["tags"] = json!(tags);
+            payload["tags_match"] = json!("any_strict");
+        }
         let page = self
-            .post(bank, "/recall", payload, Duration::from_secs(1))
+            .post(bank, "/recall", payload, tags, Duration::from_secs(1))
             .await?;
         ensure!(
             page.get("bank_id").is_none_or(|id| id == bank),
@@ -226,7 +249,7 @@ impl Client {
             match hit.get("document_id") {
                 None | Some(Value::Null) => continue,
                 Some(Value::String(id)) if uuid(id) => {
-                    if seen.insert(id) {
+                    if seen.insert(id) && (tags.is_empty() || tags.contains(id)) {
                         ids.push(id.clone());
                     }
                 }
@@ -327,7 +350,7 @@ mod tests {
             Json(json!({"results":[{"document_id":DOC}]}))
         }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        assert_eq!(client.recall(BANK, "Explicit").await?, [DOC]);
+        assert_eq!(client.recall(BANK, "Explicit", &[]).await?, [DOC]);
         server.abort();
 
         let open = |url: &str, token: &str| -> Result<Client> {
@@ -359,14 +382,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_matching_gate_receipt_enables_strict_queries() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let socket = dir.path().join("memory.sock");
+        let profile = dir.path().join("profile");
+        fs::create_dir(&profile)?;
+        let file = dir.path().join("settings.json");
+        meeseeks_device::save_private(
+            &file,
+            &json!({"url":format!("unix://{}",socket.display())}),
+        )?;
+        let client = Client::open(&file, &profile)?;
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        const OTHER: &str = "ef1ecf9b-b359-4e98-973d-a41c71e18621";
+        async fn reply(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
+            if let Some(text) = body["items"][0]["content"].as_str() {
+                assert!(!headers.contains_key(DOCUMENTS_HEADER));
+                assert_eq!(body, index_payload(DOC, text));
+                let mut ack = json!({"success":true,"bank_id":BANK,"items_count":1,"async":false});
+                match text {
+                    "supported" => ack["tagged_document"] = json!(DOC),
+                    "mismatch" => ack["tagged_document"] = json!(OTHER),
+                    _ => (),
+                }
+                return Json(ack);
+            }
+            assert_eq!(body, recall_payload("Explicit", 256));
+            assert_eq!(headers["x-meeseeks-documents"], DOC);
+            // A rolled-back gate ignores the header and returns both IDs.
+            Json(json!({"results":[{"document_id":OTHER},{"document_id":DOC}]}))
+        }
+        let app = Router::new().fallback(post(reply));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert!(!client.index(BANK, DOC, "legacy").await?);
+        assert!(!client.index(BANK, DOC, "mismatch").await?);
+        assert!(client.index(BANK, DOC, "supported").await?);
+        assert_eq!(
+            client.recall(BANK, "Explicit", &[DOC.to_owned()]).await?,
+            [DOC]
+        );
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn only_an_approved_note_and_an_explicit_query_cross_the_wire() -> Result<()> {
         async fn handle(uri: Uri, headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
             assert_eq!(headers[AUTHORIZATION], "Bearer fixture-only");
+            assert!(!headers.contains_key(DOCUMENTS_HEADER));
             let base = format!("/v1/default/banks/{BANK}/memories");
             if uri.path() == base {
                 assert_eq!(
                     body,
-                    json!({"items":[{"content":"Approved","document_id":DOC,"update_mode":"replace"}],"async":false})
+                    json!({"items":[{"content":"Approved","document_id":DOC,"update_mode":"replace","tags":[DOC]}],"async":false})
                 );
                 Json(
                     json!({"bank_id":BANK,"success":true,"items_count":1,"async":false,"usage":null}),
@@ -375,7 +443,7 @@ mod tests {
                 assert_eq!(uri.path(), format!("{base}/recall"));
                 assert_eq!(
                     body,
-                    json!({"query":"Explicit","budget":"low","max_tokens":1024,"trace":false,"include":{"entities":null}})
+                    json!({"query":"Explicit","budget":"low","max_tokens":1024,"trace":false,"include":{"entities":null},"tags":[DOC],"tags_match":"any_strict"})
                 );
                 Json(
                     json!({"results":[{"document_id":DOC,"text":"Remote prose"},{"document_id":null},{"document_id":DOC}]}),
@@ -383,16 +451,19 @@ mod tests {
             }
         }
         let client = fake(Router::new().fallback(post(handle))).await?;
-        client.index(BANK, DOC, "Approved").await?;
-        assert_eq!(client.recall(BANK, "Explicit").await?, [DOC]);
+        assert!(client.index(BANK, DOC, "Approved").await?);
+        assert_eq!(
+            client.recall(BANK, "Explicit", &[DOC.to_owned()]).await?,
+            [DOC]
+        );
         assert!(client.index(BANK, "../x", "Approved").await.is_err());
         assert!(
             client
-                .recall(&format!("{BANK}/.."), "Explicit")
+                .recall(&format!("{BANK}/.."), "Explicit", &[])
                 .await
                 .is_err()
         );
-        assert!(client.recall(BANK, &"é".repeat(257)).await.is_err());
+        assert!(client.recall(BANK, &"é".repeat(257), &[]).await.is_err());
         Ok(())
     }
 
@@ -406,7 +477,7 @@ mod tests {
             Json(json!({"results":hits}))
         })))
         .await?;
-        let ids = client.recall(BANK, "Explicit").await?;
+        let ids = client.recall(BANK, "Explicit", &[]).await?;
         assert_eq!(ids.last().map(String::as_str), Some(DOC));
         Ok(())
     }
@@ -459,7 +530,8 @@ mod tests {
             "timeout",
         ] {
             let result =
-                tokio::time::timeout(Duration::from_secs(2), client.recall(BANK, query)).await?;
+                tokio::time::timeout(Duration::from_secs(2), client.recall(BANK, query, &[]))
+                    .await?;
             let error = format!("{:?}", result.unwrap_err());
             for private in [
                 BANK,

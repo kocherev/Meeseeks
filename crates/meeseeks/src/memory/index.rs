@@ -3,11 +3,22 @@ use super::{Agent, Note, Notebook, decode, history, valid_scope};
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 
+/// A full list of UUIDs and a 512-byte escaped query fit in one private gate request.
+pub const MAX_DOCUMENT_TAGS: usize = 64;
+
 pub struct Publication {
     pub bank: String,
     pub document: String,
     pub text: String,
     pub indexed: bool,
+    pub tagged: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SearchBank {
+    pub id: String,
+    /// An empty list keeps legacy ranking. Never send a partial list.
+    pub tags: Vec<String>,
 }
 
 #[derive(Default)]
@@ -82,9 +93,10 @@ impl Notebook {
             .await?;
             let row = tx
                 .query(
-                    "SELECT b.bank,i.confirmed FROM approved_notes n
+                    "SELECT b.bank,i.confirmed,t.document IS NOT NULL FROM approved_notes n
              JOIN memory_banks b ON b.scope=n.scope
              JOIN note_index i ON n.document=i.document AND i.bank=b.bank
+             LEFT JOIN tagged_documents t ON t.document=i.document AND t.bank=i.bank
              WHERE n.document=?1 AND b.destination=?2",
                     (note.id.as_str(), destination),
                 )
@@ -99,53 +111,88 @@ impl Notebook {
                 document: note.id,
                 text,
                 indexed,
+                tagged: row.get::<i64>(2)? == 1,
             })
         })
         .await
     }
 
     pub async fn confirm_index(&mut self, item: &Publication) -> Result<()> {
-        let changed = self
-            .db
-            .execute(
-                "UPDATE note_index SET confirmed=1 WHERE document=?1 AND bank=?2
-             AND EXISTS (SELECT 1 FROM approved_notes n JOIN memory_banks b ON n.scope=b.scope
-                         WHERE n.document=?1 AND b.bank=?2 AND n.body=?3)",
-                (
-                    item.document.as_str(),
-                    item.bank.as_str(),
-                    item.text.as_str(),
-                ),
-            )
-            .await?;
-        ensure!(
-            changed == 1,
-            "The note changed during indexing. The earlier version may remain in Hindsight."
-        );
-        Ok(())
+        history::write(&mut self.db, async |tx| {
+            let changed = tx
+                .execute(
+                    "UPDATE note_index SET confirmed=1 WHERE document=?1 AND bank=?2
+                 AND EXISTS (SELECT 1 FROM approved_notes n JOIN memory_banks b ON n.scope=b.scope
+                             WHERE n.document=?1 AND b.bank=?2 AND n.body=?3)",
+                    (
+                        item.document.as_str(),
+                        item.bank.as_str(),
+                        item.text.as_str(),
+                    ),
+                )
+                .await?;
+            ensure!(
+                changed == 1,
+                "The note changed during indexing. The earlier version may remain in Hindsight."
+            );
+            // An older gate can acknowledge the same document without supporting tags.
+            let sql = if item.tagged {
+                "INSERT OR IGNORE INTO tagged_documents(document,bank) VALUES(?1,?2)"
+            } else {
+                "DELETE FROM tagged_documents WHERE document=?1 AND bank=?2"
+            };
+            tx.execute(sql, (item.document.as_str(), item.bank.as_str()))
+                .await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn banks(&self, agent: Agent, destination: &str) -> Result<[Option<String>; 2]> {
+        Ok(self
+            .search_banks(agent, destination)
+            .await?
+            .map(|bank| bank.map(|b| b.id)))
+    }
+
+    pub async fn search_banks(
+        &self,
+        agent: Agent,
+        destination: &str,
+    ) -> Result<[Option<SearchBank>; 2]> {
         let mut banks = [None, None];
-        let mut rows = self
-            .db
-            .query(
-                "SELECT b.scope,b.bank FROM memory_banks b
-             WHERE b.scope IN (?1,'company') AND b.destination=?2 AND EXISTS (
-               SELECT 1 FROM approved_notes n JOIN note_index i ON n.document=i.document
-               WHERE n.scope=b.scope AND n.body IS NOT NULL AND i.confirmed=1 AND i.bank=b.bank
-                 AND (n.scope=?1 OR (NOT EXISTS (
-                   SELECT 1 FROM approved_notes a
-                   WHERE a.scope=?1 AND a.name=n.name AND a.body IS NOT NULL)
-                   AND NOT EXISTS (
-                     SELECT 1 FROM note_shares s WHERE s.recipient=?1 AND s.name=n.name)))
-             )",
-                (agent.id(), destination),
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            let company = row.get::<String>(0)? == "company";
-            banks[usize::from(company)] = Some(row.get(1)?);
+        for (slot, scope) in banks.iter_mut().zip([agent.id(), "company"]) {
+            let mut rows = self
+                .db
+                .query(
+                    "SELECT b.bank,n.document,t.document IS NOT NULL FROM memory_banks b
+                 JOIN approved_notes n ON n.scope=b.scope
+                 JOIN note_index i ON i.document=n.document AND i.bank=b.bank
+                 LEFT JOIN tagged_documents t ON t.document=i.document AND t.bank=i.bank
+                 WHERE b.scope=?3 AND b.destination=?2 AND n.body IS NOT NULL AND i.confirmed=1
+                   AND (n.scope=?1 OR (NOT EXISTS (
+                     SELECT 1 FROM approved_notes a
+                     WHERE a.scope=?1 AND a.name=n.name AND a.body IS NOT NULL)
+                     AND NOT EXISTS (
+                       SELECT 1 FROM note_shares s WHERE s.recipient=?1 AND s.name=n.name)))
+                 LIMIT ?4",
+                    (agent.id(), destination, scope, MAX_DOCUMENT_TAGS as i64 + 1),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let bank = match slot {
+                    Some(bank) => bank,
+                    None => slot.insert(SearchBank {
+                        id: row.get(0)?,
+                        tags: Vec::new(),
+                    }),
+                };
+                if bank.tags.len() == MAX_DOCUMENT_TAGS || row.get::<i64>(2)? == 0 {
+                    bank.tags.clear();
+                    break;
+                }
+                bank.tags.push(row.get(1)?);
+            }
         }
         Ok(banks)
     }

@@ -1,6 +1,6 @@
 //! Indexing is owner-only. HTTP waits must never hold the service lock.
 use super::*;
-use meeseeks::memory::{Hits, Note};
+use meeseeks::memory::{Hits, Note, SearchBank};
 use meeseeks_device::recall::{self, question, valid_question};
 use std::borrow::Cow;
 
@@ -148,7 +148,7 @@ impl Service {
             .indexing
             .try_lock()
             .context("An index request is still in progress. Check it before trying again.")?;
-        let item = {
+        let mut item = {
             let mut store = self.store.lock().await;
             ensure!(store.stopping.is_none(), "Service is stopping.");
             store.memory_scope(scope)?;
@@ -158,8 +158,12 @@ impl Service {
                 .await?
         };
         if !item.indexed {
-            client.index(&item.bank,&item.document,&item.text).await
-                .context("Hindsight did not confirm the note. Check the index before retrying the same version.")?;
+            item.tagged = client
+                .index(&item.bank, &item.document, &item.text)
+                .await
+                .context(
+                    "Hindsight did not confirm the note. Check the index before retrying the same version.",
+                )?;
             let mut store = self.store.lock().await;
             store.memory_scope(scope)?;
             store.notes.confirm_index(&item).await?;
@@ -193,14 +197,14 @@ impl Service {
             {
                 return Ok(result);
             }
-            store.notes.banks(agent, &client.destination).await?
+            store.notes.search_banks(agent, &client.destination).await?
         };
         if own.is_none() && shared.is_none() {
             return Ok(result);
         }
-        let search = |bank: Option<String>| async move {
+        let search = |bank: Option<SearchBank>| async move {
             if let Some(bank) = bank {
-                client.recall(&bank, query).await
+                client.recall(&bank.id, query, &bank.tags).await
             } else {
                 Ok(Vec::new())
             }

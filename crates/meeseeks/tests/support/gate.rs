@@ -60,6 +60,7 @@ pub(super) async fn check() {
     let app = Router::new()
         .fallback(post(|headers: HeaderMap, state, uri, body| async move {
             assert!(!headers.contains_key("x-caller"));
+            assert!(!headers.contains_key("x-meeseeks-documents"));
             if headers["authorization"] != "Bearer fixture-only" {
                 return (StatusCode::UNAUTHORIZED, "private upstream error").into_response();
             }
@@ -79,9 +80,32 @@ pub(super) async fn check() {
     let query = json!({"query":"Explicit","budget":"low","max_tokens":256,"trace":false,"include":{"entities":null}});
     let write = post_request(&path, &note);
     let search = post_request(&format!("{path}/recall"), &query);
+    let with_tags = |request: &str, ids: &str| {
+        request.replace(
+            "Host: caller",
+            &format!("Host: caller\r\nX-Meeseeks-Documents: {ids}"),
+        )
+    };
+    for malformed in [
+        String::new(),
+        DOC.to_uppercase(),
+        format!("{DOC},"),
+        format!("{DOC}, {DOC}"),
+        format!("{DOC},not-an-id"),
+        format!("{DOC},{DOC}"),
+        format!("{DOC}\r\nX-Meeseeks-Documents: {DOC}"),
+        (1..=65)
+            .map(|i| format!("6655c4c3-aead-4666-9aa5-a4c22886{i:04}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    ] {
+        send(&file, &with_tags(&search, &malformed), 400).await;
+    }
+    send(&file, &with_tags(&write, DOC), 400).await;
+    assert!(index.calls.lock().unwrap().is_empty());
     assert_eq!(
         send(&file, &format!("{write}{write}"), 200).await,
-        json!({"bank_id":BANK,"success":true,"items_count":1,"async":false})
+        json!({"bank_id":BANK,"success":true,"items_count":1,"async":false,"tagged_document":DOC})
     );
     assert_eq!(
         send(&file, &search, 200).await,
@@ -91,10 +115,38 @@ pub(super) async fn check() {
     // past older versions while still returning only IDs.
     let mut upstream = query.clone();
     upstream["max_tokens"] = json!(1024);
+    let mut indexed = note.clone();
+    indexed["items"][0]["tags"] = json!([DOC]);
     assert_eq!(
         *index.calls.lock().unwrap(),
-        [(BANK.to_owned(), note.clone()), (BANK.to_owned(), upstream)]
+        [
+            (BANK.to_owned(), indexed),
+            (BANK.to_owned(), upstream.clone())
+        ]
     );
+    assert_eq!(
+        send(&file, &with_tags(&search, DOC), 200).await,
+        json!({"results":[{"document_id":DOC}]})
+    );
+    upstream["tags"] = json!([DOC]);
+    upstream["tags_match"] = json!("any_strict");
+    assert_eq!(index.calls.lock().unwrap().last().unwrap().1, upstream);
+    let full = (1..=64)
+        .map(|i| format!("6655c4c3-aead-4666-9aa5-a4c22886{i:04}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut longest = query.clone();
+    longest["query"] = json!("\"".repeat(512));
+    let request = post_request(&format!("{path}/recall"), &longest);
+    assert_eq!(
+        send(&file, &with_tags(&request, &full), 200).await,
+        json!({"results":[]})
+    );
+    let padded = post_request(
+        &format!("{path}/recall"),
+        format!("{}{longest}", " ".repeat(800)),
+    );
+    send(&file, &with_tags(&padded, &full), 400).await;
 
     send(&file, &write.replace("-sales", "-chad"), 403).await;
     let mut invalid = note.clone();
@@ -144,6 +196,9 @@ pub(super) async fn check() {
     fs::write(&file, config.to_string()).unwrap();
     fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
     send(&file, &search, 503).await;
-    assert_eq!(index.calls.lock().unwrap().len(), 2);
+    let calls = index.calls.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[3].1["tags"].as_array().unwrap().len(), 64);
+    assert_eq!(calls[3].1["tags_match"], "any_strict");
     server.abort();
 }
