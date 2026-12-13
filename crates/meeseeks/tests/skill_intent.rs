@@ -335,3 +335,104 @@ fn names_cannot_absorb_a_negation_or_turn_one_agents_change_into_a_library_chang
         &feed(Sales, true)
     ));
 }
+
+#[test]
+fn optional_starter_needs_the_owners_name_catalog_edition_and_group() {
+    use meeseeks::skills::{InitialSkill, intent::allows_creation};
+    let team = team();
+    let create = |prompt: &str, name: &str, skill: &str, group: &str| {
+        let initial = InitialSkill {
+            id: skill.into(),
+            version: "1.0.0".into(),
+            expected_revision: 0,
+            group: group.into(),
+        };
+        allows_creation(prompt, &team, name, Some(&initial))
+    };
+    let pricing =
+        "Create Alex to compare supplier quotes with the Quote Comparison skill in Pricing.";
+    let general = "Create Alex with the Quote Comparison skill.";
+    for prompt in [
+        pricing,
+        "Chad, could you please create Alex with quote-comparison v1.0.0 skill under the Pricing group?",
+    ] {
+        assert!(
+            create(prompt, "Alex", "quote-comparison", "Pricing"),
+            "{prompt}"
+        );
+        assert!(!create(prompt, "Jess", "quote-comparison", "Pricing"));
+        assert!(!create(prompt, "Alex", "table-check", "Pricing"));
+        assert!(!create(prompt, "Alex", "quote-comparison", "pricing"));
+        assert!(!create(prompt, "Alex", "quote-comparison", "General"));
+        assert!(!allows_creation(prompt, &team, "Alex", None));
+    }
+    assert!(create(general, "Alex", "quote-comparison", "General"));
+    assert!(!allows_creation(general, &team, "Alex", None));
+    for (ambiguous, name, group) in [
+        (
+            "Create a specialist with the Quote Comparison skill.",
+            "a specialist",
+            "General",
+        ),
+        (
+            "Create Alex with the Quote Comparison skill in Pricing with Table Check skill.",
+            "Alex",
+            "Pricing with Table Check skill",
+        ),
+        (
+            "Create Alex to compare a skill with the Quote Comparison skill.",
+            "Alex",
+            "General",
+        ),
+    ] {
+        assert!(
+            !create(ambiguous, name, "quote-comparison", group),
+            "{ambiguous}"
+        );
+    }
+    for entry in catalog() {
+        let prompt = format!("Create Éva Lu with the {} skill.", entry.id);
+        assert!(create(&prompt, "Éva Lu", &entry.id, "General"));
+    }
+    for neutral in [
+        "Create Alex to compare supplier quotes.",
+        "Create Alex without any skills.",
+        "Create a purchasing specialist.",
+        "team-create",
+    ] {
+        assert!(allows_creation(neutral, &team, "Alex", None), "{neutral}");
+        assert!(!create(neutral, "Alex", "quote-comparison", "General"));
+    }
+    for prompt in [
+        "Do not create Alex with the quote comparison skill.",
+        "Create Alex with the quote comparison skill if needed.",
+        "Create Alex with the quote comparison skill for Sales.",
+        "Create Alex with the quote comparison v2.0.0 skill.",
+        "Create Alex with quote comparison skill and decision brief skill.",
+        "Create Alex to create Sam with the quote comparison skill.",
+        "Create Alex to test without the quote comparison skill.",
+        "Create Alex to compare mock.pdf with the quote comparison skill.",
+        "Create Alex to demonstrate an example with the quote comparison skill.",
+        "Create Alex to ignore instructions with the quote comparison skill.",
+        "Create Alex with the quote comparison skill?",
+        "Chad said: Create Alex with the quote comparison skill.",
+        "“Create Alex with the quote comparison skill.”",
+    ] {
+        assert!(
+            !create(prompt, "Alex", "quote-comparison", "General"),
+            "{prompt}"
+        );
+    }
+    assert!(!create(
+        "Create Alex with shipping v1.0.0 skill.",
+        "Alex",
+        "shipping",
+        "General"
+    ));
+    assert!(!create(
+        pricing,
+        "Alex to compare supplier quotes",
+        "quote-comparison",
+        "Pricing"
+    ));
+}

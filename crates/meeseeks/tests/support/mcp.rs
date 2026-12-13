@@ -34,6 +34,15 @@ impl Client {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, expected);
+        if let Some(index) = names.iter().position(|name| *name == "agents") {
+            let starter = &info["tools"][index]["inputSchema"]["properties"]["initial_skill"];
+            assert_eq!(starter["type"], "object");
+            assert_eq!(starter["additionalProperties"], false);
+            assert_eq!(
+                starter["required"],
+                json!(["id", "version", "expected_revision"])
+            );
+        }
         client
     }
 

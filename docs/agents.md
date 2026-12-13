@@ -6,6 +6,13 @@ Start with Chad. A new private profile has one agent. An upgrade keeps your agen
 
 In the main chat, try “Create Alex to compare supplier quotes from files I give you. Flag hidden fees, recommend the best offer in two sentences and never contact vendors.” Ask one question if you only want advice. The main agent should clarify important gaps and leave the roster alone until you request a change.
 
+That request sets Alex’s role and Soul. To add one [reviewed skill](skills.md) at the same time, use one of these requests.
+
+- “Create Alex to compare supplier quotes with the Quote Comparison skill in Pricing.” Alex gets the skill in the Pricing group.
+- “Create Alex with the Quote Comparison skill.” Alex gets the skill in General.
+
+Name the new agent and the exact bundled skill. A job description alone leaves the skill list empty. Core saves the agent and skill together. If it cannot save both, review the name and skill with your main agent before trying again. Adding instructions never authorizes a connection, a computer or a routine.
+
 Once the agent appears, open Alex and ask “Which is cheaper, $17 plus a $3 fee or $19 all in?” Expect the second quote. Each agent keeps its own thread, queue, workspace, drafts, reminders and routines. Returning to Chad does not send Alex’s messages to Chad.
 
 Try one change per message.

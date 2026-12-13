@@ -10,6 +10,8 @@ A skill is a set of reviewed instructions. Each edition has a source, ID, exact 
 
 ## Ask your main agent
 
+For a new agent, try “Create Alex to compare supplier quotes with the Quote Comparison skill in Pricing.” Or say “Create Alex with the Quote Comparison skill.” Omitting the group selects General. Name one new agent and one bundled skill with no access requirements. A role alone creates no assignment. Add other skills in separate messages after the agent appears.
+
 Try one change per message. For a new profile, create Sales first. Use the exact displayed agent name. These examples refer to a built-in edition.
 
 - “Install the quote-comparison skill for Sales in the Pricing group.”
@@ -41,6 +43,8 @@ Read the receipt or list again before the next change. Give each new decision a 
 
 ## Library rules
 
+- To create an agent with a skill, the main agent reads `agents list` and `library catalog`, then makes one `agents` call with action `create`. The outer `expected_revision` comes from the roster. For the Pricing example the additional field is `"initial_skill":{"id":"quote-comparison","version":"1.0.0","expected_revision":0,"group":"Pricing"}` if the catalog reports revision 0. The nested revision always comes from the skill library. Core selects the new agent ID.
+- The owner must name the agent and skill in a fresh message with current roster and library access. Saving the change ends that message’s library access. An identical retry in the same active turn can recover both receipts without repeating the assignment. If the request fails, ask before changing it. Never drop the requested skill to make creation succeed. Older clients can still create an agent with a role and Soul alone.
 - The current main agent and the owner can inspect and manage the library. Core authenticates the actor independently. Only an operator can admit a new source.
 - Install a catalog edition once. Add installs and assigns it in one transaction. Assign selects an installed edition for one agent. Changing the group or edition preserves a disabled switch. To roll back, assign a previous edition.
 - Removing a skill from one agent preserves the other assignments. Uninstall requires zero assignments, including disabled ones. This removes the instruction body. The source and digest remain reserved to prevent replacement under the same name.

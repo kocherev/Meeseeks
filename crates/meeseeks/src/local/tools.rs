@@ -127,6 +127,16 @@ fn agents() -> Tool {
             "name":{"type":"string","maxLength":32,"description":"Unique display name. Required for create."},
             "role":{"type":"string","maxLength":64,"description":"Short responsibility. Required for create."},
             "soul":{"type":"string","description":"Full editable Markdown guidance for create and set_soul, up to 8192 UTF-8 bytes."},
+            "initial_skill":{
+                "type":"object","required":["id","version","expected_revision"],"additionalProperties":false,
+                "description":"Create only. Include one bundled skill only if the owner explicitly names the new agent and skill. Read library catalog first. Omit for a role alone.",
+                "properties":{
+                    "id":{"type":"string","description":"Exact bundled skill ID from catalog."},
+                    "version":{"type":"string","description":"Exact catalog edition with no required access."},
+                    "expected_revision":{"type":"integer","minimum":0,"description":"Skill revision from library catalog."},
+                    "group":{"type":"string","maxLength":48,"description":"Owner's exact group spelling. Defaults to General."}
+                }
+            },
             "revision":{"type":"integer","minimum":1,"description":"Earlier Soul revision for undo_soul. Optional revision to read for soul."},
             "proposal":{"type":"integer","minimum":1,"description":"Use approve_soul only when the user sends the exact approval phrase for this proposal."}
         }

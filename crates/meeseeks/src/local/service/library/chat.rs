@@ -84,15 +84,7 @@ impl Service {
         };
         let mut store = self.store.lock().await;
         let (job, grant) = self.library_turn(&mut store, thread, turn).await?;
-        let active = store
-            .active
-            .get_mut(&job.agent)
-            .context("Inactive message.")?;
-        ensure!(
-            active.library_calls < MAX_CALLS,
-            "Library call limit reached."
-        );
-        active.library_calls += 1;
+        let active = store.library_call(job.agent)?;
         if matches!(call, Call::Read { .. } | Call::Lookup { .. }) {
             // Publish only after the grant is checked again at turn completion.
             active.withhold();
@@ -198,6 +190,16 @@ impl Service {
 }
 
 impl Store {
+    pub(in crate::local::service) fn library_call(&mut self, agent: Agent) -> Result<&mut Active> {
+        let active = self.active.get_mut(&agent).context("Inactive message.")?;
+        ensure!(
+            active.library_calls < MAX_CALLS,
+            "Library call limit reached."
+        );
+        active.library_calls += 1;
+        Ok(active)
+    }
+
     async fn manage_library(&mut self, job: &Job, call: Call) -> Result<Value> {
         let main = Some(job.agent);
         let operation = match call {

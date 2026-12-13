@@ -2,6 +2,7 @@
 mod proposal;
 mod store;
 
+use crate::skills;
 use anyhow::{Context, Result, ensure};
 use meeseeks_device::{
     AgentId, fingerprint,
@@ -14,6 +15,14 @@ use turso::{Connection, transaction::TransactionBehavior};
 
 pub struct Registry {
     db: Connection,
+}
+
+/// Bound by Core to the active main agent. Expired grants can only recover a receipt.
+#[derive(Clone, Copy)]
+pub struct Starter<'a> {
+    pub main: AgentId,
+    pub skill: &'a skills::InitialSkill,
+    pub replay_only: bool,
 }
 
 /// Choose the initial roster before creating files for the first time.
@@ -44,6 +53,21 @@ impl Registry {
         action: &Action,
         prepare: impl FnOnce(AgentId) -> Result<()>,
     ) -> Result<(Receipt, Roster)> {
+        let (receipt, roster, _) = self
+            .apply_with_starter(request, expected_revision, action, None, prepare)
+            .await?;
+        Ok((receipt, roster))
+    }
+
+    /// A starter targets only the newly generated ID. Both stores share this transaction.
+    pub async fn apply_with_starter(
+        &mut self,
+        request: &str,
+        expected_revision: i64,
+        action: &Action,
+        starter: Option<Starter<'_>>,
+        prepare: impl FnOnce(AgentId) -> Result<()>,
+    ) -> Result<(Receipt, Roster, Option<skills::Receipt>)> {
         ensure!(
             request.len() <= 128
                 && !request.trim().is_empty()
@@ -51,15 +75,46 @@ impl Registry {
             "Use a request ID of 1–128 bytes."
         );
         validate(action)?;
-        let digest = fingerprint(&serde_json::to_string(&(expected_revision, action))?);
+        let digest = fingerprint(&if let Some(start) = starter {
+            ensure!(
+                matches!(action, Action::Create { .. }),
+                "Only a new agent can receive a starter skill."
+            );
+            serde_json::to_string(&(expected_revision, action, start.main, start.skill))?
+        } else {
+            // Keep receipts from older clients byte compatible.
+            serde_json::to_string(&(expected_revision, action))?
+        });
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
         // A failed read after commit could keep serving the previous main agent.
         let result = async {
-            let receipt = apply(&tx, request, expected_revision, action, &digest, prepare).await?;
-            Ok((receipt, store::snapshot(&tx).await?))
+            let (receipt, replay) = apply(
+                &tx,
+                request,
+                expected_revision,
+                action,
+                &digest,
+                starter.is_some_and(|s| s.replay_only),
+            )
+            .await?;
+            let skill = if let Some(start) = starter {
+                Some(
+                    start
+                        .skill
+                        .add(&tx, start.main, request, receipt.agent, replay)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            let roster = store::snapshot(&tx).await?;
+            if !replay && matches!(action, Action::Create { .. } | Action::Restore { .. }) {
+                prepare(receipt.agent)?;
+            }
+            Ok((receipt, roster, skill))
         }
         .await;
         store::finish(tx, result).await
@@ -119,8 +174,8 @@ async fn apply(
     expected: i64,
     action: &Action,
     digest: &str,
-    prepare: impl FnOnce(AgentId) -> Result<()>,
-) -> Result<Receipt> {
+    replay_only: bool,
+) -> Result<(Receipt, bool)> {
     if let Some(row) = db
         .query(
             "SELECT digest,revision,agent FROM roster_receipts WHERE request=?1",
@@ -134,11 +189,18 @@ async fn apply(
             row.get::<String>(0)? == digest,
             "This request ID was used for a different change."
         );
-        return Ok(Receipt {
-            revision: row.get(1)?,
-            agent: row.get::<String>(2)?.parse()?,
-        });
+        return Ok((
+            Receipt {
+                revision: row.get(1)?,
+                agent: row.get::<String>(2)?.parse()?,
+            },
+            true,
+        ));
     }
+    ensure!(
+        !replay_only,
+        "Library access changed. Send a fresh message."
+    );
     if let Some(job) = request
         .strip_prefix("chat.")
         .and_then(|id| id.parse::<i64>().ok())
@@ -175,10 +237,7 @@ async fn apply(
         (request, digest, revision, agent.id()),
     )
     .await?;
-    if matches!(action, Action::Create { .. } | Action::Restore { .. }) {
-        prepare(agent)?;
-    }
-    Ok(Receipt { revision, agent })
+    Ok((Receipt { revision, agent }, false))
 }
 
 fn available(roster: &Roster, id: AgentId, name: &str) -> Result<()> {
