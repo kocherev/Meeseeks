@@ -370,6 +370,21 @@ fn switching_agents_keeps_drafts_attachments_receipts_and_alerts_in_the_right_ch
         )
         .await
         .unwrap();
+        db.apply(vec![Change {
+            hidden: true,
+            seq: 202,
+            job: Job {
+                id: 202,
+                agent: Agent::Sales,
+                request: "reminder:task:1:1:202".into(),
+                prompt: "Check totals".into(),
+                output: "No change".into(),
+                status: "complete".into(),
+                has_image: false,
+            },
+        }])
+        .await
+        .unwrap();
     });
     let (tx, rx) = mpsc::channel();
     let mut rt = open(920., 750., 0);
@@ -424,6 +439,10 @@ fn switching_agents_keeps_drafts_attachments_receipts_and_alerts_in_the_right_ch
             route: scope.route(job),
         })
     };
+    rt.update(|s, tx| s.notification(open_alert(202), tx));
+    next(&mut rt);
+    assert_eq!(rt.state.latest.agent, Agent::Chad);
+    assert!(rt.state.reveal.is_none() && rt.state.requested_older.is_none());
     rt.update(|s, tx| s.notification(open_alert(500), tx));
     next(&mut rt);
     assert!(rt.state.reveal.is_some() && rt.state.can_send());

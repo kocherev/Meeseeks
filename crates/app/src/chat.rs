@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::help::Help;
-use crate::session::{Command, Message, Session, Snapshot};
+use crate::session::{Command, JobLocation, Message, Session, Snapshot};
 use meeseeks_device::{Agent, reminder};
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
 
@@ -216,11 +216,12 @@ impl Chat {
         }
         let first_roster = self.latest.roster.is_none() && data.roster.is_some();
         data.selected = None;
-        let located = data
+        let location = data
             .located
             .take()
-            .is_some_and(|id| self.reveal.as_ref().is_some_and(|link| link.job == id))
-            || self.requested_older.is_some();
+            .filter(|&id| self.reveal.as_ref().is_some_and(|link| link.job == id))
+            .map(|_| data.location)
+            .or_else(|| self.requested_older.map(|_| JobLocation::Found));
         let switched = self.latest.paired && data.paired && self.latest.agent != data.agent;
         if switched {
             self.change_agent(&data, tx);
@@ -229,7 +230,7 @@ impl Chat {
         let received = data.sent.is_some();
         if !first
             && !switched
-            && !located
+            && location.is_none()
             && self.page == Page::Chat
             && self.at_bottom
             && !self.offscreen
@@ -242,7 +243,7 @@ impl Chat {
             tx.instant();
         }
         self.apply(data);
-        if first_roster && !located && !switched {
+        if first_roster && location.is_none() && !switched {
             self.open_main(tx);
         }
         if let Some(staged) = self.staged.take() {
@@ -258,7 +259,7 @@ impl Chat {
                 ));
             }
         }
-        self.reveal_message(tx, located);
+        self.reveal_message(tx, location);
         if self.page == Page::Search && self.search_all && self.latest.notice.is_none() {
             self.search_history();
         } else if received && self.page == Page::Chat {
@@ -311,7 +312,7 @@ impl Chat {
         }
     }
 
-    pub fn reveal_message(&mut self, tx: &mut Tx, located: bool) {
+    pub fn reveal_message(&mut self, tx: &mut Tx, location: Option<JobLocation>) {
         let Some(link) = self.reveal.as_ref() else {
             return;
         };
@@ -319,7 +320,8 @@ impl Chat {
             return;
         }
         let id = link.job;
-        if !self.latest.accepts_alert(id, &link.route) {
+        if !self.latest.accepts_alert(id, &link.route) || location == Some(JobLocation::Unavailable)
+        {
             self.reveal = None;
             return;
         }
@@ -327,18 +329,13 @@ impl Chat {
         if let Some(job) = self.latest.jobs.iter().find(|job| job.id == Some(id)) {
             tx.scroll_center_in("thread", job.request.clone());
             self.enter_chat(tx);
-        } else if !located && self.session.is_some() {
+        } else if location.is_none() && self.session.is_some() {
             self.locate(id, tx);
-        } else if self.first_id().is_some_and(|first| id < first) && self.latest.has_more {
-            self.older();
-        } else if self
-            .latest
-            .jobs
-            .iter()
-            .any(|job| job.id.is_some_and(|n| n > id))
+        } else if location == Some(JobLocation::Found)
+            && self.first_id().is_some_and(|first| id < first)
+            && self.latest.has_more
         {
-            // Never open a different record for an expired or inaccessible alert.
-            self.reveal = None;
+            self.older();
         }
     }
 

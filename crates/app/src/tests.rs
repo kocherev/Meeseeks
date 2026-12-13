@@ -541,6 +541,41 @@ fn an_alert_tap_reveals_an_unmounted_turn_after_cold_start() {
 }
 
 #[test]
+fn a_newer_outbox_receipt_cannot_expire_a_cold_alert() {
+    let mut rt = Runtime::new(Chat::default(), view, (390., 820.), Env::new(false, 2.));
+    let mut queued = job(12);
+    queued.status = "queued".into();
+    queued.output.clear();
+    rt.update(|s, tx| {
+        s.page = Page::Roster;
+        s.notification(alert(11), tx);
+        s.update(
+            Snapshot {
+                connected: false,
+                jobs: vec![job(10), queued.clone()],
+                ..subscribed()
+            },
+            tx,
+        );
+    });
+    assert!(rt.state.page == Page::Roster);
+    assert_eq!(rt.state.reveal.as_ref().map(|link| link.job), Some(11));
+
+    rt.update(|s, tx| {
+        s.update(
+            Snapshot {
+                jobs: vec![job(10), job(11), queued],
+                ..subscribed()
+            },
+            tx,
+        )
+    });
+    settle(&mut rt);
+    assert!(rt.state.page == Page::Chat && rt.state.reveal.is_none());
+    rect(&rt, "local-11");
+}
+
+#[test]
 fn logout_requires_confirmation_and_cancel_keeps_the_chat() {
     let mut rt = open(390., 820., 1);
     for key in ["profile", "logout", "cancel-logout", "done"] {
