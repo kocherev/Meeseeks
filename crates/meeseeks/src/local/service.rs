@@ -4,7 +4,9 @@ use crate::{
     state::{Profile, State},
     turn,
 };
-use meeseeks::ledger::{ChatTools, Job, Ledger, ReminderAction, ReminderPoll, ReminderReply, Task};
+use meeseeks::ledger::{
+    ChatAccess, ChatTools, Job, Ledger, ReminderAction, ReminderPoll, ReminderReply, Task,
+};
 use meeseeks::memory::Notebook;
 use meeseeks_device::{Agent, batch};
 use serde::Deserialize;
@@ -18,6 +20,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 mod active;
+mod context;
 use active::Active;
 mod agents;
 mod gateway;
@@ -33,6 +36,7 @@ struct Store {
     workers: HashMap<Agent, Arc<Notify>>,
     ledger: Ledger,
     notes: Notebook,
+    policies: HashMap<Agent, meeseeks::memory::Capture>,
     devices: Devices,
     push: push::Outbox,
     invitations: invitations::Invitations,
@@ -160,6 +164,7 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
                 eprintln!("Check the private scripts directory. Scheduled scripts are disabled.");
                 scripts::Scripts::default()
             });
+    let notes = Notebook::open(state.db.clone()).await?;
     let service = Arc::new(Service {
         scripts,
         hindsight,
@@ -171,7 +176,8 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
         }),
         store: Mutex::new(Store {
             ledger,
-            notes: Notebook::open(state.db.clone()).await?,
+            policies: notes.policies().await?,
+            notes,
             devices,
             push,
             invitations: invitations::Invitations::open(state.db.clone()).await?,
@@ -287,6 +293,7 @@ impl Service {
                             | Request::Roster
                             | Request::RosterEdit { .. }
                             | Request::AgentSoul { .. }
+                            | Request::MemoryOwner { .. }
                             | Request::React(_)
                             | Request::Cancel { .. }
                             | Request::Push { .. }
@@ -297,6 +304,19 @@ impl Service {
                     ) && store.devices.active(id).await?,
                     gateway::Denied
                 );
+                if matches!(
+                    request,
+                    Request::MemoryOwner { .. }
+                        | Request::Submit {
+                            context: Some(_),
+                            ..
+                        }
+                ) {
+                    ensure!(
+                        caller.is_some_and(|c| c.roster && c.context),
+                        gateway::ClientError::Upgrade
+                    );
+                }
                 if caller.is_some_and(|c| !c.roster)
                     && !matches!(request, Request::Logout | Request::Push { .. })
                 {
@@ -368,6 +388,22 @@ impl Service {
                     self.announce_roster();
                     return Ok(serde_json::to_value(receipt)?);
                 }
+                Request::MemoryOwner {
+                    agent,
+                    request,
+                    arguments,
+                } => {
+                    return self
+                        .memory_owner(&mut store, *agent, request.as_deref(), arguments)
+                        .await;
+                }
+                Request::MemoryTool {
+                    thread,
+                    turn,
+                    arguments,
+                } => {
+                    return self.memory_tool(&mut store, thread, turn, arguments).await;
+                }
                 Request::AgentTool {
                     thread,
                     turn,
@@ -431,6 +467,7 @@ impl Service {
                     reactions_after,
                     activity,
                     roster_revision,
+                    context_revision,
                 } => {
                     let mut page = store.ledger.changes(*after).await?;
                     page.agents = store.roster.active().collect();
@@ -438,6 +475,13 @@ impl Service {
                         roster_revision.is_some_and(|rev| rev != store.roster.revision);
                     if caller.is_none_or(|c| c.roster) {
                         page.roster = Some(store.roster.clone());
+                    }
+                    let mut context_changed = false;
+                    if caller.is_none_or(|c| c.roster && c.context) {
+                        let settings = store.context_settings()?;
+                        context_changed =
+                            context_revision.map_or(caller.is_some(), |r| r != settings.revision);
+                        page.context = Some(settings);
                     }
                     let current: Vec<_> = store
                         .roster
@@ -473,6 +517,7 @@ impl Service {
                         || !page.changes.is_empty()
                         || activity_changed
                         || roster_changed
+                        || context_changed
                         || page.live.is_some()
                         || reacted
                     {
@@ -492,6 +537,7 @@ impl Service {
                     task_tools,
                     script_tools,
                     agent_tools,
+                    context,
                 } => {
                     ensure!(
                         store
@@ -501,7 +547,8 @@ impl Service {
                         gateway::ClientError::Changed
                     );
                     ensure!(
-                        *agent_tools <= 1 && (*agent_tools == 0 || *reminder_tools),
+                        *agent_tools <= 1
+                            && ((*agent_tools == 0 && context.is_none()) || *reminder_tools),
                         "Unsupported chat capabilities."
                     );
                     use meeseeks_device::recall::{question, valid_question};
@@ -543,9 +590,14 @@ impl Service {
                         } else {
                             0
                         };
+                        let access = ChatAccess {
+                            tools,
+                            management: authority,
+                            context: store.permitted_context(*agent, *context)?,
+                        };
                         store
                             .ledger
-                            .accept_owner_chat(*agent, request, prompt, device, tools, authority)
+                            .accept_with_access(*agent, request, prompt, device, &access)
                             .await?
                     } else if *reminder == Some(true) {
                         let job = store
@@ -774,10 +826,10 @@ impl Service {
             }
             let identity = store.roster.profile(agent).context("Missing agent.")?;
             let main = store.roster.main == agent;
-            if loaded
-                .as_ref()
-                .is_some_and(|s| s.identity != *identity || s.main != main)
-            {
+            let automatic_memory = store.policies.get(&agent).is_some_and(|p| p.enabled);
+            if loaded.as_ref().is_some_and(|s| {
+                s.identity != *identity || s.main != main || s.automatic_memory != automatic_memory
+            }) {
                 drop(store);
                 loaded = None;
                 if let Some(previous) = runtime.take() {
@@ -791,7 +843,9 @@ impl Service {
                 continue;
             }
             if loaded.is_none() {
-                loaded = Some(store.profile.state(identity, main).await?);
+                let mut state = store.profile.state(identity, main).await?;
+                state.automatic_memory = automatic_memory;
+                loaded = Some(state);
             }
             let state = loaded.as_mut().expect("agent state loaded");
             let Some(job) = store.ledger.claim_for(agent).await? else {

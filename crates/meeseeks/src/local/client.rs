@@ -52,6 +52,11 @@ const HELP: &str = "Meeseeks Core
   meeseeks report N              Read an archived pilot report as JSON
   meeseeks memory set SCOPE TOPIC [VERSION]     Save an approved note from stdin
   meeseeks memory retire SCOPE TOPIC VERSION    Stop using a note
+  meeseeks memory settings ID                  Check automatic memory for this agent
+  meeseeks memory capture ID REVISION on|off   Set automatic memory
+  meeseeks memory visible ID [TOPIC]           List effective private and shared notes
+  meeseeks memory history ID TOPIC             Check source, audience and revision history
+  meeseeks memory apply ID REQUEST             Read a memory action as JSON from stdin
   meeseeks memory list SCOPE                   Show current notes and versions
   meeseeks memory recall AGENT QUESTION        Preview relevant notes
   meeseeks memory index SCOPE TOPIC VERSION    Index one revision in Hindsight
@@ -258,6 +263,13 @@ pub async fn run(args: &[String]) -> Result<()> {
 }
 
 fn memory_request(args: &[&str]) -> Result<Request> {
+    fn owner(id: &str, key: Option<&str>, arguments: Value) -> Result<Request> {
+        Ok(Request::MemoryOwner {
+            agent: id.parse()?,
+            request: key.map(str::to_owned),
+            arguments,
+        })
+    }
     Ok(match args {
         ["set", scope, key, version @ ..] if version.len() <= 1 => {
             let version = version.first().map(|s| s.parse()).transpose()?.unwrap_or(0);
@@ -274,6 +286,24 @@ fn memory_request(args: &[&str]) -> Result<Request> {
                 version,
                 text,
             }
+        }
+        ["settings", id] => owner(id, None, json!({"action":"settings"}))?,
+        ["capture", id, revision, state @ ("on" | "off")] => owner(
+            id,
+            None,
+            json!({"action":"capture","expected_revision":revision.parse::<i64>()?,"enabled":*state=="on"}),
+        )?,
+        ["visible", id, rest @ ..] if rest.len() <= 1 => {
+            owner(id, None, json!({"action":"list","query":rest.first()}))?
+        }
+        ["history", id, key] => owner(id, None, json!({"action":"history","key":key}))?,
+        ["apply", id, request] => {
+            ensure!(
+                !io::stdin().is_terminal(),
+                "Pipe one memory action into memory apply."
+            );
+            let args: Value = serde_json::from_reader(io::stdin().take(REQUEST_LIMIT as u64))?;
+            owner(id, Some(request), args)?
         }
         ["retire", scope, key, version] => Request::MemoryRetire {
             scope: scope.to_string(),
@@ -296,9 +326,7 @@ fn memory_request(args: &[&str]) -> Result<Request> {
             agent: agent.parse()?,
             question: question.to_string(),
         },
-        _ => bail!(
-            "Use memory set, retire, list, recall, index, banks or search. See meeseeks help."
-        ),
+        _ => bail!("Check the memory command and arguments with meeseeks help."),
     })
 }
 
@@ -378,6 +406,31 @@ async fn submit(
         Request::submission_with_agent_tools(agent, request, prompt, None)
     } else {
         Request::submission(agent, request, prompt, None)
+    };
+    let command = if matches!(
+        &command,
+        Request::Submit {
+            reminder_tools: true,
+            ..
+        }
+    ) {
+        let settings = exchange(
+            home,
+            Request::MemoryOwner {
+                agent,
+                request: None,
+                arguments: json!({"action":"settings"}),
+            },
+        )
+        .await?;
+        let capture: meeseeks::memory::Capture =
+            serde_json::from_value(settings["capture"].clone())?;
+        command.with_context(meeseeks_device::context::Grant {
+            version: meeseeks_device::context::VERSION,
+            capture_revision: capture.enabled.then_some(capture.revision),
+        })
+    } else {
+        command
     };
     exchange(home, command).await.context(
         "If delivery is uncertain, repeat submit with the same agent, --id and exact message.",

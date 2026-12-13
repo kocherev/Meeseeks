@@ -15,7 +15,7 @@ pub(super) fn put(home: &Path, scope: &str, key: &str, text: &str) {
     assert!(!saved.to_string().contains(text));
 }
 
-fn profile() -> tempfile::TempDir {
+pub(super) fn profile() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fs::set_permissions(home, Permissions::from_mode(0o700)).unwrap();

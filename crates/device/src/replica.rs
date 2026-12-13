@@ -40,6 +40,19 @@ pub(crate) enum Submission {
     Unsupported,
 }
 
+fn restore_context(request: Request, saved: Option<String>) -> Result<Request> {
+    let Some(value) = saved else {
+        return Ok(request);
+    };
+    let grant = serde_json::from_str(&value)?;
+    let request = request.with_context(grant);
+    ensure!(
+        matches!(request, Request::Submit { context: Some(actual), .. } if actual == grant),
+        "Unsupported memory grant in the queue."
+    );
+    Ok(request)
+}
+
 impl Device {
     pub async fn open(dir: &Path) -> Result<Self> {
         private_home(dir)?;
@@ -85,12 +98,14 @@ impl Device {
             .context("Missing device schema version.")?
             .get(0)?;
         ensure!(
-            matches!(version, 0..=4),
+            matches!(version, 0..=5),
             "Update Meeseeks to open this device."
         );
         // Never reconstruct an empty queue under an existing version marker.
         if version > 0 {
-            let schema = if version == 4 {
+            let schema = if version == 5 {
+                "SELECT agent,request,prompt,job,recall,reminder,agent_tools,roster,context_grant,context_settings,context_active FROM outbox,settings LIMIT 0"
+            } else if version == 4 {
                 "SELECT agent,request,prompt,job,recall,reminder,agent_tools,roster FROM outbox,settings LIMIT 0"
             } else if version == 3 {
                 "SELECT agent,request,prompt,job,recall,reminder FROM outbox LIMIT 0"
@@ -179,6 +194,18 @@ impl Device {
                  ALTER TABLE settings ADD COLUMN roster TEXT;
                  ALTER TABLE outbox ADD COLUMN agent_tools INTEGER NOT NULL DEFAULT 0;
                  PRAGMA user_version=4;
+                 COMMIT;",
+            )
+            .await?;
+        }
+        if version < 5 {
+            // Preserve the latest policy across server rollbacks, without using it on old peers.
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE settings ADD COLUMN context_settings TEXT;
+                 ALTER TABLE settings ADD COLUMN context_active INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE outbox ADD COLUMN context_grant TEXT;
+                 PRAGMA user_version=5;
                  COMMIT;",
             )
             .await?;
@@ -373,7 +400,7 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT o.id,o.request,o.prompt,a.data,o.agent,o.recall,o.reminder,o.agent_tools FROM outbox o
+                "SELECT o.id,o.request,o.prompt,a.data,o.agent,o.recall,o.reminder,o.agent_tools,o.context_grant FROM outbox o
              LEFT JOIN attachments a ON a.request=o.request WHERE o.job IS NULL",
                 (),
             )
@@ -414,6 +441,7 @@ impl Device {
                     row.get::<i64>(6)?,
                     row.get::<i64>(7)?.try_into()?,
                 );
+                let request = restore_context(request, row.get(8)?)?;
                 save_private(&dir.join(format!("message-{id}.json")), &request)?;
                 next = rows.next().await?;
             }
@@ -483,8 +511,15 @@ impl Device {
         ensure!(!prompt.trim().is_empty(), "Enter a message.");
         let request = Uuid::new_v4().to_string();
         let chat = path.is_none() && reminder::chat(prompt);
-        let agent_tools = u8::from(chat && roster.is_some_and(|r| r.main == agent));
-        let payload = Request::queued(
+        let agent_tools = u8::from(chat && roster.as_ref().is_some_and(|r| r.main == agent));
+        let context = if chat {
+            self.context_for(roster.as_ref())
+                .await?
+                .and_then(|settings| settings.grant(agent))
+        } else {
+            None
+        };
+        let mut payload = Request::queued(
             agent,
             request.clone(),
             prompt.to_owned(),
@@ -493,6 +528,9 @@ impl Device {
             reminder::PROGRAMS,
             agent_tools,
         );
+        if let Some(grant) = context {
+            payload = payload.with_context(grant);
+        }
         ensure!(
             serde_json::to_vec(&payload)?.len() < REQUEST_LIMIT,
             "Message too large."
@@ -506,7 +544,7 @@ impl Device {
             .await?;
         }
         tx.execute(
-            "INSERT INTO outbox(request,prompt,agent,recall,reminder,agent_tools) VALUES(?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO outbox(request,prompt,agent,recall,reminder,agent_tools,context_grant) VALUES(?1,?2,?3,?4,?5,?6,?7)",
             (
                 request.as_str(),
                 prompt,
@@ -521,6 +559,7 @@ impl Device {
                     0
                 },
                 i64::from(agent_tools),
+                context.as_ref().map(serde_json::to_string).transpose()?,
             ),
         )
         .await?;
@@ -529,19 +568,23 @@ impl Device {
     }
 
     pub(crate) async fn request<T: DeserializeOwned>(&self, mut request: Request) -> Result<T> {
-        let result = self.send(&request).await;
-        // A server rollback can leave a cached roster revision the older peer rejects.
-        if result
-            .as_ref()
-            .is_err_and(|e| status(e) == Some(StatusCode::UNPROCESSABLE_ENTITY))
-            && let Request::Updates {
-                roster_revision, ..
-            } = &mut request
-            && roster_revision.take().is_some()
-        {
-            return self.send(&request).await;
+        loop {
+            let result = self.send(&request).await;
+            // A previous server can reject one or both optional long-poll cursors.
+            if result
+                .as_ref()
+                .is_err_and(|e| status(e) == Some(StatusCode::UNPROCESSABLE_ENTITY))
+                && let Request::Updates {
+                    context_revision,
+                    roster_revision,
+                    ..
+                } = &mut request
+                && (context_revision.take().is_some() || roster_revision.take().is_some())
+            {
+                continue;
+            }
+            return result;
         }
-        result
     }
 
     async fn send<T: DeserializeOwned>(&self, request: &Request) -> Result<T> {
@@ -578,9 +621,10 @@ impl Device {
         let mut rows = self
             .db
             .query(
-                "SELECT o.request,o.prompt,a.data,o.agent,o.recall,o.reminder,o.agent_tools FROM outbox o
+                "SELECT o.request,o.prompt,a.data,o.agent,o.recall,o.reminder,o.agent_tools,o.context_grant FROM outbox o
              LEFT JOIN attachments a ON o.request=a.request
              WHERE o.job IS NULL AND o.agent IN (SELECT agent FROM agents WHERE known=1)
+                AND (o.context_grant IS NULL OR (SELECT context_active FROM settings WHERE id=1)=1)
              ORDER BY o.id",
                 (),
             )
@@ -590,7 +634,7 @@ impl Device {
             if !commands.supports(&prompt) {
                 continue;
             }
-            return Ok(Some(Request::queued(
+            let request = Request::queued(
                 row.get::<String>(3)?.parse()?,
                 row.get(0)?,
                 prompt,
@@ -598,7 +642,8 @@ impl Device {
                 row.get::<i64>(4)? == 1,
                 row.get::<i64>(5)?,
                 row.get::<i64>(6)?.try_into()?,
-            )));
+            );
+            return Ok(Some(restore_context(request, row.get(7)?)?));
         }
         Ok(None)
     }
@@ -693,6 +738,7 @@ impl Device {
             archive_review,
             recall,
             reminder,
+            context,
             ref request,
             ..
         } = item
@@ -702,6 +748,11 @@ impl Device {
         let id = request.clone();
         let unsupported = |e: &anyhow::Error| status(e) == Some(StatusCode::UNPROCESSABLE_ENTITY);
         let mut result = self.send(&item).await;
+        // Replaying a request to correct or forget a fact as plain chat could
+        // claim success without changing memory. Leave the exact request queued.
+        if context.is_some() && result.as_ref().is_err_and(unsupported) {
+            bail!("Update Core to sync messages with conversational memory.");
+        }
         // Only an explicit schema rejection permits a downgrade. Keep the same
         // request ID and preserve reminder access on a reminder-only service.
         while result.as_ref().is_err_and(unsupported) {
@@ -793,10 +844,12 @@ impl Device {
         follow: bool,
         seen: Option<(i64, usize)>,
     ) -> Result<Updates> {
+        let roster = self.roster().await?;
         self.request(Request::Updates {
             after,
             follow,
-            roster_revision: self.roster().await?.map(|r| r.revision),
+            roster_revision: roster.as_ref().map(|r| r.revision),
+            context_revision: self.context_for(roster.as_ref()).await?.map(|c| c.revision),
             seen,
             stream: true,
             reactions_after: None,
@@ -867,6 +920,7 @@ impl Device {
 
     pub async fn sync(&self, follow: bool) -> Result<Value> {
         let mut roster = self.roster().await?;
+        let mut context = self.context_for(roster.as_ref()).await?;
         // A different device may have archived this agent while we were offline.
         let mut checked = roster.is_none().then_some(Commands::default());
         let mut sent = if let Some(commands) = checked {
@@ -883,6 +937,7 @@ impl Device {
                     after,
                     follow: wait,
                     roster_revision: roster.as_ref().map(|r| r.revision),
+                    context_revision: context.as_ref().map(|c| c.revision),
                     seen: None,
                     stream: false,
                     reactions_after: None,
@@ -890,8 +945,11 @@ impl Device {
                 })
                 .await?;
             wait = false;
-            let roster_changed = self.remember_page(&page, roster.as_ref()).await?;
+            let roster_changed = self
+                .remember_page(&page, roster.as_ref(), context.as_ref())
+                .await?;
             roster = page.roster;
+            context = page.context;
             let (gap, recovered) = self.apply_page(page.changes).await?;
             sent += recovered;
             let cursor = self.cursor().await?;

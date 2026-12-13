@@ -186,6 +186,7 @@ pub(crate) fn device_request(http: &Client, url: &str, token: &str) -> reqwest::
         .bearer_auth(token)
         .header("x-meeseeks-agents", "1")
         .header("x-meeseeks-roster", "1")
+        .header("x-meeseeks-context", "1")
 }
 
 pub fn connect(dir: &Path) -> Result<(Client, String, String)> {

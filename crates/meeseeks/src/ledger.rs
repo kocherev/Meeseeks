@@ -5,6 +5,8 @@ use meeseeks_device::{Agent, CHANGES_LIMIT, Change, PAGE, Updates, image};
 pub use meeseeks_device::{Event, Job};
 use turso::{Connection, Row};
 
+mod access;
+pub use access::ChatAccess;
 mod archive;
 mod reactions;
 mod reminders;
@@ -56,6 +58,11 @@ impl Ledger {
             CREATE TABLE IF NOT EXISTS chat_grants (
                 job INTEGER PRIMARY KEY REFERENCES reminder_actions(job),
                 tools INTEGER NOT NULL CHECK(tools>0)
+            );
+            CREATE TABLE IF NOT EXISTS context_grants (
+                job INTEGER PRIMARY KEY REFERENCES reminder_actions(job),
+                version INTEGER NOT NULL CHECK(version>0),
+                capture INTEGER CHECK(capture>0)
             );
             CREATE TABLE IF NOT EXISTS reminders (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),

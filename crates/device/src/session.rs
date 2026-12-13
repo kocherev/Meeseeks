@@ -49,6 +49,7 @@ pub struct Snapshot {
     pub agents: Vec<Agent>,
     /// All profiles, including archived ones. The agents list contains only active IDs.
     pub roster: Option<roster::Roster>,
+    pub context: Option<crate::context::Settings>,
     pub roster_receipt: Option<roster::Receipt>,
     pub soul: Option<roster::Soul>,
     pub roster_error: Option<RosterError>,
@@ -384,6 +385,7 @@ impl Conversation {
             view: Snapshot {
                 paired: true,
                 agent: roster.as_ref().map_or(Agent::Chad, |r| r.main),
+                context: device.context_for(roster.as_ref()).await?,
                 roster,
                 agents: device.known_agents().await?,
                 draft,
@@ -448,6 +450,7 @@ impl Conversation {
     ) -> Result<Action> {
         let cursor = device.cursor().await?;
         let roster_revision = self.view.roster.as_ref().map(|r| r.revision);
+        let context_revision = self.view.context.as_ref().map(|c| c.revision);
         let needs_roster = self
             .view
             .roster
@@ -493,6 +496,7 @@ impl Conversation {
                     after: cursor,
                     follow: self.follow && !refresh_roster,
                     roster_revision,
+                    context_revision,
                     seen: None,
                     stream: false,
                     reactions_after: self.reactions_after,
@@ -612,7 +616,18 @@ impl Conversation {
         publish: &Publish,
     ) -> Result<bool> {
         loop {
-            let next = self.next(device, rx).await;
+            let mut next = self.next(device, rx).await;
+            let mut metadata_changed = false;
+            if let Ok(Action::Page(page)) = &next {
+                // A stale server must leave the last accepted roster and consent usable offline.
+                match device
+                    .remember_page(page, self.view.roster.as_ref(), self.view.context.as_ref())
+                    .await
+                {
+                    Ok(changed) => metadata_changed = changed,
+                    Err(error) => next = Err(error),
+                }
+            }
             let online = self.view.connected;
             let mut reload = false;
             let mut visible = true;
@@ -755,13 +770,11 @@ impl Conversation {
                             self.follow = false;
                         }
                         Action::Page(page) => {
-                            let roster_changed = device
-                                .remember_page(&page, self.view.roster.as_ref())
-                                .await?;
                             self.refresh_roster = false;
-                            if roster_changed {
+                            if metadata_changed {
                                 self.view.agents = device.known_agents().await?;
                                 self.view.roster = page.roster;
+                                self.view.context = page.context;
                             }
                             let activity_changed = self.view.activity != page.activity;
                             self.view.activity = page.activity;
@@ -797,7 +810,7 @@ impl Conversation {
                             visible = updates
                                 || reacted
                                 || !online
-                                || roster_changed
+                                || metadata_changed
                                 || support_changed
                                 || activity_changed;
                         }
