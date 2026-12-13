@@ -1,0 +1,121 @@
+//! A reviewed catalog and per-agent approvals share the profile lock with the roster.
+use super::*;
+use meeseeks::{connections, skills};
+use meeseeks_device::library::{Confirmation, Operation, Response};
+
+pub(super) struct Library {
+    skills: skills::Library,
+    feeds: connections::Connections,
+    // Polling a quiet device must not open the operator directory.
+    revision: i64,
+}
+
+impl Library {
+    pub(super) async fn open(profile: &Profile, root: Option<std::path::PathBuf>) -> Result<Self> {
+        let db = &profile.db;
+        let skills = skills::Library::open(db.clone()).await?;
+        let feeds = match connections::Connections::open(db.clone(), root, &profile.home).await {
+            Ok(client) => client,
+            Err(_) => {
+                eprintln!("Check the private connections directory. Feed lookups are disabled.");
+                connections::Connections::open(db.clone(), None, &profile.home).await?
+            }
+        };
+        let mut library = Self {
+            skills,
+            feeds,
+            revision: 0,
+        };
+        library.refresh().await?;
+        Ok(library)
+    }
+
+    pub(super) fn revision(&self) -> i64 {
+        self.revision
+    }
+
+    async fn refresh(&mut self) -> Result<bool> {
+        let revision = self
+            .skills
+            .revision()
+            .await?
+            .checked_add(self.feeds.revision().await?)
+            .context("Library revision limit reached.")?;
+        ensure!(
+            revision >= self.revision,
+            "Library revision moved backwards."
+        );
+        Ok(std::mem::replace(&mut self.revision, revision) != revision)
+    }
+
+    async fn owner(&mut self, request: &str, operation: &Operation) -> Result<Confirmation> {
+        operation.validate(request)?;
+        let key = format!("owner.{request}");
+        let actor = skills::Actor::Owner;
+        let operator = connections::Actor::Owner;
+        let response = match operation {
+            Operation::Skills => Response::Skills {
+                catalog: skills::catalog(),
+                snapshot: self.skills.snapshot(actor).await?,
+            },
+            Operation::SkillAudit { limit } => {
+                Response::SkillAudit(self.skills.audit(actor, *limit).await?)
+            }
+            Operation::Skill {
+                expected_revision,
+                change,
+            } => {
+                let result = self
+                    .skills
+                    .apply(actor, &key, *expected_revision, change)
+                    .await;
+                if result.is_err() && self.skills.revision().await? != *expected_revision {
+                    return Err(anyhow::Error::msg(gateway::ClientError::Changed));
+                }
+                Response::Skill(result?)
+            }
+            Operation::Connections => Response::Connections(self.feeds.snapshot(operator).await?),
+            Operation::ConnectionAudit { limit } => {
+                Response::ConnectionAudit(self.feeds.audit(operator, *limit).await?)
+            }
+            Operation::Connection {
+                expected_revision,
+                change,
+            } => {
+                let result = self
+                    .feeds
+                    .apply(operator, &key, *expected_revision, change)
+                    .await;
+                if result.is_err() && self.feeds.revision().await? != *expected_revision {
+                    return Err(anyhow::Error::msg(gateway::ClientError::Changed));
+                }
+                Response::Connection(result?)
+            }
+        };
+        Ok(Confirmation {
+            request: request.to_string(),
+            response,
+        })
+    }
+}
+
+impl Service {
+    pub(super) async fn refresh_library(&self, store: &mut Store) -> Result<()> {
+        if store.library.refresh().await? {
+            self.changed.send_replace(());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn library_owner(
+        &self,
+        store: &mut Store,
+        request: &str,
+        operation: &Operation,
+    ) -> Result<Value> {
+        let result = store.library.owner(request, operation).await;
+        // Even an unsuccessful read can detect revocation or an outage.
+        self.refresh_library(store).await?;
+        Ok(serde_json::to_value(result?)?)
+    }
+}

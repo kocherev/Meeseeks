@@ -26,6 +26,7 @@ mod agents;
 mod delegation;
 mod gateway;
 mod invitations;
+mod library;
 mod notes;
 mod push;
 mod scripts;
@@ -37,6 +38,7 @@ struct Store {
     workers: HashMap<Agent, Arc<Notify>>,
     ledger: Ledger,
     notes: Notebook,
+    library: library::Library,
     policies: HashMap<Agent, meeseeks::memory::Capture>,
     devices: Devices,
     push: push::Outbox,
@@ -180,6 +182,11 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
         store: Mutex::new(Store {
             ledger,
             policies: notes.policies().await?,
+            library: library::Library::open(
+                &state,
+                std::env::var_os("MEESEEKS_CONNECTIONS").map(Into::into),
+            )
+            .await?,
             notes,
             devices,
             push,
@@ -297,6 +304,7 @@ impl Service {
                             | Request::RosterEdit { .. }
                             | Request::AgentSoul { .. }
                             | Request::MemoryOwner { .. }
+                            | Request::LibraryOwner { .. }
                             | Request::React(_)
                             | Request::Cancel { .. }
                             | Request::Push { .. }
@@ -310,6 +318,7 @@ impl Service {
                 if matches!(
                     request,
                     Request::MemoryOwner { .. }
+                        | Request::LibraryOwner { .. }
                         | Request::Submit {
                             context: Some(_),
                             ..
@@ -360,8 +369,8 @@ impl Service {
                     }));
                 }
                 Request::Roster => return Ok(serde_json::to_value(&store.roster)?),
-                Request::LibraryOwner { .. } => {
-                    anyhow::bail!("Update Core to manage skills and connections.")
+                Request::LibraryOwner { request, operation } => {
+                    return self.library_owner(&mut store, request, operation).await;
                 }
                 Request::AgentSoul { agent, revision } => {
                     return Ok(serde_json::to_value(

@@ -322,7 +322,7 @@ impl Store {
                     .collect();
                 Ok(
                     json!({"agent":agent,"capture":capture,"allowed_for_message":available,
-                        "recipients":agents,"context_version":VERSION}),
+                        "recipients":agents,"context_version":VERSION,"context_revision":self.context_settings()?.revision}),
                 )
             }
             Read::List { query, offset } => {

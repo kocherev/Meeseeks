@@ -623,6 +623,7 @@ mod tests {
             endpoint: None,
             store: tokio::sync::Mutex::new(Store {
                 roster: profile.registry.snapshot().await?,
+                library: super::super::library::Library::open(&profile, None).await?,
                 profile,
                 workers: Default::default(),
                 ledger,

@@ -13,6 +13,8 @@ mod continuity;
 mod conversation_memory;
 #[path = "delegation.rs"]
 mod delegation;
+#[path = "library.rs"]
+mod library;
 #[path = "mcp.rs"]
 mod mcp;
 #[path = "memory.rs"]
@@ -38,6 +40,7 @@ fn cli(home: &Path) -> Command {
     cmd.env_remove("MEESEEKS_APNS_CONFIG")
         .env_remove("MEESEEKS_HINDSIGHT_CONFIG")
         .env_remove("MEESEEKS_SCRIPTS")
+        .env_remove("MEESEEKS_CONNECTIONS")
         .env("MEESEEKS_HOME", home)
         .env("SCENARIO", "service")
         .env("PATH", home)
@@ -737,6 +740,7 @@ fn agents() {
 }
 
 pub fn check() {
+    library::check();
     delegation::check();
     continuity::check();
     roster_checks::check();
