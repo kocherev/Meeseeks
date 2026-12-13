@@ -91,7 +91,7 @@ pub(super) fn call(home: &Path, thread: &str, turn: &str) {
     let mut client = mcp::Client::start(
         home,
         "reminder-mcp",
-        &["reminders", "memory", "history", "library"],
+        &["reminders", "memory", "history", "library", "computer"],
     );
     let create = match turn {
         "runtally" => json!({"action":"script","script":"tally","when":"in 10m"}),

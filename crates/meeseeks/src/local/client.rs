@@ -421,6 +421,8 @@ pub(super) async fn exchange(home: &Path, command: Request) -> Result<Value> {
             LONG_POLL + IO_LIMIT
         }
         Request::Stop => IO_LIMIT * 2,
+        // The isolated service gets 15 seconds to finish and close its socket.
+        Request::ComputerTool { .. } => Duration::from_secs(20),
         Request::MemoryIndex { .. } => Duration::from_secs(25),
         _ => IO_LIMIT,
     };

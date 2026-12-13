@@ -238,6 +238,11 @@ pub enum Request {
         expected_revision: i64,
         package: serde_json::Value,
     },
+    ComputerTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
+    },
     ComputerOwner {
         request: String,
         agent: Agent,

@@ -61,6 +61,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
             "history",
             "delegate",
             "library",
+            "computer",
         ],
     );
     let search = json!({"action":"search","query":"VELA"});

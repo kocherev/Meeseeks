@@ -624,6 +624,7 @@ mod tests {
             store: tokio::sync::Mutex::new(Store {
                 roster: profile.registry.snapshot().await?,
                 library: super::super::library::Library::open(&profile, None).await?,
+                computer: super::super::computer::Computer::open(db.clone()).await?,
                 profile,
                 workers: Default::default(),
                 ledger,

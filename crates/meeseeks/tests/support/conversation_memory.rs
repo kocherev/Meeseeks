@@ -97,6 +97,7 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, original: &str) {
             "history",
             "delegate",
             "library",
+            "computer",
         ],
     );
     let mut args = match prompt {
