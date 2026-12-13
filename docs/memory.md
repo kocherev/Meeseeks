@@ -43,6 +43,8 @@ Run `cargo test --locked -p meeseeks --test memory` for the selection rules. The
 
 Send `/recall target market` in either chat. Use one line of up to 512 bytes without attachments. A reply says which sources Core checked. If no approved note fits, edit the question and try the exact topic. Core skips the model when no note matches. The question and reply stay in the selected conversation.
 
+When notes match, Codex uses one temporary turn to select those that directly answer the question. This also applies to local searches and Hindsight outages. A parking location alone cannot answer a question about parking fees. Core rechecks current versions and shows only approved text, scope, topic and version. Missing details, invalid selections or changed notes leave the answer empty. The check stays out of the agent’s ongoing Codex conversation.
+
 ## Optional Hindsight search
 
 The default setup works offline for note selection. Chat answers still need Codex. Ordinary messages, lead batches and the owner’s `memory recall` preview never query Hindsight.
@@ -63,8 +65,6 @@ On a dedicated [Hindsight 1.3.0 server](https://hindsight.ai/oss/developer/confi
 4. Set `chat_queries` to `true` only if every paired device may send explicit `/recall` questions to this installation. Restart Core to apply the setting. Old clients and messages queued before the feature stay local. A retry cannot grant a search permission that the original receipt lacked.
 
 Core skips banks with no eligible notes for this agent. It keeps exact topic matches first. For each bank it checks the returned IDs against current, confirmed local text. It alternates the eligible results, starting with the agent, so shared decisions have room too. Remote prose, other roles, old versions and overridden company notes cannot fill the three slots. If either search fails or reaches its one-second deadline, Core returns local matches without waiting for the other bank. Changing the URL or token requires fresh indexing for that destination.
-
-A search result can be related without answering the question. For example, a parking location says nothing about a parking fee. For a Hindsight-assisted `/recall`, Core asks Codex to select directly relevant notes in one temporary turn. It checks the selection against the latest local versions again before saving a reply. You see the approved text, scope, topic and version. A missing detail, invalid selection or change during the check leaves the answer empty and lets you retry. The temporary turn stays out of the agent’s ongoing Codex context. The message and result remain in Meeseeks chat.
 
 The owner's `memory search` command previews the candidates without this model check. Use it to inspect the ranking separately from the final reply.
 

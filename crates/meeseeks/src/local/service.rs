@@ -530,9 +530,7 @@ impl Service {
                         }
                     }
                     notes::Prepared::Selection(selection) => {
-                        let query = meeseeks_device::recall::question(&job.prompt)
-                            .context("Expected a note search.")?;
-                        let (text, schema) = selection.input(query);
+                        let (text, schema) = selection.input();
                         selected = Some(selection);
                         let input = Input {
                             text: &text,
@@ -542,21 +540,14 @@ impl Service {
                         self.execute(&mut state, runtime, input, active, cancel)
                             .await
                     }
-                    notes::Prepared::Prompt(question, source) => {
+                    notes::Prepared::Prompt(question) => {
                         let input = Input {
                             text: &question,
                             image: image.as_deref(),
                             schema: None,
                         };
-                        let (status, mut answer) = self
-                            .execute(&mut state, runtime, input, active, cancel)
-                            .await;
-                        if status == "complete"
-                            && let Some(origin) = source
-                        {
-                            answer.push_str(&format!("\n{}\n", origin.detail()));
-                        }
-                        (status, answer)
+                        self.execute(&mut state, runtime, input, active, cancel)
+                            .await
                     }
                 },
                 Assignment::Structured(work) => {
@@ -574,7 +565,7 @@ impl Service {
             if status == "complete"
                 && let Some(selection) = selected
             {
-                if let Some(reply) = selection.answer(&store.notes, &job, &output).await? {
+                if let Some(reply) = selection.answer(&store.notes, &output).await? {
                     output = reply;
                 } else {
                     status = "failed";

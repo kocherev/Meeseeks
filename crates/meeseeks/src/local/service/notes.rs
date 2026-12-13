@@ -13,7 +13,7 @@ pub(super) enum Source {
 }
 
 impl Source {
-    pub(super) fn detail(self) -> &'static str {
+    fn detail(self) -> &'static str {
         match self {
             Self::Hindsight => "Checked Hindsight and local notes.",
             Self::Local => "Checked local notes only.",
@@ -23,27 +23,28 @@ impl Source {
 }
 
 pub(super) enum Prepared<'a> {
-    Prompt(Cow<'a, str>, Option<Source>),
-    Selection(Selection),
+    Prompt(Cow<'a, str>),
+    Selection(Selection<'a>),
     Missing(&'static str),
 }
 
-/// Semantic similarity produces candidates. Codex may select current facts,
-/// but its free text and the remote index's prose never enter the saved reply.
-pub(super) struct Selection {
+/// Codex selects note numbers. Only current local text can enter the saved reply.
+pub(super) struct Selection<'a> {
+    agent: Agent,
+    query: &'a str,
     notes: Vec<Note>,
-    hits: Hits,
+    lookup: Lookup,
 }
 
-impl Selection {
-    pub(super) fn input(&self, query: &str) -> (String, Value) {
+impl Selection<'_> {
+    pub(super) fn input(&self) -> (String, Value) {
         let notes: Vec<_> = self
             .notes
             .iter()
             .enumerate()
             .map(|(i, n)| json!({"number":i+1,"topic":n.key,"text":n.text}))
             .collect();
-        let data = json!({"question":query,"notes":notes});
+        let data = json!({"question":self.query,"notes":notes});
         let prompt = format!(
             "Select only note numbers that directly answer the question. For a bare topic \
              select that topic. A related subject without the requested detail is not an answer. \
@@ -59,17 +60,9 @@ impl Selection {
         (prompt, schema)
     }
 
-    pub(super) async fn answer(
-        &self,
-        db: &Notebook,
-        job: &Job,
-        response: &str,
-    ) -> Result<Option<String>> {
-        let Some(query) = question(&job.prompt) else {
-            return Ok(None);
-        };
+    pub(super) async fn answer(&self, db: &Notebook, response: &str) -> Result<Option<String>> {
         // An edit, retirement or new role override can race the model.
-        if db.search(job.agent, query, &self.hits).await? != self.notes {
+        if db.search(self.agent, self.query, &self.lookup.hits).await? != self.notes {
             return Ok(None);
         }
         Ok(self.selected(response))
@@ -99,7 +92,7 @@ impl Selection {
                 n.revision
             ));
         }
-        lines.push(Source::Hindsight.detail().to_owned());
+        lines.push(self.lookup.source.detail().to_owned());
         Some(lines.join("\n\n"))
     }
 }
@@ -119,43 +112,31 @@ impl Service {
                 .notes
                 .prompt(job.agent, &job.prompt)
                 .await?;
-            return Ok(Prepared::Prompt(text, None));
+            return Ok(Prepared::Prompt(text));
         };
         if job.has_image || !valid_question(query) {
             return Ok(Prepared::Missing(recall::INVALID));
         }
         let lookup = self.lookup(job.agent, query, Some(job.id)).await?;
-        if matches!(lookup.source, Source::Hindsight) {
-            let notes = self
-                .store
-                .lock()
-                .await
-                .notes
-                .search(job.agent, query, &lookup.hits)
-                .await?;
-            return Ok(if notes.is_empty() {
-                Prepared::Missing(recall::EMPTY)
-            } else {
-                Prepared::Selection(Selection {
-                    notes,
-                    hits: lookup.hits,
-                })
-            });
-        }
-        let prompt = self
+        let notes = self
             .store
             .lock()
             .await
             .notes
-            .prompt_with_hits(job.agent, query, &lookup.hits)
+            .search(job.agent, query, &lookup.hits)
             .await?;
-        Ok(match prompt {
-            Some(text) => Prepared::Prompt(Cow::Owned(text), Some(lookup.source)),
-            None if matches!(lookup.source, Source::LocalFallback) => {
-                Prepared::Missing(recall::UNAVAILABLE)
-            }
-            None => Prepared::Missing(recall::EMPTY),
-        })
+        if notes.is_empty() {
+            return Ok(Prepared::Missing(match lookup.source {
+                Source::LocalFallback => recall::UNAVAILABLE,
+                _ => recall::EMPTY,
+            }));
+        }
+        Ok(Prepared::Selection(Selection {
+            agent: job.agent,
+            query,
+            notes,
+            lookup,
+        }))
     }
 
     pub(super) async fn index_note(&self, scope: &str, key: &str, version: i64) -> Result<Value> {

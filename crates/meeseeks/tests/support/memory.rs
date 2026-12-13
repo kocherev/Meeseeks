@@ -94,7 +94,7 @@ pub(super) fn offline_questions() {
         run(home, &["pair", dir]);
         run(home, &["device", dir, "sync"]);
     }
-    put(home, "company", "market", "SHARED_CANARY");
+    put(home, "company", "market", "Our target market is Florida.");
     put(home, "chad", "review", "CHAD_CANARY");
     put(home, "sales", "review", "STALE_CANARY");
     drop(server);
@@ -119,12 +119,16 @@ pub(super) fn offline_questions() {
         let id = jobs[0]["id"].to_string();
         assert!(run(home, &["wait", &id]).contains("Checked local notes only."));
         let input = fs::read_to_string(home.join(format!("context-{agent}"))).unwrap();
-        assert!(input.contains(allowed) && input.contains("SHARED_CANARY"));
+        assert!(input.contains(allowed) && input.contains("Our target market is Florida."));
         assert!(!input.contains("STALE_CANARY") && !input.contains(blocked));
         let job = query(home, &["job", &id]);
         assert_eq!(job["agent"], agent);
         assert_eq!(job["prompt"], question);
         assert_eq!(job["status"], "complete");
+        assert_eq!(
+            job["output"],
+            "Our target market is Florida.\ncompany · market · v1\n\nChecked local notes only."
+        );
         assert!(!job.to_string().contains("CANARY"));
         accepted.push((agent, job));
     }
@@ -142,7 +146,7 @@ pub(super) fn offline_questions() {
         }
     }
     for log in ["sends", "sends-sales"] {
-        assert_eq!(fs::read_to_string(home.join(log)).unwrap(), "facts\n");
+        assert_eq!(fs::read_to_string(home.join(log)).unwrap(), "selection\n");
     }
     println!(
         "Both devices replayed the same two note searches. Each used current facts and ran once."
