@@ -181,7 +181,7 @@ pub const SCENES: &[Scene] = &[
         let cache = ImageCache::new(std::sync::Arc::new(|| {}));
         let image = cache.load_scaled(&include_bytes!("../apple/Icon.png")[..], 48., 2.);
         image.wait().unwrap();
-        s.attachment = Some(("Chad.png".into(), image));
+        s.attachment = Some((crate::chat::ImageSource::File("Chad.png".into()), image));
     }),
     ("settings", |s| {
         chat(s);

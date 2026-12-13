@@ -1,6 +1,10 @@
 //! Native UIKit controls live alongside the Rune canvas, at the positions Rune laid out.
 #[cfg(target_os = "ios")]
+mod attachments;
+#[cfg(target_os = "ios")]
 mod controls;
+#[cfg(any(target_os = "ios", test))]
+mod dictation;
 #[cfg(target_os = "ios")]
 mod native;
 #[cfg(target_os = "ios")]
@@ -34,17 +38,19 @@ impl Drop for Pending {
 }
 
 const TAP: f64 = 44.;
+#[cfg(target_os = "ios")]
+const RIM: f64 = 4.;
 
 // Rounding a system font to a physical pixel can add a fraction of a point.
 fn draft_height(measured: f32, line: f32, compact: bool) -> f32 {
     let first = (line.ceil() + 8.).max(TAP as f32);
-    if measured > first + 1. {
-        measured
-            .ceil()
-            .min(if compact { 72. } else { 152. })
-            .max(first)
-    } else {
+    if measured <= first + 1. || !measured.is_finite() {
         first
+    } else if compact {
+        measured.ceil().min(72.).max(first)
+    } else {
+        let lines = (measured.ceil() - first + line.ceil()).max(2. * line.ceil());
+        (lines + 10. + TAP as f32).min(152.).max(first + TAP as f32)
     }
 }
 
@@ -98,8 +104,10 @@ mod tests {
     fn a_long_native_draft_scrolls_instead_of_pushing_the_thread_offscreen() {
         assert_eq!(draft_height(0., 21., false), 44.);
         assert_eq!(draft_height(44.1, 21., false), 44.);
-        assert_eq!(draft_height(65., 21., false), 65.);
-        assert_eq!(draft_height(72.2, 21., false), 73.);
+        assert_eq!(draft_height(65., 21., false), 96.);
+        assert_eq!(draft_height(72.2, 21., false), 104.);
+        assert_eq!(draft_height(86., 21., false), 117.);
+        assert_eq!(draft_height(106.5, 21., false), 138.);
         assert_eq!(draft_height(8_000., 21., false), 152.);
         assert_eq!(draft_height(8_000., 21., true), 72.);
         assert_eq!(draft_height(f32::NAN, 21., true), 44.);

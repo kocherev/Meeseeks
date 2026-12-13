@@ -72,6 +72,30 @@ pub enum Page {
     SignOut,
 }
 
+pub enum ImageSource {
+    File(PathBuf),
+    #[cfg(any(target_os = "ios", test))]
+    Photo(tempfile::TempPath),
+}
+
+impl ImageSource {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::File(path) => path,
+            #[cfg(any(target_os = "ios", test))]
+            Self::Photo(path) => path,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::File(path) => path.file_name().and_then(|n| n.to_str()).unwrap_or("Image"),
+            #[cfg(any(target_os = "ios", test))]
+            Self::Photo(_) => "Photo",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub session: Option<Session>,
@@ -99,7 +123,7 @@ pub struct Chat {
     pub preferences: Option<PathBuf>,
     pub images: Option<ImageCache>,
     pub blink: Option<crate::character::Blink>,
-    pub attachment: Option<(PathBuf, Image)>,
+    pub attachment: Option<(ImageSource, Image)>,
     pub offscreen: bool,
     pub reveal: Option<crate::notifications::Destination>,
     pub requested_older: Option<i64>,
@@ -450,9 +474,9 @@ impl Chat {
         }
         let message = self.draft.text.clone();
         let action = match &self.attachment {
-            Some((path, _)) => Command::SendImage {
+            Some((source, _)) => Command::SendImage {
                 prompt: message.clone(),
-                path: path.clone(),
+                path: source.path().to_owned(),
             },
             None => Command::Send(message.clone()),
         };
@@ -471,7 +495,7 @@ impl Chat {
         tx.open_file(options, move |state: &mut Self, result, tx| match result {
             _ if !state.current(origin) => (),
             Ok(Some(path)) if state.latest.paired && state.pending.is_none() => {
-                if let Err(err) = state.import(&path, tx) {
+                if let Err(err) = state.import(ImageSource::File(path), tx) {
                     state.error = Some(err);
                 }
             }
@@ -485,7 +509,24 @@ impl Chat {
         });
     }
 
-    fn import(&mut self, path: &Path, tx: &mut Tx) -> Result<(), Help> {
+    #[cfg(any(target_os = "ios", test))]
+    pub fn receive_photo(
+        &mut self,
+        origin: u64,
+        result: Result<tempfile::TempPath, Help>,
+        tx: &mut Tx,
+    ) {
+        if self.current(origin)
+            && self.latest.paired
+            && self.pending.is_none()
+            && let Err(error) = result.and_then(|file| self.import(ImageSource::Photo(file), tx))
+        {
+            self.error = Some(error);
+        }
+    }
+
+    fn import(&mut self, source: ImageSource, tx: &mut Tx) -> Result<(), Help> {
+        let path = source.path();
         let extension = path
             .extension()
             .and_then(|s| s.to_str())
@@ -515,7 +556,7 @@ impl Chat {
                 let cache = self.images.as_ref().ok_or(Help::IMAGE)?;
                 let limits = rune::ImageLimits::new().with_max_source_pixels(20_000_000);
                 let preview = cache.file_scaled_with_limits(path, 48., 3., limits);
-                self.attachment = Some((path.to_owned(), preview));
+                self.attachment = Some((source, preview));
             }
             "txt" | "md" | "csv" | "json" => {
                 // Inline text so the user can inspect exactly what leaves the device.

@@ -1,4 +1,4 @@
-mod composer;
+pub(crate) mod composer;
 mod pairing;
 
 use self::{composer::composer, pairing::pairing};
@@ -405,7 +405,11 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
     if matches!(s.page, Page::Settings | Page::SignOut) {
         return bar
             .key("header")
-            .child(el().w(44.))
+            .child(if s.page == Page::Settings && !s.latest.jobs.is_empty() {
+                l.search()
+            } else {
+                el().w(44.)
+            })
             .child(
                 row()
                     .grow(1.)
@@ -422,23 +426,9 @@ fn header(s: &Chat, l: Layout, chrome: rune::ChromeInsets) -> El {
             ));
     }
     let mut start = row().key("leading").w(0.).grow(1.).center_y();
-    let mut end = row()
-        .key("trailing")
-        .w(0.)
-        .grow(1.)
-        .gap(6.)
-        .center_y()
-        .justify_end();
-    if l.rail.is_none() {
-        if l.sidebar.is_none() {
-            start = start.child(l.back());
-        }
-        if !s.latest.jobs.is_empty() {
-            end = end.child(l.search());
-        }
-        if l.sidebar.is_none() {
-            end = end.child(l.settings());
-        }
+    let end = el().key("trailing").w(0.).grow(1.);
+    if l.rail.is_none() && l.sidebar.is_none() {
+        start = start.child(l.back());
     }
     let center = match l.compact.then(|| notice(s, l)).flatten() {
         Some(status) => row()

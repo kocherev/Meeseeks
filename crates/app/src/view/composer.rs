@@ -1,26 +1,36 @@
 use super::{Layout, notice};
 use crate::chat::Chat;
-use rune::{El, Icon, col, el, row, text};
+use rune::{El, col, el, row, text};
 #[cfg(not(target_os = "ios"))]
-use rune::{icon, text_input};
+use rune::{Icon, icon, text_input};
 #[cfg(not(target_os = "ios"))]
 use soft_glass::Button;
 use soft_glass::icons;
+
+pub(crate) const ATTACH_LABEL: &str = "Attach image or insert text file";
+pub(crate) const SEND_LABEL: &str = "Send message";
 
 #[cfg(not(target_os = "ios"))]
 const UP: Icon = Icon::svg(
     "send",
     r#"<svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+#[cfg(not(target_os = "ios"))]
 const ADD: Icon = Icon::svg(
     "attach",
     r#"<svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/></svg>"#,
 );
 
-pub(super) fn composer(s: &Chat, l: Layout) -> El {
+fn resize(l: Layout) -> rune::Curve {
+    let [x1, y1, x2, y2] = l.t.ease;
+    rune::Curve::tween(l.t.dur, rune::Easing::cubic(x1, y1, x2, y2))
+}
+
+pub(crate) fn composer(s: &Chat, l: Layout) -> El {
     let t = l.t;
     let mut dock = col()
         .key("dock")
+        .frame_motion(resize(l))
         .w(l.width)
         .gap(8.)
         .pt(if l.compact { 4. } else { 8. })
@@ -51,21 +61,12 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
                 .on_press_tx(|_: &mut Chat, tx| tx.scroll_to_bottom("thread")),
         );
     }
-    let mut leading = (!l.compact || s.attachment.is_none()).then(|| {
-        l.button(
-            "file",
-            "Attach image or insert text file",
-            &ADD,
-            "plus",
-            s.pending.is_none(),
-            Chat::choose_attachment,
-        )
-    });
-    if let Some((path, image)) = &s.attachment {
+    let mut preview = None;
+    if let Some((source, image)) = &s.attachment {
         let name = match (image.is_ready(), image.error()) {
             (_, Some(_)) => "Image unavailable",
             (false, _) => "Preparing image…",
-            _ => path.file_name().and_then(|n| n.to_str()).unwrap_or("Image"),
+            _ => source.name(),
         };
         let thumbnail = el()
             .size(44., 44.)
@@ -96,7 +97,7 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
         .key("remove-image");
         if l.compact {
             // Leave enough height for the editor above the landscape keyboard.
-            leading = Some(row().center_y().gap(6.).child(thumbnail).child(remove));
+            preview = Some(row().center_y().gap(6.).child(thumbnail).child(remove));
         } else {
             dock = dock.child(
                 row()
@@ -117,25 +118,27 @@ pub(super) fn composer(s: &Chat, l: Layout) -> El {
             );
         }
     }
+    // A compact image preview replaces the file action. Pending sends only disable it.
+    let attach = preview.is_none().then_some(s.pending.is_none());
+    let placeholder = format!("Message {}", s.latest.agent.name());
     #[cfg(target_os = "ios")]
-    let editor = crate::ios::draft(s, l.compact, &format!("Message {}", s.latest.agent.name()))
-        .w(0.)
-        .grow(1.);
+    let editor = crate::ios::draft(s, l, placeholder, attach).w(0.).grow(1.);
     #[cfg(not(target_os = "ios"))]
-    let editor = draft(s, l);
+    let editor = draft(s, l, placeholder, attach);
     dock.child(
         row()
             .key("compose-row")
+            .frame_motion(resize(l))
             .w_full()
             .gap(9.)
             .items_end()
-            .children(leading)
+            .children(preview)
             .child(editor),
     )
 }
 
 #[cfg(not(target_os = "ios"))]
-fn draft(s: &Chat, l: Layout) -> El {
+fn draft(s: &Chat, l: Layout, name: String, attach: Option<bool>) -> El {
     let t = l.t;
     // A key or click from the outgoing view can be delivered after the next agent opens.
     let origin = s.routes.generation;
@@ -144,9 +147,9 @@ fn draft(s: &Chat, l: Layout) -> El {
             s.submit(tx);
         }
     };
-    let name = format!("Message {}", s.latest.agent.name());
     let edit = text_input(&s.draft, l.body)
         .key("message")
+        .frame_motion(resize(l))
         .label(&name)
         .w_full()
         .wrap_anywhere()
@@ -156,9 +159,13 @@ fn draft(s: &Chat, l: Layout) -> El {
         .on_edit(|s: &mut Chat| &mut s.draft)
         .on_input_change(Chat::changed)
         .on_submit(submit);
+    // Keep the wrap threshold independent of the extra width after expansion.
+    let inline = l.width - 2. * (l.field_height() + 3.);
+    let expanded = !l.compact
+        && (s.draft.text.contains('\n') || rune::text::advance(&s.draft.text, l.body) > inline);
     let edit = rune::auto_grow(
         edit,
-        1,
+        if expanded { 2 } else { 1 },
         if l.compact {
             3
         } else if l.small {
@@ -167,47 +174,91 @@ fn draft(s: &Chat, l: Layout) -> El {
             8
         },
     )
-    .w(0.)
-    .grow(1.)
     .key("editor-scroll");
+    let file = attach.map(|enabled| {
+        action(l, "file", ATTACH_LABEL, &ADD, enabled, false).on_press_tx(Chat::choose_attachment)
+    });
+    let send = action(l, "send", SEND_LABEL, &UP, s.can_send(), true).on_press_tx(submit);
+    capsule(l, file, edit, send, expanded)
+        .on_press_tx(|_: &mut Chat, tx| tx.focus("message", false))
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn capsule(
+    l: Layout,
+    leading: Option<El>,
+    editor: El,
+    trailing: El,
+    expanded: bool,
+) -> El {
     let side = l.field_height();
-    let diameter = if l.phone { 32. } else { 24. };
-    let active = s.can_send();
-    let send = el()
-        .key("send")
+    let motion = resize(l);
+    let inset = if expanded { 15. } else { side + 3. };
+    let padding = ((side - l.body.line_height) / 2.).max(4.);
+    let left = if leading.is_none() { 15. } else { inset };
+    let bar = col()
+        .key("composer")
+        .w(0.)
+        .grow(1.)
+        .min_h(side)
+        .pl(left)
+        .pr(inset)
+        .pt(if expanded { 9. } else { padding })
+        .pb(if expanded { side + 1. } else { padding })
+        .radius(side / 2.)
+        .frame_motion(motion)
+        .focus_within_ring(1., -1., l.t.line_strong)
+        .children(leading.map(|button| button.pin(Some(0.), None, None, Some(0.))))
+        .child(editor.w_full().frame_motion(motion))
+        .child(trailing.pin(None, None, Some(0.), Some(0.)));
+    l.glass(bar)
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn action(
+    l: Layout,
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    enabled: bool,
+    primary: bool,
+) -> El {
+    let t = l.t;
+    let side = l.field_height();
+    let diameter = side - 12.;
+    let (fill, ink) = if primary && enabled {
+        (t.ink, t.on_primary)
+    } else {
+        (
+            t.ink.alpha(if t.is_dark() { 0.12 } else { 0.07 }),
+            if enabled {
+                t.ink_soft
+            } else {
+                t.ink.alpha(0.4)
+            },
+        )
+    };
+    el().key(key)
+        .frame_motion(resize(l))
         .role("button")
-        .label("Send message")
-        .focusable(active)
-        .disabled(!active)
+        .label_static(label)
+        .focusable(enabled)
+        .disabled(!enabled)
         .size(side, side)
         .center()
         .radius(side / 2.)
         .focus_ring(2., -1., t.ring)
-        .on_press_tx(submit)
         .press_scale(if t.reduced_motion { 1. } else { 0.94 })
         .child(
             el().size(diameter, diameter)
                 .radius(diameter / 2.)
                 .center()
-                .fill(if active { t.ink } else { t.ink.alpha(0.10) })
-                .child(icon(&UP, if l.phone { 18. } else { 15. }).color(if active {
-                    t.on_primary
+                .fill(fill)
+                .hover_brightness(if enabled {
+                    if t.is_dark() { 1.2 } else { 0.96 }
                 } else {
-                    t.ink_soft
-                })),
-        );
-    let editor = row()
-        .key("composer")
-        .w(0.)
-        .grow(1.)
-        .min_h(side)
-        .pl(if l.phone { 16. } else { 13. })
-        .center_y()
-        .gap(4.)
-        .radius(side / 2.)
-        .focus_within_ring(1., -1., t.line_strong)
-        .child(edit.my(8.))
-        .child(send.self_end())
-        .on_press_tx(|_: &mut Chat, tx| tx.focus("message", false));
-    l.glass(editor)
+                    1.
+                })
+                .child(icon(glyph, if l.phone { 20. } else { 17. }).color(ink)),
+        )
 }

@@ -89,7 +89,7 @@ fn switching_agents_keeps_drafts_attachments_receipts_and_alerts_in_the_right_ch
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("apple/Icon.png");
     let thumbnail = ImageCache::new(std::sync::Arc::new(|| {})).file_scaled(&path, 48., 2.);
     thumbnail.wait().unwrap();
-    rt.state.attachment = Some((path.clone(), thumbnail));
+    rt.state.attachment = Some((crate::chat::ImageSource::File(path.clone()), thumbnail));
     assert!(rt.accessibility_action("message", Action::Focus, None));
     rt.paste("Chad draft");
     settle(&mut rt);
@@ -118,7 +118,7 @@ fn switching_agents_keeps_drafts_attachments_receipts_and_alerts_in_the_right_ch
     next(&mut rt);
     assert_eq!(rt.state.latest.agent, Agent::Chad);
     assert_eq!(rt.state.draft.text, "Chad draft");
-    assert_eq!(rt.state.attachment.as_ref().unwrap().0, path);
+    assert_eq!(rt.state.attachment.as_ref().unwrap().0.path(), path);
     assert!(rt.state.latest.jobs.is_empty());
     let scope = rt.state.latest.alert_scope.unwrap();
     let open_alert = |job| {
