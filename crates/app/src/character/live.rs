@@ -34,12 +34,12 @@ pub fn poll(s: &mut Chat, now: f64, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn avatar(face: El, look: Appearance, focused: bool, sleeping: bool, still: bool) -> El {
+pub fn avatar(face: El, look: Appearance, mode: Mode, still: bool) -> El {
     face.effect(1).effect_data([
-        look.color as f32,
-        f32::from(look.material == 0),
-        if sleeping { -1. } else { f32::from(focused) },
-        f32::from(!sleeping && !still),
+        look.character as f32,
+        (look.material * super::COLORS.len() + look.color) as f32,
+        mode as u8 as f32,
+        f32::from(mode != Mode::Sleep && !still),
     ])
 }
 
@@ -47,26 +47,37 @@ pub struct Portraits(Renderer<Chat>);
 
 impl Portraits {
     pub fn new() -> Self {
-        Self(Renderer::new(|s: &Chat, [color, fur, mood, animate]| {
-            let mode = if mood < 0. {
-                Mode::Sleep
-            } else if mood > 0. {
-                Mode::Think
-            } else {
-                Mode::Idle
-            };
-            let mut face = Face::new(mode);
-            if animate > 0.
-                && let Some(blink) = &s.blink
-            {
-                face.lids = blink.face.lids.clone();
-            }
-            Portrait {
-                face,
-                color: color as usize,
-                fluffy: fur > 0.,
-            }
-        }))
+        Self(Renderer::new(
+            |s: &Chat, [character, finish, mood, animate]| {
+                let mode = Mode::ALL[mood as usize];
+                let look = Appearance {
+                    character: character as usize,
+                    material: finish as usize / super::COLORS.len(),
+                    color: finish as usize % super::COLORS.len(),
+                };
+                let mut face = if look.meeseeks() {
+                    Face::portrait(mode)
+                } else {
+                    // The image can finish decoding between paints, without rebuilding the view.
+                    if let Some(cache) = &s.images
+                        && super::body(cache, look, mode).size().is_none()
+                    {
+                        return None;
+                    }
+                    Face::on_body(mode, super::placement(look.character))
+                };
+                if animate > 0.
+                    && let Some(blink) = &s.blink
+                {
+                    face.lids = blink.face.lids.clone();
+                }
+                Some(Portrait {
+                    face,
+                    color: look.color,
+                    fluffy: look.material == 0,
+                })
+            },
+        ))
     }
 }
 
@@ -115,7 +126,14 @@ mod tests {
 
     #[test]
     fn only_visible_animated_portraits_keep_a_blink_deadline() {
+        for look in [Appearance::default(), Appearance::load("Chad\nGlass\nTeal")] {
+            check_blink(look);
+        }
+    }
+
+    fn check_blink(look: Appearance) {
         let mut chat = Chat::default();
+        chat.looks.insert(chat.latest.agent, look);
         chat.apply(Snapshot {
             paired: true,
             connected: true,

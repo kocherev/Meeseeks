@@ -461,11 +461,11 @@ fn main() {
         },
         Renderer::new(|s: &Studio, data| {
             let i = data[1] as usize;
-            Portrait {
+            Some(Portrait {
                 face: s.faces[i].clone(),
                 fluffy: i >= 5,
                 color: s.color,
-            }
+            })
         }),
     );
 }

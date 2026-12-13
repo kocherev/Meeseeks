@@ -1,7 +1,7 @@
 use crate::{character::avatar, chat::Chat, view::Layout};
 use meeseeks_device::Agent;
+use meeseeks_studio::Mode;
 use rune::{Current, El, ScrollSpec, col, row, text};
-use soft_glass::MascotState;
 
 /// The caller has already removed both safe areas, including any status rail.
 pub fn sidebar_width(usable_width: f32, ios: bool) -> Option<f32> {
@@ -15,17 +15,48 @@ pub fn sidebar_width(usable_width: f32, ios: bool) -> Option<f32> {
     (usable_width >= 700.).then(|| preferred.min(usable_width - DIVIDER - MIN_CHAT))
 }
 
-pub fn mood(s: &Chat, agent: Agent) -> MascotState {
+pub fn mood(s: &Chat, agent: Agent) -> Mode {
+    use meeseeks_device::Activity;
+    let view = &s.latest;
     if s.offscreen {
-        MascotState::Sleeping
-    } else if s.latest.connected
-        && (s.latest.busy_agents.contains(&agent)
-            || (agent == s.latest.agent
-                && s.latest.jobs.iter().rev().any(|j| j.status == "running")))
-    {
-        MascotState::Thinking
-    } else {
-        MascotState::Idle
+        return Mode::Sleep;
+    }
+    if !view.connected {
+        return Mode::Idle;
+    }
+    let current = agent == view.agent;
+    let running = current && view.jobs.iter().rev().any(|job| job.status == "running");
+    if running || view.busy_agents.contains(&agent) || (current && s.pending.is_some()) {
+        let state = view.activity.iter().flatten().find(|(a, _)| *a == agent);
+        return match state {
+            Some((_, Activity::Viewing)) => Mode::View,
+            Some((_, Activity::Doing)) => Mode::Work,
+            Some((_, Activity::Replying)) => Mode::Reply,
+            _ => Mode::Think,
+        };
+    }
+    if current {
+        if s.attachment.is_some() || !s.draft.text.is_empty() {
+            return Mode::Listen;
+        }
+        if view.send_failed
+            || view.jobs.last().is_some_and(|j| {
+                matches!(j.status.as_str(), "failed" | "attention") && !crate::help::stopped(j)
+            })
+        {
+            return Mode::Concern;
+        }
+    }
+    Mode::Idle
+}
+
+pub fn activity_label(mode: Mode) -> Option<&'static str> {
+    match mode {
+        Mode::Think => Some("Thinking"),
+        Mode::View => Some("Viewing"),
+        Mode::Work => Some("Working"),
+        Mode::Reply => Some("Replying"),
+        _ => None,
     }
 }
 
@@ -62,17 +93,16 @@ fn tile(s: &Chat, l: Layout, split: bool, width: f32, agent: Agent) -> El {
         s.images.as_ref(),
         state,
         &format!("face-{}", agent.id()),
-        true,
+        side,
         t,
     )
-    .size(side, side)
     .shrink_by(0.);
     let name = text(agent.name()).font(l.body).color(t.ink).a11y_hidden();
-    let working = state == MascotState::Thinking;
+    let activity = activity_label(state);
     let mut tile = if split {
         let mut labels = col().w(0.).min_w(0.).grow(1.).gap(2.).child(name);
-        if working || l.label.size * 8. <= width - side - 46. {
-            let role = if working { "Working" } else { agent.role() };
+        if activity.is_some() || l.label.size * 8. <= width - side - 46. {
+            let role = activity.unwrap_or(agent.role());
             labels = labels.child(
                 text(role)
                     .font(l.label)
@@ -110,8 +140,8 @@ fn tile(s: &Chat, l: Layout, split: bool, width: f32, agent: Agent) -> El {
         .press_scale(if t.reduced_motion { 1. } else { 0.96 })
         .press_fill(t.fill_press)
         .on_press_tx(move |s: &mut Chat, tx| s.select(agent, tx));
-    if working {
-        tile = tile.description_static("Working");
+    if let Some(label) = activity {
+        tile = tile.description_static(label);
     }
     if split && agent == s.latest.agent {
         tile.current(Current::Page).fill(t.item_highlight)
@@ -148,16 +178,42 @@ mod tests {
             has_image: false,
             reactions: Default::default(),
         });
-        assert_eq!(mood(&s, Agent::Chad), MascotState::Idle);
+        assert_eq!(mood(&s, Agent::Chad), Mode::Idle);
         s.latest.connected = true;
-        assert_eq!(mood(&s, Agent::Chad), MascotState::Thinking);
-        assert_eq!(mood(&s, Agent::Sales), MascotState::Idle);
+        assert_eq!(mood(&s, Agent::Chad), Mode::Think);
+        assert_eq!(mood(&s, Agent::Sales), Mode::Idle);
         s.latest.busy_agents = vec![Agent::Sales];
         s.offscreen = true;
-        assert_eq!(mood(&s, Agent::Chad), MascotState::Sleeping);
+        assert_eq!(mood(&s, Agent::Chad), Mode::Sleep);
         s.offscreen = false;
         s.latest.jobs[0].status = "complete".into();
-        assert_eq!(mood(&s, Agent::Chad), MascotState::Idle);
-        assert_eq!(mood(&s, Agent::Sales), MascotState::Thinking);
+        assert_eq!(mood(&s, Agent::Chad), Mode::Idle);
+        assert_eq!(mood(&s, Agent::Sales), Mode::Think);
+    }
+
+    #[test]
+    fn draft_and_active_turns_drive_only_their_own_agent() {
+        use meeseeks_device::Activity;
+        let mut s = Chat::default();
+        s.latest.connected = true;
+        s.draft = rune::TextEdit::new("hello");
+        assert_eq!(mood(&s, Agent::Chad), Mode::Listen);
+        assert_eq!(mood(&s, Agent::Sales), Mode::Idle);
+        s.latest.busy_agents = vec![Agent::Chad];
+        for (activity, mode) in [
+            (Activity::Thinking, Mode::Think),
+            (Activity::Doing, Mode::Work),
+            (Activity::Viewing, Mode::View),
+            (Activity::Replying, Mode::Reply),
+        ] {
+            s.latest.activity = Some(vec![(Agent::Chad, activity)]);
+            assert_eq!(mood(&s, Agent::Chad), mode);
+            assert_eq!(mood(&s, Agent::Sales), Mode::Idle);
+        }
+        s.latest.busy_agents.clear();
+        assert_eq!(mood(&s, Agent::Chad), Mode::Listen);
+        s.draft = rune::TextEdit::default();
+        s.latest.send_failed = true;
+        assert_eq!(mood(&s, Agent::Chad), Mode::Concern);
     }
 }

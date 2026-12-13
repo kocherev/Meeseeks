@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ $# == 0 || ( $# == 1 && $1 == --check ) ]] || { echo "Usage: regenerate [--check]" >&2; exit 2; }
-for tool in node curl tar shasum img2webp cwebp; do command -v "$tool" >/dev/null; done
+for tool in node curl tar shasum cwebp; do command -v "$tool" >/dev/null; done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/meeseeks-avatars.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 fetch() {

@@ -3,7 +3,6 @@ use super::{
     draft_height, valid,
 };
 use crate::chat::Chat;
-use crate::settings::Appearance;
 use dispatch2::DispatchQueue;
 use objc2::{
     MainThreadMarker,
@@ -22,7 +21,6 @@ pub(super) enum Model {
     Button {
         label: String,
         symbol: String,
-        title: Option<(String, Appearance, bool)>,
         enabled: bool,
     },
     Draft {
@@ -60,7 +58,6 @@ struct Canvas {
     generation: u64,
     scheduled: bool,
     blocked: bool,
-    avatar: (Appearance, bool),
     viewport: Option<Live<[f32; 4]>>,
     focus_draft: bool,
     clips: bool,
@@ -222,10 +219,6 @@ pub fn render(s: &Chat, build: impl FnOnce() -> El) -> El {
     CANVAS.with_borrow_mut(|canvas| {
         canvas.clips = false;
         canvas.generation = s.routes.generation;
-        canvas.avatar = (
-            s.appearance(),
-            crate::roster::mood(s, s.latest.agent) == soft_glass::MascotState::Thinking,
-        );
         let blocked = s.picker.is_some() || s.blocked();
         for slot in &mut canvas.slots {
             slot.visible = false;
@@ -313,22 +306,7 @@ pub fn button(key: &'static str, label: &str, symbol: &str, enabled: bool, actio
         Model::Button {
             label: label.into(),
             symbol: symbol.into(),
-            title: None,
             enabled,
-        },
-        Some(action),
-    )
-}
-
-pub fn title(text: &str, subtitle: &str, action: Action) -> El {
-    let (appearance, focused) = CANVAS.with_borrow(|canvas| canvas.avatar);
-    slot(
-        "profile",
-        Model::Button {
-            label: text.into(),
-            symbol: String::new(),
-            title: Some((subtitle.into(), appearance, focused)),
-            enabled: true,
         },
         Some(action),
     )

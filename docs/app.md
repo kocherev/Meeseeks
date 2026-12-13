@@ -95,4 +95,4 @@ xcodebuild test -project "$stage/Meeseeks.xcodeproj" -scheme CheckChat \
 
 Check the screenshot attachments in the Xcode test result. Look for equal top and bottom edges on a single line, clear text above the keyboard, a masked invitation, a retained draft after search and settings, the correct reaction after a long press, and exactly one completed reply with no Stop button.
 
-The [avatar assets](../crates/app/avatars/) use open-bot-avatar. The bundle includes its [MIT notice](../crates/app/avatars/LICENSE).
+The [live portraits](../crates/app/avatars/) use the [Studio renderer](../crates/studio/) derived from open-bot-avatar. The bundle includes its [MIT notice](../crates/app/avatars/LICENSE).

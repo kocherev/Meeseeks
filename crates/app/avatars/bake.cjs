@@ -33,41 +33,43 @@ async function setup(gallery) {
     };
   }
 
-  // A pair of soft catchlights follows the projected eyes on Chad's fuzzy finish.
-  function glints(ctx, frame) {
-    for (const {mark, matrix: [a, b, c, d, e, f]} of frame.shapes.filter(s => s.key.startsWith("eye-"))) {
-      const cx = mark.x + mark.width / 2, cy = mark.y + mark.height / 2;
-      const x = a*cx + c*cy + e - 1.5, y = b*cx + d*cy + f - 2;
-      const light = ctx.createRadialGradient(x, y, 0, x, y, 2.1);
-      light.addColorStop(0, "white");
-      light.addColorStop(0.47, "#ffffffdf");
-      light.addColorStop(1, "#ffffff00");
-      ctx.fillStyle = light;
-      ctx.fillRect(x - 2.5, y - 3, 6, 6);
+  // Give translucent glass a dyed core so ivory eyes stay legible on light surfaces.
+  function tintGlass(ctx, size, color) {
+    const rgb = color.slice(1).match(/../g).map(x => parseInt(x, 16));
+    const pixels = ctx.getImageData(0, 0, size, size);
+    const data = pixels.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3] / 255;
+      if (!a) continue;
+      const backing = (1 - a) * Math.min(0.92, a * 3.3);
+      const light = 1.42 - 0.84 * Math.floor(i / 4 / size) / size;
+      for (let j = 0; j < 3; ++j) {
+        data[i + j] = (data[i + j] * a + rgb[j] * light * backing) / (a + backing);
+      }
+      data[i + 3] = (a + backing) * 255;
     }
+    ctx.putImageData(pixels, 0, 0);
   }
 
   window.render = ({ id, finish, color }) => {
-    const size = 192;
+    const size = 240;
     const definition = definitions.find(d => d.id === id);
     const surface = mountCanvas(document.body, id, definition);
     const images = [];
-    for (const expression of ["idle", "sleep", "think"]) {
+    for (const expression of ["idle", "think"]) {
       const state = { id: "snapshot", pose(ctx) {
         const pose = expression === "think" ? stateDefinition("thinking").pose(ctx) : ctx.base;
-        // Rune owns movement. The header already communicates progress beside the face.
-        const eyes = id === "chad" ? { squintL: 1, squintR: 1, blink: 0.31 } : {};
-        return { ...pose, roll: 0, marks: [], ...eyes, ...(expression === "sleep" ? {blink: 1} : {}) };
+        return { ...pose, yaw: -pose.yaw, roll: 0, marks: [] };
       }};
+      // Studio draws the moving face. Omit both the flat eye paths and the 3D sockets.
       const frame = avatarFrame(definition, { color, state, reducedMotion: true });
+      frame.shapes = frame.shapes.filter(shape => shape.kind !== "eye");
+      frame.surface.eyes = [];
       paintCanvas(surface, frame, size, frame.color, frame.ink, materials[finish]);
       const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
       const ctx = canvas.getContext("2d");
       ctx.drawImage(surface.canvas, surface.left, surface.top);
-      if (id === "chad" && finish === "Fluffy" && expression !== "sleep") {
-        ctx.scale(size / 100, size / 100);
-        glints(ctx, frame);
-      }
+      if (finish === "Glass") tintGlass(ctx, size, color);
       images.push(canvas.toDataURL().split(",")[1]);
     }
     releaseCanvas(surface);
@@ -77,16 +79,11 @@ async function setup(gallery) {
 }
 
 function encode(dir, frames) {
-  const [open, closed, thinking] = frames.map((b64, i) => {
+  return frames.map((b64, i) => {
     const file = path.join(dir, i + ".png");
     fs.writeFileSync(file, Buffer.from(b64, "base64"));
-    return file;
+    return execFileSync("cwebp", ["-quiet", "-q", "94", "-sharp_yuv", file, "-o", "-"]);
   });
-  const idle = path.join(dir, "idle.webp"), focus = path.join(dir, "focus.webp");
-  execFileSync("img2webp", ["-loop", "0", "-sharp_yuv", "-lossy", "-q", "94",
-    "-d", "4490", open, "-d", "110", closed, "-o", idle], { stdio: "pipe" });
-  execFileSync("cwebp", ["-quiet", "-q", "94", "-sharp_yuv", thinking, "-o", focus]);
-  return [fs.readFileSync(idle), fs.readFileSync(focus)];
 }
 
 function pack(images) {

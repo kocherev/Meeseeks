@@ -1215,7 +1215,7 @@ fn a_due_reminder_has_one_reply_target_and_no_synthetic_user_message() {
 }
 
 #[test]
-fn live_default_and_saved_gallery_use_different_render_paths() {
+fn saved_chad_uses_the_same_live_expression_layer_as_meeseeks() {
     let mut rt = open(393., 852., 0);
     assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFluffy\nBlue\n");
     assert!(rt.effect_slots().count() >= 2);
@@ -1227,25 +1227,64 @@ fn live_default_and_saved_gallery_use_different_render_paths() {
         rt.frame(0.05);
     }
     assert_eq!(rt.state.appearance().encode(), "Chad\nFlat\nRed\n");
-    assert_eq!(rt.effect_slots().count(), 0);
+    assert!(rt.effect_slots().count() >= 2);
+    assert_eq!(
+        settings::Appearance::load("Sprout\nGlass\nTeal").encode(),
+        "Sprout\nGlass\nTeal\n"
+    );
 }
 
 #[test]
-fn live_materials_round_trip_and_return_from_flat() {
+fn changing_faces_preserves_glass_and_color() {
     let mut rt = open(393., 852., 0);
     let select = |rt: &mut Runtime<Chat>, key: &str| {
         assert!(rt.accessibility_action(key, Action::Click, None), "{key}");
         rt.frame(0.1);
     };
-    select(&mut rt, "settings");
+    select(&mut rt, "profile");
     select(&mut rt, "material-item-1");
     let glass = rt.state.appearance();
     assert_eq!(glass.encode(), "Meeseeks\nGlass\nBlue\n");
     assert_eq!(settings::Appearance::load(&glass.encode()), glass);
+    select(&mut rt, "color-4");
+    let originals = [
+        "Chad",
+        "Controller",
+        "Barbell",
+        "Mug",
+        "Lightbulb",
+        "Chat",
+        "Sprout",
+        "Watering Can",
+        "Book",
+        "Brain",
+        "Bull",
+        "Bunny",
+        "Camera",
+        "Cat",
+        "Cloud",
+        "Egg",
+        "Ghost",
+        "Magnifier",
+        "Paint Brush",
+        "Palette",
+        "Rocket",
+        "Shield",
+        "Star",
+        "Witch Hat",
+        "Meeseeks",
+    ];
+    for (i, name) in originals.iter().enumerate() {
+        select(&mut rt, &format!("face-{i}"));
+        let look = rt.state.appearance();
+        assert_eq!(look.encode(), format!("{name}\nGlass\nTeal\n"));
+        assert_eq!(settings::Appearance::load(&look.encode()), look);
+    }
+    assert!(!rt.accessibility_action("face-25", Action::Click, None));
+    assert!(!rt.accessibility_action("material-item-2", Action::Click, None));
     select(&mut rt, "face-0");
     select(&mut rt, "material-item-1");
-    assert_eq!(rt.state.appearance().encode(), "Chad\nFlat\nBlue\n");
+    assert_eq!(rt.state.appearance().encode(), "Chad\nFlat\nTeal\n");
     select(&mut rt, "face-24");
-    assert_eq!(rt.state.appearance(), settings::Appearance::default());
-    assert_eq!(character::COLORS, meeseeks_studio::PALETTE);
+    assert_eq!(rt.state.appearance().encode(), "Meeseeks\nFluffy\nTeal\n");
 }
