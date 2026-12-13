@@ -1,7 +1,7 @@
 //! Rune owns presentation. Render each coat once per pose, then composite moving lids
 //! at the element's position without re-running the volume or strand passes.
 use crate::{
-    PALETTE, Studio, dye,
+    Face, PALETTE, dye,
     gpu::{self, RGBA},
     mesh::Mesh,
     model::Outline,
@@ -19,9 +19,25 @@ use rune::{
     },
 };
 
-#[derive(Default)]
-pub struct Renderer(Option<Art>);
-const SLOTS: usize = 12;
+pub struct Portrait {
+    pub face: Face,
+    pub fluffy: bool,
+    pub color: usize,
+}
+
+pub struct Renderer<S> {
+    art: Option<Art>,
+    portrait: fn(&S, [f32; 4]) -> Portrait,
+}
+
+impl<S> Renderer<S> {
+    pub fn new(portrait: fn(&S, [f32; 4]) -> Portrait) -> Self {
+        Self {
+            art: None,
+            portrait,
+        }
+    }
+}
 struct Art {
     format: w::TextureFormat,
     glass: w::RenderPipeline,
@@ -41,7 +57,7 @@ struct Art {
     slices: crate::slices::Slices,
     tuft: Tuft,
     anchors: [f32; 4],
-    slots: [Option<Slot>; SLOTS],
+    slots: Vec<Slot>,
 }
 
 struct Surface {
@@ -117,7 +133,7 @@ impl Art {
                 0.,
                 0.,
             ],
-            slots: std::array::from_fn(|_| None),
+            slots: Vec::new(),
         }
     }
     fn slot(&self, d: &w::Device, pixels: u32, fur: bool, scale: f32) -> Slot {
@@ -185,29 +201,30 @@ impl Art {
             composite,
         }
     }
-    fn prepare(
+    fn prepare<S>(
         &mut self,
-        f: &mut Frame<'_, Studio>,
+        f: &mut Frame<'_, S>,
         slot_id: usize,
         rect: [f32; 4],
-        payload: [f32; 4],
+        width: f32,
+        portrait: Portrait,
     ) {
         let (d, q) = (f.device, f.queue);
         let [x, y, w, h] = rect;
-        let width = payload[0];
-        let i = payload[1] as usize;
+        let Portrait {
+            face: model,
+            fluffy: fur,
+            color,
+        } = portrait;
         let scale = w.min(width * 2.).clamp(96., 768.).round() / 100.;
         let pixels = (126. * scale).ceil().min(1024.) as u32;
-        let fur = i >= 5;
-        if self.slots[slot_id]
-            .as_ref()
-            .is_none_or(|s| s.pixels != pixels)
+        if slot_id == self.slots.len() {
+            self.slots.push(self.slot(d, pixels, fur, scale));
+        } else if self.slots[slot_id].pixels != pixels || self.slots[slot_id].msaa.is_some() != fur
         {
-            self.slots[slot_id] = Some(self.slot(d, pixels, fur, scale));
+            self.slots[slot_id] = self.slot(d, pixels, fur, scale);
         }
-        let slot = self.slots[slot_id].as_mut().unwrap();
-        let model = &f.rt.state.faces[i];
-        let color = f.rt.state.color;
+        let slot = &mut self.slots[slot_id];
         let [yaw, pitch] = model.angle;
         let view = [yaw.sin(), yaw.cos(), pitch.sin(), pitch.cos()];
         let e = model.eyes(width);
@@ -313,25 +330,32 @@ impl Art {
     }
 }
 
-impl Compositor<Studio> for Renderer {
+impl<S: 'static> Compositor<S> for Renderer<S> {
     fn release_gpu(&mut self) {
-        self.0 = None;
+        self.art = None;
     }
-    fn render(&mut self, f: &mut Frame<'_, Studio>) {
-        if self.0.as_ref().is_none_or(|a| a.format != f.format) {
-            self.0 = Some(Art::new(f.device, f.queue, f.format));
-        }
-        let art = self.0.as_mut().unwrap();
-        let mut visible = [None; SLOTS];
-        for slot in f.effect_slots() {
-            visible[slot.mark as usize - 1] = Some((slot.rect, slot.data));
-        }
-        for (i, v) in visible.into_iter().enumerate() {
-            if let Some((rect, payload)) = v {
-                art.prepare(f, i, rect, payload);
-            } else {
-                art.slots[i] = None;
+    fn render(&mut self, f: &mut Frame<'_, S>) {
+        // A transition can put two instances of one portrait on screen at once.
+        // The instance index links each draw to its own uniform in this frame.
+        let visible: Vec<_> = f
+            .effect_slots()
+            .map(|slot| (slot.index, slot.rect, slot.data, slot.rect[2] / slot.scale))
+            .collect();
+        if visible.is_empty() {
+            if let Some(art) = &mut self.art {
+                art.slots.clear();
             }
+            f.draw_ui();
+            return;
+        }
+        if self.art.as_ref().is_none_or(|a| a.format != f.format) {
+            self.art = Some(Art::new(f.device, f.queue, f.format));
+        }
+        let art = self.art.as_mut().unwrap();
+        art.slots.truncate(visible.len());
+        for (i, &(_, rect, data, width)) in visible.iter().enumerate() {
+            let portrait = (self.portrait)(&f.rt.state, data);
+            art.prepare(f, i, rect, width, portrait);
         }
         let clear = f.rt.clear_color();
         f.ui.prepare(
@@ -342,7 +366,8 @@ impl Compositor<Studio> for Renderer {
             f.size,
         );
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            let slot = art.slots[site.mark as usize - 1].as_ref().unwrap();
+            let i = visible.binary_search_by_key(&site.index, |s| s.0).unwrap();
+            let slot = &art.slots[i];
             // Rune composites transitions in a smaller target with its own origin.
             if site.in_layer {
                 let [x, y, w, h] = site.instance.rect;

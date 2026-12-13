@@ -201,7 +201,7 @@ pub const SCENES: &[Scene] = &[
     ("flat", |s| {
         chat(s);
         s.page = Page::Settings;
-        s.change_appearance(|look| look.material = 1);
+        s.change_appearance(|look| *look = settings::Appearance::load("Chad\nFlat\nRed"));
     }),
     ("notes", |s| {
         chat(s);

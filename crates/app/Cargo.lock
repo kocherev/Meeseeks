@@ -2392,6 +2392,7 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "meeseeks-device",
+ "meeseeks-studio",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
@@ -2420,6 +2421,15 @@ dependencies = [
  "tokio",
  "turso",
  "uuid",
+]
+
+[[package]]
+name = "meeseeks-studio"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "rune",
+ "tiny-skia 0.12.0",
 ]
 
 [[package]]

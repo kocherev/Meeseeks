@@ -4,10 +4,18 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["studio"]
+studio = ["rune/tooling"]
+
+[[bin]]
+name = "meeseeks-studio"
+required-features = ["studio"]
+
 [dependencies]
 bytemuck = "1"
 tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", features = ["tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
 [profile.dev]
 debug = 0
 

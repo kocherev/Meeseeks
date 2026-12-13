@@ -5,7 +5,7 @@ pub enum Mode {
     Sleep,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Lid {
     pub value: f32,
     pub wink: bool,
@@ -51,6 +51,7 @@ impl Lid {
     }
 }
 
+#[derive(Clone)]
 pub struct Face {
     pub mode: Mode,
     pub angle: [f32; 2],

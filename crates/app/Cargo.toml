@@ -11,6 +11,7 @@ edition = "2024"
 preview = ["rune/tooling"]
 
 [dependencies]
+meeseeks-studio = { path = "../studio", default-features = false }
 meeseeks-device = { path = "../device" }
 
 rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", features = ["native-file-dialog"] }
