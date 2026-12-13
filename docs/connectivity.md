@@ -31,13 +31,21 @@ At execution Core checks the device that last authorized the task. Revocation st
 
 A completed check can advance a device’s history without showing a message. A `hidden` event applies only to a completed scheduled run. It removes the pending row and keeps the sequence number. A failure cannot be hidden. Clients without this option can show the saved status.
 
+## Skills, connections and computer access
+
+A server with context version 4 or later accepts a new chat’s `context.capability_revision` from the latest settings. The revision covers the roster, capture policies, library and approved feeds. Version 5 also covers changes to the installed computer service. A stale revision removes access for this turn. Ask the owner to send a new message after refreshing. Never upgrade a queued grant. A version 4 client can still use assigned skills after a server upgrade.
+
+Use [the library operations](../crates/device/src/library.rs) and [computer inspection](../crates/device/src/computer.rs) only when the session advertises support. Pairing, roster and context headers are required. For example, send `{"op":"computer_owner","request":"info-1","agent":"chad","operation":{"kind":"status"}}`. A response can have `{"request":"info-1","agent":"chad","response":{"kind":"status","data":{"available":false,"status":{"revision":0,"files":[],"last":null}}}}`. This agent has no saved files or recent runs. The service is unavailable.
+
+Check both agent and request before showing the response. Clear private results on a profile switch or lost access. Keep saved files and audits readable when only the worker is offline. Render file contents as text. A device cannot supply a script, run a tool directly or approve a new external connection. See [computer limits](computers.md#use-in-chat).
+
 ## History access
 
 A server that reports `context.version` of 2 or later supports [source lookup](continuity.md) in normal chat. The header remains `x-meeseeks-context: 1`. Use the lesser of the client and server protocol versions for each new grant. Retain the queued version when resending. A version 1 grant can still use memory. It cannot read previous messages. Tool responses stay inside the private model turn. Message numbers in the answer refer to the same job IDs as the local timeline. Treat model-generated citations as unverified until checked against that agent’s original text.
 
 ## Memory controls
 
-Send `x-meeseeks-agents: 1`, `x-meeseeks-roster: 1` and `x-meeseeks-context: 1` on paired requests. A page can contain `context` with a protocol version, a monotonic revision and an array of agent capture policies. Pass `context_revision` on the next poll. Use the policy for the message’s agent at enqueue time. Never add consent during a retry. If permission changed, Core can still deliver the message without automatic capture. Cache version 6 preserves drafts and existing queued grants from earlier versions. Older clients refuse the upgraded cache. Restore the pre-upgrade copy with its matching app if you need to roll back. Reconcile new drafts and unsent messages first.
+Send `x-meeseeks-agents: 1`, `x-meeseeks-roster: 1` and `x-meeseeks-context: 1` on paired requests. A page can contain `context` with a protocol version, a monotonic revision and an array of agent capture policies. Pass `context_revision` on the next poll. Use the policy for the message’s agent at enqueue time. Never add consent during a retry. If permission changed, Core can still deliver the message without automatic capture. Cache version 7 preserves drafts and existing queued grants from earlier versions. Older clients refuse the upgraded cache. Restore the pre-upgrade copy with its matching app if you need to roll back. Reconcile new drafts and unsent messages first.
 
 The [native session](../crates/device/src/session.rs) exposes `Snapshot.context` and accepts `Command::Memory(memory::Query)`. Read [the operations and replies](../crates/device/src/memory.rs). Use a unique request ID of up to 110 letters, numbers, hyphens, underscores or dots. Match `Snapshot.memory` by agent and request ID before rendering it. The reply is transient. A new session does not recover a page of private text from the device database. Refresh after a confirmed change. If an outcome is uncertain, retry with the original ID. Re-read after HTTP 409. Disable unsupported controls on 426. An unpaired client cannot call the API. No device can issue a model tool request.
 

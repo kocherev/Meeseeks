@@ -7,6 +7,35 @@ is no profile path, credential, model call, network endpoint or agent selector
 in the request. This is a limited BusyBox environment with a shared host kernel.
 Keep the feature off on hosts that have not passed the checks below.
 
+## Use in chat
+
+Ask Sales, “Use your computer to add the three amounts 120, 30 and 14. Save the total as total.txt.” Ask Chad what files are in its own workspace. Chad should have no access to Sales’ file. Under a different name, the same agent retains its files. Archiving an agent hides its workspace until the owner restores the same agent ID.
+
+One new ordinary owner message with a current version 5 grant can request up to eight computer tool calls and one run. Attachments, forwarded file imports, reminders, scheduled work, older queued messages and specialist review turns cannot start a job. The computer has no connection to host files, business feeds, account login or the Internet. The model supplies a script and may incorporate text from the conversation. Keep secrets out of messages and files. Saved files are independent of memory and chat history. Forgetting a note does not delete any copies the owner saved in files or backups.
+
+The tool uses `status` to inspect this agent’s workspace revision, file list and any receipt for this turn. `read` takes one name. `run` takes `expected_revision` from status and a script. Multiple calls with the same script and revision in this turn return the same receipt. A repeat never starts a second process or returns old output streams. A different script needs another owner message. The model sees only its current run’s receipt.
+
+Inspect the signed-in owner’s saved files and earlier receipts with the [device protocol](connectivity.md#skills-connections-and-computer-access) or the terminal. These reads do not start a model turn or worker.
+
+```sh
+meeseeks computer status sales
+meeseeks computer read sales total.txt
+meeseeks computer audit sales 10
+```
+
+| Result | What to do |
+| --- | --- |
+| `available: false` | The installation check failed or the optional service is absent. Inspect saved files or contact the host administrator. |
+| `running` | Wait or stop the original chat job. |
+| `committed` | Read the saved file at the new revision. |
+| `failed` | Inspect the nonzero exit status. The previous files remain. |
+| `cancelled` | The run lost access, the caller disconnected or the owner stopped it. Files did not change. |
+| `uncertain` | Check the prior files and this receipt. Core cannot confirm the outcome and will not run the script again automatically. |
+
+If a single chat both changes a routine and starts a computer run, the two receipts are independent. After interruption, check the routine confirmation and the computer outcome before retrying. The chat needs attention even if the routine was saved.
+
+A positive availability check confirms the socket configuration. A busy or unhealthy worker can still fail. The socket’s owner, group, mode and identity are checked before sending files. Core checks the active job, account, device, roster and permissions again before saving the result. A reboot or replacement socket requires a fresh grant.
+
 ## Contract
 
 Use [the Rust protocol](../crates/computer/src/lib.rs). Connect once to
@@ -136,6 +165,8 @@ connection and all four runs still finish. The outer service limit is
 stop a job while it runs, interrupt Core and repeat a receipt. Check saved data
 after each case, including a disconnected worker. No failed or uncertain run
 may replace the workspace or cause a second invocation.
+
+For a full Core check, build the `restart` fixture with `cargo test --locked --release -p meeseeks --test restart --no-run --target x86_64-unknown-linux-musl`. In a fresh disposable guest stage it beside the matching Core executable as `restart` and `meeseeks`. Keep both outside the worker root. With no real credentials and the socket off, run `restart --verify-no-computer` as the Core user. It must complete with no worker connections and no reservations. Start the tested socket in that guest and run `restart --verify-computer`. The [test fixture](../crates/meeseeks/tests/support/computer.rs) uses a synthetic Codex process, a paired client and Core’s real local tool connection. Expect ten accepted connections. Confirm both loss of the main role and early turn completion cancel pending runs. Check for zero open connections, no remaining workers and unchanged binary digests. Run this check only in a test guest.
 
 For rollback, disable new grants, close active streams and stop the socket.
 Stop any remaining instances and check their cgroups are empty before
