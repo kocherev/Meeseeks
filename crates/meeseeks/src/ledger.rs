@@ -8,8 +8,10 @@ use turso::{Connection, Row};
 mod access;
 pub use access::ChatAccess;
 mod archive;
+mod history;
 mod reactions;
 mod reminders;
+pub use history::{HistoryOrigin, HistorySource, advance_history_floor};
 pub use reminders::{
     ChatTools, ReminderAction, ReminderPoll, Reply as ReminderReply, ScriptApprovals, Task,
 };
@@ -152,6 +154,7 @@ impl Ledger {
             (),
         )
         .await?;
+        history::install(&db).await?;
         Ok(Self { db })
     }
 
