@@ -128,6 +128,25 @@ impl Notebook {
         capture(&self.db, agent).await
     }
 
+    /// Read all decisions for an update page without a query per specialist.
+    pub async fn policies(&self) -> Result<std::collections::HashMap<Agent, Capture>> {
+        let mut values = std::collections::HashMap::new();
+        let mut rows = self
+            .db
+            .query("SELECT agent,enabled,revision FROM note_capture", ())
+            .await?;
+        while let Some(row) = rows.next().await? {
+            values.insert(
+                row.get::<String>(0)?.parse()?,
+                Capture {
+                    enabled: row.get::<i64>(1)? == 1,
+                    revision: row.get(2)?,
+                },
+            );
+        }
+        Ok(values)
+    }
+
     pub async fn set_capture(
         &mut self,
         agent: Agent,

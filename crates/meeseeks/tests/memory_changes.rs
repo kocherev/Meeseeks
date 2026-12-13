@@ -623,3 +623,53 @@ async fn concurrent_retries_share_one_receipt() -> Result<()> {
     assert_eq!(first.history(Sales, "renewal").await?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn specialists_keep_their_capture_settings_and_cannot_replace_a_peer_share() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    let alex = Agent::generate();
+    assert!(notes.policies().await?.is_empty());
+    let consent = notes.set_capture(alex, 0, true).await?;
+    assert_eq!(
+        notes.policies().await?,
+        std::collections::HashMap::from([(alex, consent)])
+    );
+    notes
+        .apply(&origin(Chad, 1), "a", "currency", 0, &save("EUR"))
+        .await?;
+    notes
+        .apply(&origin(alex, 2), "b", "currency", 0, &save("GBP"))
+        .await?;
+    let share = Action::Share { recipient: Sales };
+    notes
+        .apply(&origin(Chad, 3), "c", "currency", 1, &share)
+        .await?;
+    assert!(
+        notes
+            .apply(&origin(alex, 4), "d", "currency", 1, &share)
+            .await
+            .is_err()
+    );
+    assert_eq!(notes.visible(Sales).await?[0].text.as_deref(), Some("EUR"));
+    assert_eq!(notes.history(alex, "currency").await?.len(), 1);
+    notes
+        .apply(
+            &origin(Chad, 5),
+            "e",
+            "currency",
+            2,
+            &Action::Unshare { recipient: Sales },
+        )
+        .await?;
+    notes
+        .apply(&origin(alex, 6), "d", "currency", 1, &share)
+        .await?;
+    drop(notes);
+    let notes = Notebook::open(db.connect()?).await?;
+    assert_eq!(notes.capture(alex).await?, consent);
+    assert_eq!(notes.capture(Sales).await?, Capture::default());
+    assert_eq!(notes.visible(Sales).await?[0].text.as_deref(), Some("GBP"));
+    assert_eq!(notes.visible(Chad).await?[0].text.as_deref(), Some("EUR"));
+    Ok(())
+}
