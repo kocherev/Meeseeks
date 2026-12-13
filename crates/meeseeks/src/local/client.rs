@@ -60,7 +60,7 @@ const HELP: &str = "Meeseeks Core · Chad · Chief of Staff
 pub async fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if matches!(&args[..], ["profile-format"]) {
-        println!("7");
+        println!("{PROFILE_FORMAT}");
         return Ok(());
     }
     if matches!(&args[..], ["help" | "--help" | "-h"]) {

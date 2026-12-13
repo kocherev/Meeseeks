@@ -17,7 +17,7 @@ This covers local recovery. Check systemd, outbound network access, off-host sto
 
 ## Build a release
 
-On a trusted Linux builder matching the host architecture and Ubuntu version, pin the source revision and [official Codex executable](https://github.com/openai/codex/releases). Verify its provenance before bundling. Record the chosen versions and the manifest hash outside the bundle.
+On a trusted Linux builder matching the host architecture and Ubuntu version, pin the source revision and [official Codex executable](https://github.com/openai/codex/releases). Verify its provenance before bundling. Record the chosen versions and the manifest hash outside the bundle. After activation, compare the running service’s `meeseeks status` fields `version` and `profile_format` with the release and its `PROFILE_FORMAT` file. Check the running executable against the release path as well.
 
 ```bash
 set -eu
