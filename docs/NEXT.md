@@ -1,6 +1,6 @@
 # Verify scheduling on the private pilot
 
-The [three schedule types](scheduling.md) work locally in both service agents. Pilot deployment and real-device alerts need a separate release check. Keep optional scripts disabled unless the owner installs approved files.
+The [three schedule types](scheduling.md) shipped to the pilot in 0.0.9. Verify real-device display and taps separately. See [release evidence](releases.md). Keep optional scripts disabled unless the owner installs approved files.
 
 ## Repeatable local checks
 
@@ -12,7 +12,7 @@ The [three schedule types](scheduling.md) work locally in both service agents. P
 
 ## Release checks
 
-1. Verify the target and approval for the [format 7 upgrade](operations.md#upgrade-or-roll-back). Record the installed Codex version. Take and verify a stopped backup. Upgrade the service and both clients. Confirm the chats, drafts and queued messages still belong to the original agents.
+1. Verify the target and approval for the [profile upgrade](operations.md#upgrade-or-roll-back). Record the installed Codex version. Take and verify a stopped backup. Upgrade the service and both clients. Confirm the chats, drafts and queued messages still belong to the original agents.
 2. In Chad’s existing chat, say “Remind me in ten minutes to stretch.” Check the saved time, one confirmation and no alert yet. Quit both apps. Restart the service before the deadline. Verify one message, one alert per opted-in device and the correct chat after each tap.
 3. Ask Sales for its reminders. Verify Chad’s entry is absent. Create a Sales timer. Change the time while paused, resume it and cancel it. Confirm every step from the other device.
 4. In each chat, schedule a one-time summary and change the decision before the deadline. Close both apps. Verify a single final message in the correct chat on both devices. Check the alert opens the result.

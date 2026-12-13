@@ -2,7 +2,7 @@
 
 **Direction · 13 December 2026** · Talk to an agent in ordinary language. It can answer, ask for a missing detail or use an authorized tool. Chad is the default. A person can use Meeseeks for personal matters, for work or for both. No company setup, specialist or command syntax is required.
 
-Core can [send reminders, run agent tasks and run approved scripts](docs/scheduling.md) in any agent’s chat. [Legacy reviews](docs/qualification.md) remain available for reference. The private pilot needs a separate [device check](docs/NEXT.md).
+Core can [send reminders, run agent tasks and run approved scripts](docs/scheduling.md) in any agent’s chat. [Legacy reviews](docs/qualification.md) remain available for reference. See the [release evidence](docs/releases.md) and remaining [device checks](docs/NEXT.md).
 
 ## What belongs where
 
@@ -16,8 +16,8 @@ Core can [send reminders, run agent tasks and run approved scripts](docs/schedul
 ## Build order
 
 1. **Complete · Retire the lead demo.** Core no longer runs `/qualify`. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
-2. **Implemented locally · Let Codex act in an existing chat.** Use one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
-3. **Implemented locally · Run scheduled work in every agent’s chat.** Let a person ask for a one-time task or a routine. At the deadline, the selected agent does the work and returns the result. A reminder still delivers saved text. An approved script can run without a model. Use the same clock, permissions, job history and delivery path for all agents. See [the execution plan](#scheduled-work).
+2. **Released in 0.0.9 · Let Codex act in an existing chat.** Use one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
+3. **Released in 0.0.9 · Run scheduled work in every agent’s chat.** Let a person ask for a one-time task or a routine. At the deadline, the selected agent does the work and returns the result. A reminder still delivers saved text. An approved script can run without a model. Use the same clock, permissions, job history and delivery path for all agents. See [the execution plan](#scheduled-work).
 
 ### Release plan
 
@@ -25,7 +25,7 @@ These are release targets. A merge, a pilot deployment and a verified device rel
 
 | Target | Owner experience | Required proof |
 | --- | --- | --- |
-| 0.0.9 · Routines | Ask either agent to do work later. See a result in the right chat. | Record distinct release and build IDs. Follow the [format 7 upgrade](docs/operations.md#upgrade-or-roll-back) and [device checks](docs/NEXT.md) after release approval. Verify the stopped backup, service, Mac, physical iPhone, quiet checks and one alert per opted-in device. Begin measuring usage. |
+| 0.0.9 · Routines | Ask either agent to do work later. See a result in the right chat. | Record distinct release and build IDs. Follow the [profile upgrade](docs/operations.md#upgrade-or-roll-back) and [device checks](docs/NEXT.md) after release approval. Verify the stopped backup, service, Mac, physical iPhone, quiet checks and one alert per opted-in device. Begin measuring usage. |
 | 0.0.10 · Agents and Soul | Start with Chad. Create, edit, rename or archive specialists in chat. Choose a different main agent. | Add a third agent without code changes. Switch the main agent across devices. Restart, undo a Soul edit and verify each chat, draft, routine and alert still belongs to its original agent. |
 | 0.0.11 · Memory | Agents notice durable facts. Ask what was saved, why, who can see it, or correct, share and forget it. | Verify automatic capture, opt-out, scoped recall, conflicting facts, stale corrections, revoked sharing and unavailable Hindsight. |
 | 0.0.12 · Continuity | Keep one visible conversation per agent in each space. Find an earlier decision with its source after compaction. | Force repeated compactions in a disposable profile. Resume after a restart. Compare exact recall, privacy, latency and usage against the same conversations before compaction. |
@@ -34,6 +34,8 @@ These are release targets. A merge, a pilot deployment and a verified device rel
 | 0.0.15 · Independent computers | Give an agent its own isolated execution environment when its work needs one. | Test network and file boundaries, unavailable workers, cancellation, resource limits, recovery and teardown. Verify that the host, credentials and other agents remain inaccessible. |
 
 ### Create and manage agents
+
+See the [owner guide](docs/agents.md) for chat examples, recovery and the local API.
 
 A new owner opens directly into Chad’s chat. The pilot uses a paired owner profile. Future account creation uses the same first-run behavior. Keep existing Chad and Sales profiles intact. Do not add a specialist the new owner never requested.
 

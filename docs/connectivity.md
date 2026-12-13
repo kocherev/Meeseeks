@@ -2,7 +2,7 @@
 
 **Target** · The owner can use the same conversation on iPhone and Mac without opening a terminal, manually connecting a VPN or waiting for a model before seeing history.
 
-**Core v0.0.9** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
+**Core v0.0.10** · One owner controls one private profile. By default, the service accepts only local connections. The [private server](operations.md) can also accept paired devices over TLS. The [two-client test](local.md#try-two-local-clients) uses distinct credentials and independent databases on one computer. Measure cellular and Wi-Fi recovery separately.
 
 | Path | Authority |
 | --- | --- |
@@ -15,7 +15,9 @@ The service stores a SHA-256 fingerprint per credential. It checks access while 
 
 The profile serves a single owner. Paired devices can read both conversations. Each agent has a separate thread, workspace, queue and draft. They share one account and runtime home. This separation does not protect one customer from another. Use a separate installation for each company.
 
-Clients send `x-meeseeks-agents: 1`. Updates name the available agents. An absent list means Chad only. An older client gets HTTP 426 before a page with a Sales event can enter its history. Its pairing remains valid. The updated app moves the locked credential to `pairing-v2.json` before opening an agent-aware cache. Leave the file name unchanged.
+Clients send `x-meeseeks-agents: 1` and `x-meeseeks-roster: 1`. The events page lists active IDs and includes a roster with its revision, main agent, names, roles, archive flags and Soul revision numbers. A client can wait for a different `roster_revision` even when there are no new jobs. Fetch private Soul text separately. A stale roster edit or a submit to an archived agent returns HTTP 409. Keep the draft and refresh the roster. Never substitute another agent.
+
+A new message addressed to the main agent may request `agent_tools: 1`. Core records the original authority and checks the current role and device again at execution. A retry or a subsequent promotion cannot add management rights. Legacy clients without roster support get HTTP 426 after the first roster change. Their pairing remains valid. Older single-agent clients must also upgrade before receiving any other agent’s history. Keep `pairing-v2.json` in place.
 
 For [legacy lead reviews](qualification.md), only `archive_review: true` allows the device to send the saved request. A rolled-back server rejects the new field. A server that receives the old field returns the saved receipt or archives the request without invoking an agent.
 
