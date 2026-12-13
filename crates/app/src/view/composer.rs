@@ -20,6 +20,65 @@ pub(super) const ADD: Icon = Icon::svg(
     r#"<svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/></svg>"#,
 );
 
+pub(crate) struct Keyboard {
+    pub height: rune::Live<f32>,
+    target: std::cell::Cell<f32>,
+    tracking: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+impl Keyboard {
+    pub fn new(height: f32) -> Self {
+        Self {
+            height: rune::Live::new(height),
+            target: height.into(),
+            tracking: None.into(),
+        }
+    }
+
+    pub fn move_to(&self, target: f32, reduced: bool) {
+        let changed = self.target.replace(target) != target;
+        if reduced {
+            self.tracking.set(None);
+            self.height.snap(target);
+        } else if changed {
+            self.height.set(target);
+            #[cfg(target_os = "ios")]
+            {
+                self.tracking.set(Some(std::time::Instant::now()));
+                self.sample(crate::ios::keyboard_overlap());
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub fn sample(&self, shown: Option<f32>) -> bool {
+        let target = self.target.get();
+        if let Some(y) = shown.filter(|v| v.is_finite())
+            && (y - target).abs() > 0.5
+        {
+            self.height.snap(y.max(0.));
+            return true;
+        }
+        self.tracking.set(None);
+        self.height.snap(target);
+        false
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn poll(&self, tx: &mut rune::Tx) {
+        let Some(start) = self.tracking.get() else {
+            return;
+        };
+        // A detached or interrupted keyboard must never keep the app awake.
+        let visible = (start.elapsed().as_secs_f32() < 0.6)
+            .then(crate::ios::keyboard_overlap)
+            .flatten();
+        if self.sample(visible) {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+    }
+}
+
 pub(crate) fn resize(l: Layout) -> rune::Curve {
     let [x1, y1, x2, y2] = l.t.ease;
     rune::Curve::tween(l.t.dur, rune::Easing::cubic(x1, y1, x2, y2))

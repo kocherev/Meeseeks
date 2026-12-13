@@ -391,6 +391,12 @@ pub(super) fn with_draft(f: impl FnOnce(&Control)) {
     });
 }
 
+pub fn keyboard_overlap() -> Option<f32> {
+    let mut shown = None;
+    with_draft(|control| shown = control.keyboard_overlap());
+    shown
+}
+
 pub fn draft_matches(value: &str) -> bool {
     CANVAS.with_borrow(|canvas| {
         canvas.generation == MOUNTED.get()

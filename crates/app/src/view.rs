@@ -42,6 +42,7 @@ pub struct Layout {
     pub width: f32,
     pub small: bool,
     pub phone: bool,
+    pub keyboard_visible: bool,
     pub compact: bool,
     pub body: TextStyle,
     pub label: TextStyle,
@@ -128,6 +129,7 @@ impl Layout {
             width,
             small,
             phone,
+            keyboard_visible: phone && cx.keyboard_inset() > bottom,
             compact,
             body,
             label,
@@ -418,19 +420,13 @@ fn body(s: &Chat, cx: &mut Cx<Chat>) -> El {
                 .child(composer(s, l).paint_order(2)),
         };
         let pane = if follows_keyboard {
-            // A single jump in bottom padding leaves the growth stack catching up
-            // after the keyboard stops. Reflow the viewport on each step instead.
             let extra = inset - bottom;
-            let overlap = s.keyboard_overlap.get_or_init(|| rune::Live::new(extra));
-            if t.reduced_motion {
-                overlap.snap(extra);
-            } else {
-                overlap.set(extra);
-            }
+            let keyboard = s.keyboard.get_or_init(|| composer::Keyboard::new(extra));
+            keyboard.move_to(extra, t.reduced_motion);
             pane.child(
                 el().key("keyboard-space")
                     .shrink_by(0.)
-                    .live_height(overlap.smooth_with(composer::resize(l))),
+                    .live_height(keyboard.height.smooth_with(composer::resize(l))),
             )
         } else {
             pane
