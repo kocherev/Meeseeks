@@ -107,6 +107,25 @@ impl Service {
         Ok(())
     }
 
+    pub(super) async fn import_skill(
+        &self,
+        store: &mut Store,
+        request: &str,
+        revision: i64,
+        input: &Value,
+    ) -> Result<Value> {
+        meeseeks_device::library::validate_change(request, revision)?;
+        let package = skills::Package::deserialize(input)
+            .map_err(|_| anyhow::anyhow!("Invalid reviewed skill package."))?;
+        let result = store
+            .library
+            .skills
+            .import(&format!("owner.{request}"), revision, &package)
+            .await;
+        self.refresh_library(store).await?;
+        Ok(serde_json::to_value(result?)?)
+    }
+
     pub(super) async fn library_owner(
         &self,
         store: &mut Store,

@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn check() {
+    import();
     owner();
     chat();
     interrupt_lookup();
@@ -115,6 +116,10 @@ fn chat() {
     let send = |args, code| send_request(home, phone, args, code, true);
     send(
         json!({"op":"library_tool","thread":"thread-A","turn":"a","arguments":{"action":"list"}}),
+        401,
+    );
+    send(
+        json!({"op":"import_skill","request":"fake","expected_revision":0,"package":{}}),
         401,
     );
     let revision = || {
@@ -371,4 +376,56 @@ fn interrupt_lookup() {
     drop(stream);
     run(home, &["wait", &job["id"].to_string()]);
     assert!(home.join("lookup-denied").exists());
+}
+
+fn import() {
+    let temp = memory::profile();
+    let home = temp.path();
+    let server = serve(home);
+    let phone = home.join("phone");
+    let device = phone.to_str().unwrap();
+    run(home, &["pair", device]);
+    let content = "---\nname: delivery\ndescription: Check the shipping costs.\nlicense: MIT\n---\nFlag missing dates and fees.\n";
+    let package = json!({"id":"delivery","version":"1.0.0","source":"local:delivery","license":"MIT",
+        "access":[],"digest":meeseeks_device::fingerprint(content),"content":content});
+    send_request(
+        home,
+        device,
+        json!({"op":"import_skill","request":"stage","expected_revision":0,"package":package}),
+        401,
+        true,
+    );
+    assert_eq!(query(home, &["skills", "list"])["snapshot"]["revision"], 0);
+    let import = |spec: &Value| {
+        let mut child = cli(home)
+            .args(["skills", "import", "stage", "0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{spec}").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let receipt = import(&package);
+    assert!(
+        receipt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&receipt.stderr)
+    );
+    let mut changed = package.clone();
+    changed["version"] = json!("1.0.1");
+    assert!(!import(&changed).status.success());
+    drop(server);
+    let _server = serve(home);
+    let again = import(&package);
+    assert!(again.status.success());
+    assert_eq!(again.stdout, receipt.stdout);
+    let snapshot = &query(home, &["skills", "list"])["snapshot"];
+    assert_eq!(snapshot["installed"][0]["digest"], package["digest"]);
+    assert_eq!(snapshot["assignments"], json!([]));
+    assert_eq!(
+        query(home, &["skills", "audit"]).as_array().unwrap().len(),
+        1
+    );
 }

@@ -73,16 +73,30 @@ pub struct Reply {
     pub result: Result<Response, OwnerError>,
 }
 
+fn valid_request(request: &str) -> Result<()> {
+    ensure!(
+        (1..=110).contains(&request.len())
+            && request
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+        "Invalid library request ID."
+    );
+    Ok(())
+}
+
+/// Imports are local operator changes and use the same request and revision limits.
+pub fn validate_change(request: &str, expected_revision: i64) -> Result<()> {
+    valid_request(request)?;
+    ensure!(
+        (0..i64::MAX).contains(&expected_revision),
+        "Invalid library revision."
+    );
+    Ok(())
+}
+
 impl Operation {
     /// Core also checks the envelope before applying its own access and domain rules.
     pub fn validate(&self, request: &str) -> Result<()> {
-        ensure!(
-            (1..=110).contains(&request.len())
-                && request
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
-            "Invalid library request ID."
-        );
         match self {
             Self::Skills | Self::Connections => (),
             Self::SkillAudit { limit } | Self::ConnectionAudit { limit } => {
@@ -97,13 +111,10 @@ impl Operation {
             | Self::Connection {
                 expected_revision, ..
             } => {
-                ensure!(
-                    (0..i64::MAX).contains(expected_revision),
-                    "Invalid library revision."
-                );
+                return validate_change(request, *expected_revision);
             }
         }
-        Ok(())
+        valid_request(request)
     }
 
     fn accepts(&self, response: &Response) -> bool {
@@ -209,22 +220,34 @@ fn matches_skill(change: &skills::Action, r: &skills::Receipt) -> bool {
     }
 }
 
-impl Device {
-    pub async fn library(&self, query: &Query) -> Result<Response> {
-        query.operation.validate(&query.request)?;
+impl Query {
+    pub fn to_request(&self) -> Result<Request> {
+        self.operation.validate(&self.request)?;
         let request = Request::LibraryOwner {
-            request: query.request.clone(),
-            operation: query.operation.clone(),
+            request: self.request.clone(),
+            operation: self.operation.clone(),
         };
         ensure!(
             serde_json::to_vec(&request)?.len() <= crate::REQUEST_LIMIT,
             "Library request too large."
         );
-        let reply: Confirmation = self.request(request).await?;
+        Ok(request)
+    }
+}
+
+impl Confirmation {
+    pub fn verify(self, query: &Query) -> Result<Response> {
         ensure!(
-            reply.request == query.request && query.operation.accepts(&reply.response),
+            self.request == query.request && query.operation.accepts(&self.response),
             "Unexpected library reply."
         );
-        Ok(reply.response)
+        Ok(self.response)
+    }
+}
+
+impl Device {
+    pub async fn library(&self, query: &Query) -> Result<Response> {
+        let reply: Confirmation = self.request(query.to_request()?).await?;
+        reply.verify(query)
     }
 }

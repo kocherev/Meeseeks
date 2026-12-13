@@ -217,6 +217,11 @@ pub enum Request {
         request: String,
         operation: library::Operation,
     },
+    ImportSkill {
+        request: String,
+        expected_revision: i64,
+        package: serde_json::Value,
+    },
     Roster,
     RosterEdit {
         request: String,

@@ -372,6 +372,15 @@ impl Service {
                 Request::LibraryOwner { request, operation } => {
                     return self.library_owner(&mut store, request, operation).await;
                 }
+                Request::ImportSkill {
+                    request,
+                    expected_revision,
+                    package,
+                } => {
+                    return self
+                        .import_skill(&mut store, request, *expected_revision, package)
+                        .await;
+                }
                 Request::AgentSoul { agent, revision } => {
                     return Ok(serde_json::to_value(
                         store.profile.registry.soul(*agent, *revision).await?,

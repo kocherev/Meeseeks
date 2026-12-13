@@ -53,6 +53,19 @@ Change `source` to `bridge` and increase the approval revision. The owner’s lo
 
 Core connects and closes the write half without sending any bytes. The bridge returns one compact JSON line in the same format, ends it with a newline and closes its output. The complete exchange has a one-second deadline and a 256 KiB limit including the newline. The bridge receives no query, agent identity or prompt. No alternate file or stale cached response is used if the bridge fails.
 
+## Manage approvals from the terminal
+
+Run `meeseeks connections list` on the Core host. The JSON shows authorized agent and feed pairs in `approvals`. Use the top-level `revision` for local switch changes. The separate `approval_revision` identifies the operator’s published policy.
+
+For example, if `revision` is 5 and Sales has an approved prices feed, disable that feed just for Sales.
+
+```sh
+printf '%s\n' '{"agent":"sales","id":"prices","enabled":false}' | meeseeks connections apply sales-prices-1 5
+meeseeks connections audit 10
+```
+
+Read the receipt or list again before another change. Use a new request ID for each decision. To recover a lost reply, repeat the same input, ID and revision. To re-enable an approved feed, use `"enabled":true` with the current revision and a new ID. The audit returns the latest 20 changes by default. Choose a limit of 1–100.
+
 ## Use through Core
 
 1. Authenticate the caller. Only the owner or the current main agent can request `snapshot`, `apply` or `audit`. The snapshot contains active recipients and their switches. Changes use its revision and a stable request ID. Retrying the same request returns its saved receipt while the caller and target remain authorized. The audit returns up to 100 recent switch changes. It excludes queries and data.
