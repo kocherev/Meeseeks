@@ -82,6 +82,8 @@ fn explicit_endpoint_and_offline_reset() {
         &["serve", "--listen", "127.0.0.1:0", "--host", "localhost"],
     );
     let status = query(home, &["status"]);
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(status["profile_format"], query(home, &["profile-format"]));
     let bind = format!("127.0.0.1:{}", status["https_port"]);
     run(home, &["invite", &invite]);
     let json: Value = serde_json::from_slice(&fs::read(&invite).unwrap()).unwrap();

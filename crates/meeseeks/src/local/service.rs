@@ -313,6 +313,8 @@ impl Service {
                     let (enabled, paused) = store.ledger.reminder_counts().await?;
                     return Ok(json!({
                         "pid": std::process::id(),
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "profile_format": PROFILE_FORMAT,
                         "active": self.busy(&store),
                         "https_port": self.endpoint.as_ref().map(|endpoint|endpoint.port),
                         "notifications": store.push.status().await?,
