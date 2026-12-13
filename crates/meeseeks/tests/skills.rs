@@ -63,6 +63,7 @@ async fn catalog_add_is_one_scoped_change_and_never_exposes_unassigned_instructi
     let (_, mut library) = setup(&db).await?;
     let main = Actor::Main(Chad);
     assert_eq!(library.snapshot(main).await?.revision, 0);
+    assert_eq!(library.revision().await?, 0);
     assert!(library.snapshot(Actor::Main(Sales)).await.is_err());
     assert!(
         library
@@ -77,6 +78,7 @@ async fn catalog_add_is_one_scoped_change_and_never_exposes_unassigned_instructi
     assert_eq!(library.apply(main, "add", 0, &add(Sales)).await?, receipt);
     assert!(library.apply(main, "add", 0, &add(Chad)).await.is_err());
     assert!(library.apply(main, "stale", 0, &add(Chad)).await.is_err());
+    assert_eq!(library.revision().await?, receipt.revision);
     let snapshot = library.snapshot(Actor::Owner).await?;
     assert_eq!(snapshot.installed.len(), 1);
     assert_eq!(snapshot.assignments.len(), 1);

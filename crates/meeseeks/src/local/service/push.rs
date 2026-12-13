@@ -421,6 +421,7 @@ mod tests {
             context: Some(context::Grant {
                 version: 3,
                 roster_revision: Some(1),
+                capability_revision: None,
                 capture_revision: None,
             }),
         };
@@ -622,6 +623,7 @@ mod tests {
             endpoint: None,
             store: tokio::sync::Mutex::new(Store {
                 roster: profile.registry.snapshot().await?,
+                library: super::super::library::Library::open(&profile, None).await?,
                 profile,
                 workers: Default::default(),
                 ledger,

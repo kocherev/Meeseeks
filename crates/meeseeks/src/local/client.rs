@@ -1,3 +1,5 @@
+mod library;
+
 use super::*;
 use crate::state::Profile;
 use anyhow::bail;
@@ -46,6 +48,13 @@ const HELP: &str = "Meeseeks Core
   meeseeks agents apply REQUEST REVISION   Read one roster change as JSON from stdin
   meeseeks agents soul ID [REVISION]       Read a versioned Soul record
   meeseeks soul ID [REVISION]              Export the Markdown text to stdout
+  meeseeks skills list                     Show the catalog and snapshot.revision
+  meeseeks skills audit [N]                Show the latest 1–100 changes (default 20)
+  meeseeks skills apply REQUEST REVISION   Read one skill action as JSON from stdin
+  meeseeks skills import REQUEST REVISION  Read a reviewed package as JSON from stdin
+  meeseeks connections list                Show approved feeds and the current revision
+  meeseeks connections audit [N]           Show the latest 1–100 changes (default 20)
+  meeseeks connections apply REQUEST REVISION   Read one feed switch as JSON from stdin
   meeseeks chat --agent ID        Open a specific agent on the running service
   meeseeks submit [--agent ID] [--id ID] [MESSAGE]   Queue one message (or read stdin)
   meeseeks submit '/remind in 10m Check notes'   Set a reminder or use /remind list
@@ -96,6 +105,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         ["owner-mcp"] => return super::tools::serve(home.into(), true).await,
         ["chat", "--agent", id] => return chat(home, Some(id.parse()?)).await,
         ["agents"] => exchange(home, Request::Roster).await?,
+        ["skills" | "connections", ..] => library::run(home, &args).await?,
         ["agents", "soul", id, rest @ ..] | ["soul", id, rest @ ..] if rest.len() <= 1 => {
             let value = exchange(
                 home,
@@ -437,6 +447,7 @@ async fn submit(
                 version,
                 capture_revision: capture.enabled.then_some(capture.revision),
                 roster_revision: None,
+                capability_revision: settings["context_revision"].as_i64(),
             })
             .with_delegation(&roster)
     } else {

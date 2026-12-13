@@ -752,3 +752,30 @@ async fn a_bridge_requires_one_complete_private_message_and_never_falls_back_to_
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn queued_access_expires_once_on_a_policy_outage_and_again_on_recovery() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = f.db().await?;
+    let mut store = f.open(&db).await?;
+    let before = store.revision().await?;
+    assert!(store.access(Sales).await.is_err());
+    f.approve(1, "file")?;
+    let ready = store.revision().await?;
+    assert!(ready > before);
+    f.prices("USD 42")?;
+    assert_eq!(store.revision().await?, ready);
+    let receipt = store
+        .apply(Actor::Owner, "off", ready, &toggle(false))
+        .await?;
+    assert_eq!(store.revision().await?, receipt.revision);
+    f.put("approvals.json", json!({}))?;
+    let unavailable = store.revision().await?;
+    assert!(unavailable > receipt.revision);
+    assert_eq!(store.revision().await?, unavailable);
+    assert!(store.access(Sales).await.is_err());
+    f.approve(1, "file")?;
+    assert!(store.revision().await? > unavailable);
+    assert!(store.access(Sales).await?.feeds.is_empty());
+    Ok(())
+}

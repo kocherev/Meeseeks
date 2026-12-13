@@ -54,7 +54,14 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
     let mut client = mcp::Client::start(
         home,
         "owner-mcp",
-        &["reminders", "agents", "memory", "history", "delegate"],
+        &[
+            "reminders",
+            "agents",
+            "memory",
+            "history",
+            "delegate",
+            "library",
+        ],
     );
     let search = json!({"action":"search","query":"VELA"});
     let denied = |result: Value| {

@@ -27,6 +27,11 @@ impl Library {
         Ok(Self { db })
     }
 
+    /// Pin queued access without loading all editions and assignments.
+    pub async fn revision(&self) -> Result<i64> {
+        revision(&self.db).await
+    }
+
     pub async fn snapshot(&self, actor: Actor) -> Result<Snapshot> {
         let tx = self.db.unchecked_transaction().await?;
         let result = async {
@@ -145,7 +150,7 @@ impl Library {
             }
             let content: Option<String> = row.get(5)?;
             if let Some(text) = &content {
-                m.check_digest(text)?;
+                super::package::check_digest(&m, text)?;
             }
             visible.push((
                 Entry {
@@ -276,7 +281,7 @@ pub(super) async fn verify_content(db: &Connection, manifest: &Manifest) -> Resu
         .next()
         .await?
         .context("Missing skill file.")?;
-    manifest.check_digest(&row.get::<String>(0)?)
+    super::package::check_digest(manifest, &row.get::<String>(0)?)
 }
 
 pub(super) async fn install(db: &Connection, m: &Manifest, body: &str, reuse: bool) -> Result<()> {

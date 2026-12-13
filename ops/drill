@@ -23,7 +23,7 @@ ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
 reject ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/first"
 cp -R "$root/releases/first" "$root/releases/second"
 export MEESEEKS_HOME="$profile" MEESEEKS_HOST=127.0.0.1 SCENARIO=service
-unset MEESEEKS_APNS_CONFIG MEESEEKS_HINDSIGHT_CONFIG
+unset MEESEEKS_APNS_CONFIG MEESEEKS_HINDSIGHT_CONFIG MEESEEKS_CONNECTIONS
 mkdir -m 700 "$root/scripts" "$root/scripts/chad"
 export MEESEEKS_SCRIPTS="$(cd "$root/scripts" && pwd -P)"
 printf '%s\n' '#!/bin/sh' 'echo tally' >"$MEESEEKS_SCRIPTS/chad/tally"
@@ -40,7 +40,7 @@ cp -R "$root/releases/second" "$root/releases/old"
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 current=$(cat "$root/releases/first/PROFILE_FORMAT")
-[[ "$current" =~ ^[1-9][0-9]*$ && "$current" -ge 10 ]]
+[[ "$current" =~ ^[1-9][0-9]*$ && "$current" -ge 11 ]]
 for ((format=6; format<current; format++)); do
     (
         cd "$root/releases/old"
@@ -146,6 +146,10 @@ jq -nc --arg id "$scout" '{action:"set_soul",id:$id,soul:"Cite sources."}' |
     meeseeks agents apply edit-scout 2 >/dev/null
 jq -nc --arg id "$scout" '{action:"set_main",id:$id}' |
     meeseeks agents apply main-scout 3 >/dev/null
+skill='{"action":"add","agent":"sales","id":"quote-comparison","version":"1.0.0","group":"Prices"}'
+meeseeks skills apply sales-price 0 <<<"$skill" >"$root/assignment"
+meeseeks skills list >"$root/library"
+jq -e '.snapshot.revision == 1 and .snapshot.assignments[0].agent == "sales"' "$root/library" >/dev/null
 meeseeks agents >"$root/roster"
 jq -e --arg id "$scout" '.main == $id and .revision == 4' "$root/roster" >/dev/null
 meeseeks events >"$root/events"
@@ -229,6 +233,11 @@ reject meeseeks device "$root/device" sync
 reject meeseeks join "$root/unused.meeseeks" "$root/late"
 meeseeks devices | jq -e 'all(.[]; .revoked)' >/dev/null
 meeseeks agents | cmp - "$root/roster"
+meeseeks skills apply sales-price 0 <<<"$skill" | cmp - "$root/assignment"
+meeseeks skills list | cmp - "$root/library"
+meeseeks skills audit | jq -e 'length==1' >/dev/null
+meeseeks connections list | jq -e '.approvals == []' >/dev/null
+echo "The restored skill edition, assignment and receipt matched. Replay left one audit entry."
 meeseeks agents apply create-scout 1 <<<"$create" | cmp - "$root/receipt"
 meeseeks agents soul "$scout" 1 | jq -e '.text == "Check sources."' >/dev/null
 meeseeks agents soul "$scout" | jq -e '.revision == 2 and .text == "Cite sources."' >/dev/null

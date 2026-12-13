@@ -78,7 +78,7 @@ async fn visible_after(db: &Connection, agent: Agent) -> Result<i64> {
     Ok(row.map(|r| r.get(0)).transpose()?.unwrap_or(0))
 }
 
-pub(crate) async fn withdraw_history(db: &Connection, scope: &str) -> Result<()> {
+pub(super) async fn rotate(db: &Connection, scope: &str) -> Result<()> {
     // Standalone turns and failed turns can reach the model without a completed ledger job.
     db.execute(
         "INSERT INTO context_revisions(scope,revision) VALUES(?1,1)
@@ -86,6 +86,11 @@ pub(crate) async fn withdraw_history(db: &Connection, scope: &str) -> Result<()>
         [scope],
     )
     .await?;
+    Ok(())
+}
+
+pub(crate) async fn withdraw_history(db: &Connection, scope: &str) -> Result<()> {
+    rotate(db, scope).await?;
     if db
         .query(
             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='jobs'",
@@ -239,6 +244,7 @@ impl HistoryQuery {
                AND NOT EXISTS(SELECT 1 FROM jobs child WHERE child.request='sales:' || j.id)
                AND NOT EXISTS(SELECT 1 FROM quiet_runs WHERE run=j.id)
                AND NOT EXISTS(SELECT 1 FROM lookup_jobs WHERE job=j.id)
+               AND NOT EXISTS(SELECT 1 FROM hidden_sources WHERE job=j.id OR job=d.source)
              ORDER BY j.id DESC",
             (agent.id(), first, last),
         ).await?;

@@ -10,6 +10,8 @@ pub use access::ChatAccess;
 mod archive;
 pub mod delegation;
 mod history;
+mod sources;
+pub use sources::LibrarySource;
 mod reactions;
 mod reminders;
 pub(crate) use history::withdraw_history;
@@ -70,6 +72,10 @@ impl Ledger {
                 job INTEGER PRIMARY KEY REFERENCES reminder_actions(job),
                 version INTEGER NOT NULL CHECK(version>0),
                 capture INTEGER CHECK(capture>0)
+            );
+            CREATE TABLE IF NOT EXISTS capability_grants (
+                job INTEGER PRIMARY KEY REFERENCES context_grants(job),
+                revision INTEGER NOT NULL CHECK(revision>0)
             );
             CREATE TABLE IF NOT EXISTS reminders (
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
@@ -161,6 +167,7 @@ impl Ledger {
         .await?;
         delegation::install(&db).await?;
         history::install(&db).await?;
+        sources::install(&db).await?;
         Ok(Self { db })
     }
 

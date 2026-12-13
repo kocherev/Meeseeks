@@ -225,7 +225,14 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str) {
     let mut client = mcp::Client::start(
         home,
         "owner-mcp",
-        &["reminders", "agents", "memory", "history", "delegate"],
+        &[
+            "reminders",
+            "agents",
+            "memory",
+            "history",
+            "delegate",
+            "library",
+        ],
     );
     let args = match turn {
         "team-create" => {

@@ -13,6 +13,8 @@ mod continuity;
 mod conversation_memory;
 #[path = "delegation.rs"]
 mod delegation;
+#[path = "library.rs"]
+mod library;
 #[path = "mcp.rs"]
 mod mcp;
 #[path = "memory.rs"]
@@ -38,6 +40,7 @@ fn cli(home: &Path) -> Command {
     cmd.env_remove("MEESEEKS_APNS_CONFIG")
         .env_remove("MEESEEKS_HINDSIGHT_CONFIG")
         .env_remove("MEESEEKS_SCRIPTS")
+        .env_remove("MEESEEKS_CONNECTIONS")
         .env("MEESEEKS_HOME", home)
         .env("SCENARIO", "service")
         .env("PATH", home)
@@ -737,6 +740,7 @@ fn agents() {
 }
 
 pub fn check() {
+    library::check();
     delegation::check();
     continuity::check();
     roster_checks::check();
@@ -1008,6 +1012,8 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         let memory_turn = format!("memory-{}", log.metadata().unwrap().len());
         let text = if home.join("test-memory").exists() {
             &memory_turn
+        } else if matches!(prompt, library::ADD | library::REMOVE | library::DISABLE) {
+            "library-owner-change"
         } else if prompt == "Approve Soul 2" {
             "team-approve"
         } else if prompt == reminders::ASK {
@@ -1042,7 +1048,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         } else {
             prompt
         };
-        let answer = if selection {
+        let answer = if text == "library-hold" {
+            "HIDDEN_SKILL_OUTPUT".to_owned()
+        } else if selection {
             if prompt.contains("late edit") {
                 fs::write(home.join("selecting"), b"").unwrap();
                 until(|| home.join("resume-selection").exists());
@@ -1065,6 +1073,9 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         );
         if home.join("test-memory").exists() {
             conversation_memory::invoke(&home, thread, text, prompt);
+        }
+        if text.starts_with("library-") {
+            library::invoke(&home, thread, text, prompt, sales);
         }
         if text.starts_with("history-") {
             continuity::invoke(&home, thread, text);

@@ -16,6 +16,9 @@ use std::{
 };
 use tokio::{sync::mpsc, time::timeout};
 
+#[path = "context/library.rs"]
+mod library;
+
 #[test]
 fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     let id = Agent::generate();
@@ -33,8 +36,9 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         grant,
         Grant {
-            version: 3,
+            version: 4,
             roster_revision: None,
+            capability_revision: Some(3),
             capture_revision: Some(2)
         }
     );
@@ -55,8 +59,9 @@ fn only_owner_text_can_receive_a_supported_context_grant() -> Result<()> {
     assert_eq!(
         settings.grant(id),
         Some(Grant {
-            version: 3,
+            version: 4,
             roster_revision: None,
+            capability_revision: Some(3),
             capture_revision: None
         })
     );
@@ -137,19 +142,25 @@ impl Server {
         let handle = move |headers: HeaderMap, Json(body): Json<Value>| {
             let mut response = state.lock().unwrap().clone();
             let mut status = StatusCode::OK;
-            let wait = body["follow"] == true
-                && response["context"]["revision"] == body["context_revision"];
+            let wait = (body["follow"] == true
+                && response["context"]["revision"] == body["context_revision"])
+                || body["op"] == response["hold"];
             if headers.get("x-meeseeks-context").is_none_or(|v| v != "1") {
                 status = StatusCode::BAD_REQUEST;
             } else if response["revoked"] == true {
                 status = StatusCode::UNAUTHORIZED;
             } else if response.get("context").is_none() && body.get("context_revision").is_some() {
                 status = StatusCode::UNPROCESSABLE_ENTITY;
-            } else if body["op"] == "memory_owner" {
+            } else if matches!(body["op"].as_str(), Some("memory_owner" | "library_owner")) {
                 if response["conflict"] == true {
                     status = StatusCode::CONFLICT;
                 }
-                response = response["memory"].take();
+                let key = if body["op"] == "memory_owner" {
+                    "memory"
+                } else {
+                    "library"
+                };
+                response = response[key].take();
             } else if body["op"] == "submit" {
                 if response["reject"] == true {
                     status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -180,6 +191,25 @@ impl Server {
 
     async fn device(&self) -> Result<Device> {
         Device::open(&self.home.path().join("device")).await
+    }
+
+    async fn cache(&self) -> Result<turso::Connection> {
+        let path = self.home.path().join("device/cache.db");
+        Ok(turso::Builder::new_local(path.to_str().unwrap())
+            .build()
+            .await?
+            .connect()?)
+    }
+
+    async fn cache_version(&self) -> Result<i64> {
+        let db = self.cache().await?;
+        let row = db
+            .query("PRAGMA user_version", ())
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        Ok(row.get(0)?)
     }
 
     fn submissions(&mut self) -> Vec<Value> {
@@ -236,7 +266,7 @@ async fn disabled_initial_policies_survive_reopening_and_follow_the_next_roster(
     assert_eq!(sent[0]["agent"], json!(id));
     assert_eq!(
         sent[0]["context"],
-        json!({"version":3,"capture_revision":1})
+        json!({"version":4,"capture_revision":1,"capability_revision":5})
     );
     assert!(sent[0].get("agent_tools").is_none());
     Ok(())
@@ -350,8 +380,21 @@ async fn only_fresh_main_chat_receives_a_grant_tied_to_the_roster_seen_at_enqueu
     assert_eq!(fresh[0]["agent_tools"], 2);
     assert_eq!(
         fresh[0]["context"],
-        json!({"version":3,"roster_revision":3})
+        json!({"version":4,"roster_revision":3,"capability_revision":4})
     );
+    device.queue("Look up the approved price").await?;
+    drop(device);
+    *server.reply.lock().unwrap() = page_at(3, 4);
+    {
+        let device = server.device().await?;
+        assert_eq!(device.sync(false).await?["sent"], 0);
+        assert!(server.submissions().is_empty());
+    }
+    *server.reply.lock().unwrap() = page_at(4, 5);
+    let device = server.device().await?;
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(sent[0]["context"], fresh[0]["context"]);
     Ok(())
 }
 
@@ -410,12 +453,8 @@ async fn rollback_never_replays_an_owner_memory_request_as_ordinary_text() -> Re
 async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()> {
     for version in [3, 4] {
         let mut server = Server::start().await?;
-        let path = server.home.path().join("device/cache.db");
         {
-            let db = turso::Builder::new_local(path.to_str().unwrap())
-                .build()
-                .await?
-                .connect()?;
+            let db = server.cache().await?;
             db.execute_batch(
                 "CREATE TABLE outbox(id INTEGER PRIMARY KEY, request TEXT UNIQUE, prompt TEXT,
                      job INTEGER, agent TEXT, recall INTEGER, reminder INTEGER);
@@ -459,19 +498,7 @@ async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()>
                 assert_eq!(timeline[0].status, "local");
             }
         }
-        {
-            let db = turso::Builder::new_local(path.to_str().unwrap())
-                .build()
-                .await?
-                .connect()?;
-            let row = db
-                .query("PRAGMA user_version", ())
-                .await?
-                .next()
-                .await?
-                .unwrap();
-            assert_eq!(row.get::<i64>(0)?, 5);
-        }
+        assert_eq!(server.cache_version().await?, 6);
         let device = server.device().await?;
         assert_eq!(device.sync(false).await?["sent"], 2);
         let sent = server.submissions();
@@ -490,6 +517,51 @@ async fn v3_and_v4_upgrades_keep_drafts_without_expanding_grants() -> Result<()>
         assert_eq!(device.read_draft(Agent::Sales).await?, "later");
         assert_eq!(device.context().await?.unwrap().revision, 3);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn v5_upgrade_preserves_drafts_and_only_grants_library_access_to_new_work() -> Result<()> {
+    let mut server = Server::start().await?;
+    server.reply.lock().unwrap()["context"]["version"] = json!(3);
+    let device = server.device().await?;
+    device.sync(false).await?;
+    let queued = device.queue("Before the library").await?;
+    device.draft_for(Agent::Sales, "Next quote ☕").await?;
+    drop(device);
+
+    // Version 5 has the same columns and understands only pre-library grants.
+    server
+        .cache()
+        .await?
+        .execute_batch("PRAGMA user_version=5;")
+        .await?;
+    server.reply.lock().unwrap()["context"]["version"] = json!(4);
+    let device = server.device().await?;
+    assert_eq!(device.read_draft(Agent::Sales).await?, "Next quote ☕");
+    assert_eq!(device.context().await?.unwrap().version, 3);
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["request"], queued["request"]);
+    assert_eq!(sent[0]["agent_tools"], 2);
+    assert_eq!(
+        sent[0]["context"],
+        json!({"version":3,"capture_revision":1,"roster_revision":2})
+    );
+    let fresh = device.queue("Use my library").await?;
+    drop(device);
+    assert_eq!(server.cache_version().await?, 6);
+    let device = server.device().await?;
+    assert_eq!(device.sync(false).await?["sent"], 1);
+    let sent = server.submissions();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["request"], fresh["request"]);
+    assert_eq!(
+        sent[0]["context"],
+        json!({"version":4,"capture_revision":1,"roster_revision":2,"capability_revision":3})
+    );
+    assert_eq!(device.read_draft(Agent::Sales).await?, "Next quote ☕");
     Ok(())
 }
 

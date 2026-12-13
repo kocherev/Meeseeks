@@ -265,7 +265,7 @@ impl Service {
             ),
             _ => None,
         };
-        store.protect_memory(origin.job.zip(confirmation)).await?;
+        store.protect_context(origin.job.zip(confirmation)).await?;
         self.changed.send_replace(());
         Ok(json!({"saved":true,"receipt":receipt,"automatic":origin.capture_revision.is_some()}))
     }
@@ -279,7 +279,7 @@ impl Store {
         Ok(())
     }
 
-    pub(in crate::local::service) async fn protect_memory(
+    pub(in crate::local::service) async fn protect_context(
         &mut self,
         confirmation: Option<(i64, &'static str)>,
     ) -> Result<()> {
@@ -322,7 +322,7 @@ impl Store {
                     .collect();
                 Ok(
                     json!({"agent":agent,"capture":capture,"allowed_for_message":available,
-                        "recipients":agents,"context_version":VERSION}),
+                        "recipients":agents,"context_version":VERSION,"context_revision":self.context_settings()?.revision}),
                 )
             }
             Read::List { query, offset } => {
