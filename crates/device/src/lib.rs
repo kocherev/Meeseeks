@@ -4,6 +4,7 @@ pub use agent::{AgentId, AgentId as Agent};
 pub mod batch;
 pub mod context;
 pub mod image;
+pub mod memory;
 pub mod pairing;
 pub mod reactions;
 pub mod recall;

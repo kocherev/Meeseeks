@@ -1,7 +1,9 @@
 //! One device actor owns SQLite. Only network waits are interrupted by UI commands.
 use crate::reactions::Edit;
 pub use crate::reactions::{Reaction, Reactions, Side};
-use crate::{AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, pairing, roster};
+use crate::{
+    AccessDenied, Agent, AlertScope, Device, Job, Request, Updates, memory, pairing, roster,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{collections::HashMap, fs, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
@@ -35,13 +37,15 @@ pub enum Notice {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RosterError {
+pub enum OwnerError {
     Unavailable,
     Busy,
     Conflict,
     Rejected,
     Unconfirmed,
 }
+
+pub use OwnerError as RosterError;
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
@@ -50,6 +54,7 @@ pub struct Snapshot {
     /// All profiles, including archived ones. The agents list contains only active IDs.
     pub roster: Option<roster::Roster>,
     pub context: Option<crate::context::Settings>,
+    pub memory: Option<memory::Reply>,
     pub roster_receipt: Option<roster::Receipt>,
     pub soul: Option<roster::Soul>,
     pub roster_error: Option<RosterError>,
@@ -111,6 +116,7 @@ impl Message {
 }
 
 pub enum Command {
+    Memory(memory::Query),
     Select(Agent),
     EditRoster {
         request: String,
@@ -279,21 +285,24 @@ enum Action {
     Page(Updates),
     Edited(roster::Receipt),
     Read(roster::Soul),
-    RosterFailed(RosterError),
+    Memory(memory::Response),
+    OwnerFailed(OwnerError),
     Push,
 }
 
 // Local commands may interrupt a network wait. Keep the original request key
 // until a receipt arrives so a retry cannot create a second agent.
-enum PendingRoster {
+enum PendingOwner {
+    Memory(memory::Query),
     Edit(String, i64, roster::Action),
     Read(Agent, Option<i64>),
 }
 
-impl PendingRoster {
+impl PendingOwner {
     async fn send(&self, device: &Device) -> Result<Action> {
         use reqwest::StatusCode;
         let response = match self {
+            Self::Memory(query) => device.memory(query).await.map(Action::Memory),
             Self::Edit(request, expected, action) => device
                 .edit_roster(request, *expected, action)
                 .await
@@ -307,10 +316,10 @@ impl PendingRoster {
                 let status = e
                     .downcast_ref::<reqwest::Error>()
                     .and_then(reqwest::Error::status);
-                Ok(Action::RosterFailed(match status {
-                    Some(StatusCode::CONFLICT) => RosterError::Conflict,
-                    Some(s) if s.is_client_error() => RosterError::Rejected,
-                    _ => RosterError::Unconfirmed,
+                Ok(Action::OwnerFailed(match status {
+                    Some(StatusCode::CONFLICT) => OwnerError::Conflict,
+                    Some(s) if s.is_client_error() => OwnerError::Rejected,
+                    _ => OwnerError::Unconfirmed,
                 }))
             }
         }
@@ -351,7 +360,7 @@ struct Conversation {
     follow: bool,
     gap_at: Option<i64>,
     pending_push: Option<PendingPush>,
-    pending_roster: Option<PendingRoster>,
+    pending_owner: Option<PendingOwner>,
     refresh_roster: bool,
     reactions_after: Option<i64>,
     pending_reaction: Option<Edit>,
@@ -381,7 +390,7 @@ impl Conversation {
         let roster = device.roster().await?;
         let mut session = Self {
             refresh_roster: roster.is_some(),
-            pending_roster: None,
+            pending_owner: None,
             view: Snapshot {
                 paired: true,
                 agent: roster.as_ref().map_or(Agent::Chad, |r| r.main),
@@ -410,13 +419,27 @@ impl Conversation {
         Ok(session)
     }
 
-    fn request_roster(&mut self, request: PendingRoster) {
-        if self.view.roster.is_none() {
-            self.view.roster_error = Some(RosterError::Unavailable);
-        } else if self.pending_roster.is_some() {
-            self.view.roster_error = Some(RosterError::Busy);
+    fn owner_failure(&mut self, request: PendingOwner, reason: OwnerError) {
+        if let PendingOwner::Memory(query) = request {
+            self.view.memory = Some(memory::Reply {
+                agent: query.agent,
+                request: query.request,
+                result: Err(reason),
+            });
         } else {
-            self.pending_roster = Some(request);
+            self.view.roster_error = Some(reason);
+        }
+    }
+
+    fn request_owner(&mut self, request: PendingOwner) {
+        if self.view.roster.is_none()
+            || matches!(&request, PendingOwner::Memory(_) if self.view.context.is_none())
+        {
+            self.owner_failure(request, OwnerError::Unavailable);
+        } else if self.pending_owner.is_some() {
+            self.owner_failure(request, OwnerError::Busy);
+        } else {
+            self.pending_owner = Some(request);
             self.next = Instant::now();
         }
     }
@@ -456,7 +479,7 @@ impl Conversation {
             .roster
             .as_ref()
             .is_some_and(roster::Roster::has_archived_builtin);
-        let pending = if self.refresh_roster || self.pending_roster.is_some() {
+        let pending = if self.refresh_roster || self.pending_owner.is_some() {
             None
         } else {
             device.pending(self.view.commands).await?
@@ -473,7 +496,7 @@ impl Conversation {
                     .context(PushSync)?;
                 return Ok(Action::Push);
             }
-            if let Some(request) = &self.pending_roster {
+            if let Some(request) = &self.pending_owner {
                 return request.send(device).await;
             }
             let refresh_roster = self.refresh_roster || pending.is_some();
@@ -657,19 +680,16 @@ impl Conversation {
                             self.view.notice = Some(Notice::AgentUnavailable);
                         }
                     }
+                    Command::Memory(query) => self.request_owner(PendingOwner::Memory(query)),
                     Command::EditRoster {
                         request,
                         expected_revision,
                         action,
                     } => {
-                        self.request_roster(PendingRoster::Edit(
-                            request,
-                            expected_revision,
-                            action,
-                        ));
+                        self.request_owner(PendingOwner::Edit(request, expected_revision, action));
                     }
                     Command::ReadSoul { agent, revision } => {
-                        self.request_roster(PendingRoster::Read(agent, revision));
+                        self.request_owner(PendingOwner::Read(agent, revision));
                     }
                     Command::Locate(id) => {
                         self.view.located = Some(id);
@@ -736,19 +756,34 @@ impl Conversation {
                     self.next = Instant::now();
                     match action {
                         Action::Edited(receipt) => {
-                            self.pending_roster = None;
+                            self.pending_owner = None;
                             self.refresh_roster = true;
                             self.view.roster_receipt = Some(receipt);
                         }
                         Action::Read(soul) => {
-                            self.pending_roster = None;
+                            self.pending_owner = None;
                             self.view.soul = Some(soul);
                         }
-                        Action::RosterFailed(reason) => {
-                            self.pending_roster = None;
+                        Action::Memory(response) => {
+                            let Some(PendingOwner::Memory(query)) = self.pending_owner.take()
+                            else {
+                                anyhow::bail!("Missing memory request.");
+                            };
+                            self.refresh_roster |= matches!(response, memory::Response::Capture(_));
+                            self.view.memory = Some(memory::Reply {
+                                agent: query.agent,
+                                request: query.request,
+                                result: Ok(response),
+                            });
+                        }
+                        Action::OwnerFailed(reason) => {
+                            let request = self
+                                .pending_owner
+                                .take()
+                                .context("Missing owner request.")?;
                             self.refresh_roster = true;
-                            self.view.connected = reason != RosterError::Unconfirmed;
-                            self.view.roster_error = Some(reason);
+                            self.view.connected = reason != OwnerError::Unconfirmed;
+                            self.owner_failure(request, reason);
                         }
                         Action::Acknowledged(id, receipt) => {
                             device.acknowledge(&id, receipt).await?;
@@ -849,6 +884,7 @@ impl Conversation {
             }
             self.view.sent = None;
             self.view.soul = None;
+            self.view.memory = None;
             self.view.roster_receipt = None;
             self.view.roster_error = None;
             self.view.send_failed = false;

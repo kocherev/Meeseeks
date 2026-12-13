@@ -141,6 +141,11 @@ impl Server {
                 status = StatusCode::UNAUTHORIZED;
             } else if response.get("context").is_none() && body.get("context_revision").is_some() {
                 status = StatusCode::UNPROCESSABLE_ENTITY;
+            } else if body["op"] == "memory_owner" {
+                if response["conflict"] == true {
+                    status = StatusCode::CONFLICT;
+                }
+                response = response["memory"].take();
             } else if body["op"] == "submit" {
                 if response["reject"] == true {
                     status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -528,5 +533,87 @@ async fn invalid_policy_pages_leave_the_last_confirmed_snapshot_intact() -> Resu
         assert_eq!(device.context().await?.as_ref(), Some(&initial));
         assert_eq!(device.main_agent().await?, Agent::Chad);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn memory_controls_use_the_owner_api_and_never_deliver_a_receipt_for_another_agent()
+-> Result<()> {
+    use meeseeks_device::memory::{Action, Operation, Query, Response};
+    let mut server = Server::start().await?;
+    let device = server.device().await?;
+    let mut state = page();
+    let operation = Operation::Change {
+        key: "currency".into(),
+        expected_revision: 2,
+        action: Action::Share {
+            recipient: Agent::Sales,
+        },
+    };
+    let query = Query {
+        agent: Agent::Chad,
+        request: "share-2".into(),
+        operation,
+    };
+    state["memory"] = json!({"saved":true,"automatic":false,"receipt":{"scope":"chad","key":"currency","id":"d3","revision":3}});
+    *server.reply.lock().unwrap() = state.clone();
+    let Response::Changed(receipt) = device.memory(&query).await? else {
+        panic!("Missing receipt")
+    };
+    assert_eq!(receipt.revision, 3);
+    let wire = server.calls.recv().await.unwrap();
+    assert_eq!(
+        wire,
+        json!({"op":"memory_owner","agent":"chad","request":"share-2",
+        "arguments":{"action":"share","key":"currency","expected_revision":2,"recipient":"sales"}})
+    );
+    for (field, value) in [
+        ("scope", json!("sales")),
+        ("key", json!("another")),
+        ("revision", json!(5)),
+    ] {
+        let mut stale = state.clone();
+        stale["memory"]["receipt"][field] = value;
+        *server.reply.lock().unwrap() = stale;
+        assert!(device.memory(&query).await.is_err());
+    }
+    assert_eq!(device.cursor().await?, 0);
+    assert!(server.submissions().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn memory_pages_are_ephemeral_and_a_conflict_preserves_the_owner_request() -> Result<()> {
+    use meeseeks_device::{
+        memory::{Operation, Query, Response},
+        session::{Command, OwnerError, Session},
+    };
+    let server = Server::start().await?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = Session::start(server.home.path().into(), move |snapshot| {
+        let _ = tx.send(snapshot);
+    });
+    timeout(Duration::from_secs(10),async {
+        while rx.recv().await.unwrap().context.is_none(){}
+        server.reply.lock().unwrap()["memory"]=json!({"entries":[{"scope":"chad","key":"label","revision":1,"text":"blue","id":"one"}],"next":null});
+        let read = || Command::Memory(Query {agent:Agent::Chad,request:"read".into(),operation:Operation::List{query:None,offset:0}});
+        session.send(read()).unwrap();
+        let reply = loop {if let Some(r)=rx.recv().await.unwrap().memory { break r; }};
+        let Response::List(page)=reply.result.unwrap() else {panic!("Missing page")};
+        assert_eq!(page.entries[0].text.as_deref(),Some("blue"));
+        session.send(Command::Select(Agent::Sales)).unwrap();
+        loop {
+            let view=rx.recv().await.unwrap();
+            assert!(view.memory.is_none());
+            if view.agent==Agent::Sales {break;}
+        }
+        server.reply.lock().unwrap()["conflict"]=json!(true);
+        session.send(Command::Memory(Query {agent:Agent::Chad,request:"off".into(),
+            operation:Operation::Capture{expected_revision:1,enabled:false}})).unwrap();
+        let reply=loop {if let Some(r)=rx.recv().await.unwrap().memory {break r;}};
+        assert_eq!(reply.request,"off");
+        assert_eq!(reply.agent,Agent::Chad);
+        assert!(matches!(reply.result,Err(OwnerError::Conflict)));
+    }).await?;
     Ok(())
 }
