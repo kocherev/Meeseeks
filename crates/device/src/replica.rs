@@ -10,6 +10,9 @@ use uuid::Uuid;
 mod reactions;
 mod roster;
 
+// The marker covers queued grant formats as well as database columns.
+const CACHE_VERSION: i64 = 7;
+
 fn status(error: &anyhow::Error) -> Option<StatusCode> {
     error
         .downcast_ref::<reqwest::Error>()
@@ -98,7 +101,7 @@ impl Device {
             .context("Missing device schema version.")?
             .get(0)?;
         ensure!(
-            matches!(version, 0..=6),
+            matches!(version, 0..=CACHE_VERSION),
             "Update Meeseeks to open this device."
         );
         // Never reconstruct an empty queue under an existing version marker.
@@ -210,9 +213,10 @@ impl Device {
             )
             .await?;
         }
-        if version < 6 {
-            // Older clients cannot send or export queued grants with a capability revision.
-            db.execute_batch("PRAGMA user_version=6;").await?;
+        if version < CACHE_VERSION {
+            // Older clients cannot send or export a newer grant. Leave saved grants intact.
+            db.execute_batch(&format!("PRAGMA user_version={CACHE_VERSION};"))
+                .await?;
         }
         Ok(Self {
             _lock: lock,

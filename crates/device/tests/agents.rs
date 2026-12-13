@@ -12,11 +12,11 @@ fn change(seq: i64, id: i64, agent: &str, status: &str) -> Change {
 
 #[tokio::test]
 async fn future_or_incomplete_caches_cannot_be_opened() -> Result<()> {
-    for version in 1..=7 {
+    for version in 1..=8 {
         let home = tempfile::tempdir()?;
         let dir = home.path().join("device");
         pairing::local(&dir, home.path())?;
-        if version == 7 {
+        if version == 8 {
             // A future marker must block opening even with every current column present.
             Device::open(&dir).await?;
         }
