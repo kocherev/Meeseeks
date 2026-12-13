@@ -108,16 +108,18 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             let codex = runtime.insert(Codex::launch(state)?);
             let saved = state.thread_id.as_deref();
             let id = tokio::select! {
-                result = codex.open(state, false) => result?,
+                result = codex.open(state, codex::Mode::Standalone) => result?,
                 _ = tokio::signal::ctrl_c() => {
                     eprintln!("Stopped before sending.");
                     break;
                 }
             };
-            if saved.is_none() {
-                state.remember(&id).await?;
-            } else if interactive {
+            if saved.is_some() && interactive {
                 println!("Conversation resumed.");
+            }
+            let policy = codex::Mode::Standalone.policy();
+            if state.needs_policy(policy) {
+                state.remember(&id, policy).await?;
             }
             codex
         };
@@ -132,7 +134,7 @@ async fn chat(state: &mut State, runtime: &mut Option<Codex>) -> Result<()> {
             image: None,
             schema: None,
         };
-        let outcome = turn::reply(codex, thread, input, io::stdout().lock(),None)
+        let outcome = turn::reply(codex, thread, input, io::stdout().lock(),None, |_| {})
             .await
             .context("Reply incomplete. Check the conversation before retrying. Meeseeks did not resend your message.")?;
         retry = match outcome {

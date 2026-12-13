@@ -1,12 +1,13 @@
 use super::*;
 use crate::{
-    codex::{Codex, Input},
+    codex::{Codex, Input, Mode},
     state::State,
     turn,
 };
-use meeseeks::ledger::{Job, Ledger, ReminderPoll};
+use meeseeks::ledger::{Job, Ledger, ReminderAction, ReminderPoll, ReminderReply};
 use meeseeks::memory::Notebook;
 use meeseeks_device::{Agent, batch};
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -373,6 +374,7 @@ impl Service {
                     archive_review,
                     recall,
                     reminder,
+                    reminder_tools,
                 } => {
                     use meeseeks_device::recall::{question, valid_question};
                     ensure!(
@@ -395,7 +397,13 @@ impl Service {
                         "Use a request ID with up to 128 letters, digits, dots, underscores or hyphens."
                     );
                     ensure!(prompt.len() < REQUEST_LIMIT, "Message too large.");
-                    let job = if *reminder == Some(true) {
+                    let job = if *reminder_tools {
+                        ensure!(image.is_none(), "Reminder tools require plain text.");
+                        store
+                            .ledger
+                            .accept_chat(*agent, request, prompt, device)
+                            .await?
+                    } else if *reminder == Some(true) {
                         let job = store
                             .ledger
                             .accept_reminder(
@@ -430,6 +438,40 @@ impl Service {
                         self.changed.send_replace(());
                     }
                     return Ok(summary(job));
+                }
+                Request::ReminderTool {
+                    thread,
+                    turn,
+                    arguments,
+                } => {
+                    let id = store
+                        .active
+                        .values()
+                        .find(|a| a.accepts(thread, turn))
+                        .context("This turn cannot use reminders.")?
+                        .id;
+                    if let Some(origin) = store.ledger.reminder_origin(id).await? {
+                        ensure!(
+                            store.devices.active(&origin).await?,
+                            "This device is no longer paired."
+                        );
+                    }
+                    let Ok(action) = ReminderAction::deserialize(arguments) else {
+                        return Ok(
+                            json!({"ok":false,"message":"Check the fields for this reminder action."}),
+                        );
+                    };
+                    let now = jiff::Timestamp::now();
+                    let result = store
+                        .ledger
+                        .apply_reminder(id, &action, now.as_millisecond())
+                        .await?;
+                    if !matches!(action, ReminderAction::List {})
+                        && matches!(result, ReminderReply::Confirm(_))
+                    {
+                        self.reminders.notify_one();
+                    }
+                    return Ok(tools::result(&action, result, now));
                 }
                 Request::Report { id } => return store.ledger.report(*id).await,
                 Request::MemorySet {
@@ -641,11 +683,20 @@ impl Service {
                     .context("Missing Codex conversation.");
             }
             let codex = runtime.insert(Codex::launch(state)?);
-            let id = codex.open(state, ephemeral).await?;
-            if !ephemeral && state.thread_id.is_none() {
+            let id = codex
+                .open(
+                    state,
+                    if ephemeral {
+                        Mode::Selection
+                    } else {
+                        Mode::Chat
+                    },
+                )
+                .await?;
+            if !ephemeral && state.needs_policy(Mode::Chat.policy()) {
                 // State and Ledger share the same Turso connection.
                 let _guard = self.store.lock().await;
-                state.remember(&id).await?;
+                state.remember(&id, Mode::Chat.policy()).await?;
             }
             Ok(id)
         }
@@ -653,7 +704,13 @@ impl Service {
         let result = match opened {
             Ok(thread) => {
                 let codex = runtime.as_mut().expect("opened a Codex process");
-                turn::reply(codex, &thread, input, output, Some(cancel)).await
+                let binding = output.clone();
+                turn::reply(codex, &thread, input, output, Some(cancel), |turn| {
+                    if !ephemeral {
+                        binding.bind(&thread, turn);
+                    }
+                })
+                .await
             }
             Err(err) => {
                 if let Some(codex) = runtime.take() {

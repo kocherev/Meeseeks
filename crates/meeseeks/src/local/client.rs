@@ -82,6 +82,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     private_home(&home)?;
     let home = home.as_path();
     let response = match &args[..] {
+        ["reminder-mcp"] => return super::tools::serve(home.into()).await,
         ["chat", "--agent", id] => return chat(home, id.parse()?).await,
         ["invite", file] => {
             let key = pairing::secret();
@@ -289,7 +290,7 @@ async fn start(home: &Path, port: Option<u16>) -> Result<Value> {
     bail!("Service did not report ready. Check status or run meeseeks serve for diagnostics.")
 }
 
-async fn exchange(home: &Path, command: Request) -> Result<Value> {
+pub(super) async fn exchange(home: &Path, command: Request) -> Result<Value> {
     let budget = match command {
         Request::Job { wait: true, .. } | Request::Events { follow: true, .. } => {
             LONG_POLL + IO_LIMIT

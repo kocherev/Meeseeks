@@ -133,6 +133,8 @@ Store the profile at the original absolute path. Remove temporary backup access,
 
 ## Upgrade or roll back
 
+**Conversational reminders** use a private tool in the service executable. Check the Codex version with a synthetic chat before upgrading. The local checks used Codex CLI 0.177.3. Keep the MCP name `meeseeks` free. Set `MEESEEKS_TIME_ZONE` in the service environment if the owner has a preferred IANA time zone. Use a zone name such as `Europe/London`. No extra listener is required.
+
 **Reminders require profile format 5.** Take a stopped backup before upgrading. Use the new release’s maintenance tool to switch the server first. Upgrade all clients before using Sales, syncing an old review, setting a reminder or asking for [notes](memory.md). Older workers can run linked jobs out of order or send a search command as ordinary chat. Keep optional Hindsight configuration outside the profile. Review the destination and retained notes before reconnecting a restored copy. Never start older workers on a migrated profile or reopen an upgraded device cache with an older client. To return to an earlier format, restore its matching pre-upgrade snapshot on a separate host, reconcile later work and pair fresh clients.
 
 Stage a new verified bundle under a fresh release ID. Retain the previous directory. Record `readlink /opt/meeseeks/current`, take a verified backup and keep the service stopped. Use `"$release/maint" activate "$profile" "$base" "$RELEASE"` to check the profile format and all artifact hashes and atomically switch the link. Verify the unit, reload systemd, start it and repeat the checks.

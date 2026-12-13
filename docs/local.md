@@ -10,7 +10,7 @@ New profiles use a [separate Codex home and SQLite index](https://learn.chatgpt.
 
 Run `target/debug/meeseeks start`, then `target/debug/meeseeks`. The terminal shows the last job. Send one message per line. It prints a request ID before sending, a job number after acceptance and the answer when complete. Use `/jobs` for recent receipts, `/show N` to wait for job N and `/status` for the worker status. Closing the terminal leaves accepted jobs with the service.
 
-Use [approved notes](memory.md) for facts that apply to one agent or the company.
+Try “Remind me in ten minutes to stretch.” Ask what is scheduled, then change or cancel the [reminder](scheduling.md). Use [approved notes](memory.md) for facts that apply to one agent or the company.
 
 ### Switch agents
 
@@ -70,7 +70,7 @@ Each `submit` client exits after the receipt. The repeated submission should ret
 
 ## Direct terminal mode
 
-If the service is stopped and there is no socket, running `target/debug/meeseeks` alone opens a direct session. It streams reply text and reports token usage when available. These turns bypass the job ledger and closing the terminal can interrupt them. The following controls apply in direct mode.
+If the service is stopped and there is no socket, running `target/debug/meeseeks` alone opens a direct session. It streams reply text and reports token usage when available. Reminders require the service. Direct turns bypass the job ledger and closing the terminal can interrupt them. The following controls apply in direct mode.
 
 | Control | Effect |
 | --- | --- |
@@ -97,7 +97,7 @@ By default, Meeseeks creates `~/.meeseeks`. Set `MEESEEKS_HOME` to a private dir
 
 Use the same Meeseeks home, Codex home and ChatGPT account each time. A failed resume leaves the saved ID intact and stops before sending the message. Check those settings and restore missing Codex history before trying again. The ID alone cannot recover lost history. After a disconnect, check what Codex received before resending. Meeseeks never retries a message on its own.
 
-This version requests a read-only sandbox, disables shell commands, web search and configured integrations, and declines approval requests. It checks the sandbox and MCP server status before sending the first message. Codex still uses its local account and can load global instructions. The workspace alone cannot isolate the process from the rest of the computer. Keep credentials and private company data out of this development build.
+Meeseeks requests a read-only workspace, disables shell commands, web search, the sleep tool and inherited integrations, and declines interactive approvals. The service verifies one private MCP server with one allowed tool, `reminders`. Direct mode and isolated note selection allow no MCP tools. Reserve the MCP name `meeseeks` for Core. Codex still uses its local account and can load global instructions. The workspace alone cannot isolate the process from the rest of the computer. Keep credentials and private company data out of this development build.
 
 ## Verify offline
 

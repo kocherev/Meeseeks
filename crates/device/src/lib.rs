@@ -130,12 +130,19 @@ pub enum Request {
         recall: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reminder: Option<bool>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reminder_tools: bool,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<String>,
+    },
+    ReminderTool {
+        thread: String,
+        turn: String,
+        arguments: serde_json::Value,
     },
     Report {
         id: i64,
@@ -225,6 +232,7 @@ impl Request {
             recall: recall::question(&prompt).map(|_| allow_lookup),
             archive_review: batch::retired(&prompt),
             reminder: reminder::body(&prompt).map(|_| allow_reminder),
+            reminder_tools: allow_reminder && image.is_none() && reminder::chat(&prompt),
             agent,
             request,
             prompt,

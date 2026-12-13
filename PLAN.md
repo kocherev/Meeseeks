@@ -2,7 +2,7 @@
 
 **Direction · 12 December 2026** · Talk to an agent in ordinary language. It can answer, ask for a missing detail or use an authorized tool. Chad is the default. A person can use Meeseeks for personal matters, for work or for both. No company setup, specialist or command syntax is required.
 
-This is the target design. Core now holds [legacy reviews](docs/qualification.md) for reference. The deployed pilot may still run an older build. Start with the [next assignment](docs/NEXT.md).
+Core can set and manage [reminders in chat](docs/scheduling.md). [Legacy reviews](docs/qualification.md) remain available for reference. The private pilot needs a separate [device check](docs/NEXT.md).
 
 ## What belongs where
 
@@ -16,7 +16,7 @@ This is the target design. Core now holds [legacy reviews](docs/qualification.md
 ## Build order
 
 1. **Complete · Retire the lead demo.** Core no longer runs `/qualify`. Keep old reports and history readable. Protect queued requests from accidental execution. No replacement workflow or bundled sales skill.
-2. **Let Codex act in an existing chat.** Enable one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
+2. **Implemented locally · Let Codex act in an existing chat.** Use one private [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection to Core. Start with reminders. “Remind me in ten minutes to stretch” must produce one saved reminder, one confirmation and one delivery after a restart. Keep timers independent of model availability. Use the same actions for follow-up changes and cancellation.
 3. **Make agents configurable.** Replace the [fixed pair](crates/device/src/agent.rs) with stable IDs and editable names, instructions and permissions. Preserve existing IDs, chats, drafts, jobs and alert destinations. Scope the thread, workspace and memory to the owner, agent and personal or shared space. Never reuse a personal thread for shared work. Prove a third agent can be added and renamed without changing product code.
 4. **Use memory through conversation.** Let the owner ask an agent to remember, find, correct, share or forget a fact. Default to private. Sharing requires an explicit audience. Preserve existing shared notes within their original scope. Test conflicting facts for the same agent in two spaces and for two agents in one space.
 5. **Let agents ask each other for help.** Either authorized agent can ask or reply. Link the request and reply in the existing job ledger. Send only the question and permitted context. A peer gains no access to the sender's history or permissions. Test cancellation, duplicate delivery, restart and limits on repeated exchanges. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) can handle temporary work within a turn. Named peers need their own persistent identity.
@@ -29,6 +29,13 @@ Keep the existing Rust scheduler, Jiff time zones, Turso transactions and delive
 - [T3 Code](https://github.com/pingdotgg/t3code/blob/6d955515f37eb81fcc514c4ea6734581c41d80ff/apps/server/src/mcp/OrchestratorMcpService.ts#L2688) scopes calls to a session. Adapt its [restart cases](https://github.com/pingdotgg/t3code/blob/6d955515f37eb81fcc514c4ea6734581c41d80ff/apps/server/src/scheduledTasks/ScheduledTaskService.test.ts#L338) to the existing job ledger.
 - [Goose](https://github.com/aaif-goose/goose/blob/b87aff279222ebf269f228651120043023c749bf/crates/goose/src/agents/schedule_tool.rs) separates tool arguments from scheduling. Share the same reminder operations with older clients.
 - [Pi](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/examples/extensions/todo.ts#L136) groups related actions under a small tool. Keep the model input small and store the authoritative state in Core.
+
+## Findings from the first tool
+
+- On Codex CLI 0.177.3, adding an experimental dynamic tool on resume left an existing chat without it. The private MCP server worked on both new and resumed threads. It uses the same Rust executable over local pipes. A sidecar runs for each open agent runtime.
+- The default approval behavior blocked a real write with interactive prompts disabled. Use the [per-tool setting](https://learn.chatgpt.com/docs/config-file/config-reference) only for the verified local reminder tool. Core checks permission again on every call.
+- A resumed model remembered an earlier refusal and tried to sleep for ten minutes. Disable the sleep tool. Send a [developer message](https://learn.chatgpt.com/docs/app-server) when the saved capabilities change. Store a digest so a restart with the same policy adds no extra context.
+- Tool calls are part of a normal Codex turn. That turn can require several model requests. A due message needs no model, active app or connection to Hindsight.
 
 ## Memory and cost
 

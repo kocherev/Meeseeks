@@ -1,33 +1,30 @@
-# Next assignment · Give an existing chat one reliable action
+# Next assignment · Verify reminders on the private pilot
 
-**Proof.** In a chat that predates the upgrade, say “Remind me in ten minutes to stretch.” Close both apps and restart the service before the deadline. Verify one saved reminder and one delivered message in that chat. Check the notification on each enabled device. The owner never needs to learn a command.
+Core can act in an existing chat. See the [reminder contract](scheduling.md) and the [build order](../PLAN.md#build-order). The local checks below cover Core, two client databases and a simulated push queue. Physical device delivery and alert taps are separate release checks.
 
-## Changes in order
+## Release checks
 
-1. **Separate reminders from text parsing.** Extract the validated action from [schedule parsing](../crates/meeseeks/src/schedule.rs) and [ledger writes](../crates/meeseeks/src/ledger/reminders.rs). Let legacy requests and tool calls use the same action. Attach a tool result to the current job. Avoid creating a second user message, job or confirmation.
-2. **Connect one private tool.** The [Codex adapter](../crates/meeseeks/src/codex.rs) disables integrations and refuses inbound requests. Allow only the Core-owned MCP server over local standard input and output. Verify its tool list. Keep other servers, shell, plugins and unsolicited approvals disabled. Bind the caller to the active job inside Core. Ignore any claimed identity in model input. A valid tool call still needs permission.
-3. **Confirm the result.** Give Codex the trusted time and time zone. Ask only when the requested time is unclear. Save the deadline and action receipt atomically. Match retries to the original action even if the transport ID changes. Report success only after a confirmed write. Recover the receipt if the reply is lost. Surface unresolved outcomes for review.
-4. **Complete the conversation.** Support listing, changing, pausing, resuming and cancelling reminders by reference. Resolve “move that to Friday” against the right conversation. Ask which reminder if several match. Keep the [delivery rules](scheduling.md) and the existing notification path.
+1. Verify the target and approval for the pilot upgrade. Record the installed Codex version. Take and verify a stopped backup. Upgrade the service and both clients. Confirm the chats, drafts and queued messages still belong to the original agents.
+2. In Chad’s existing chat, say “Remind me in ten minutes to stretch.” Check the saved time, one confirmation and no alert yet. Quit both apps. Restart the service before the deadline. Verify one message, one alert per opted-in device and the correct chat after each tap.
+3. Ask Sales for its reminders. Verify Chad’s entry is absent. Create a Sales timer. Change the time while paused, resume it and cancel it. Confirm every step from the other device.
+4. Ask a question about reminders, quote a request and leave out the time. Check for zero new timers. Repeat after revoking a test device and after losing a receipt. Reconcile any unknown outcome before retrying.
 
-## Why MCP first
+## Local regression checks
 
-On Codex CLI 0.177.3 a disposable local App Server test used a simulated model. A tool declared with experimental `dynamicTools` at thread creation survived a restart. Adding a tool to an older thread through `thread/resume` had no effect. Restarting with an allowlisted MCP server let the older thread call its permitted tool and receive the result with experimental APIs off. A second tool was absent from the model request. Both a read-only probe and a tool that wrote a temporary flag succeeded. The Codex workspace was read-only in both runs. The MCP process has its own access, so Core must enforce permissions on every call.
+Run `make check`, the [app checks](app.md) and the [restore drill](operations.md). Use synthetic prompts in a disposable signed-in profile for real model tests. Read the ledger and both clients. Record calls, token use, latency and delivery counts. Archive only the test threads.
 
-Repeat with isolated profiles and check the tool list and returned result on the same thread ID. This verifies protocol behavior only. Test real model selection and a saved reminder separately. The installed App Server schemas expose no scheduling RPC. Core already owns durable deadlines.
+- [Protocol and restart](../crates/meeseeks/tests/support/reminders.rs) · Resume a thread without a saved tool policy. Refresh capabilities once. Verify the private tool list. Reject a wrong turn, forged identity and revoked device. Kill the service after the write. Retry the same request and check for one receipt.
+- [Scheduling](../crates/meeseeks/tests/reminders.rs) · Test a failed receipt write, duplicate call, cancellation during an edit, clock rollback and daylight saving changes. Verify a stopped model cannot block delivery.
+- [Notifications](../crates/meeseeks/src/local/service/push.rs) · Keep reminder confirmations quiet. Check one alert per registered device for the due message and no replay.
 
-## Acceptance checks
+## Next development step
 
-- Replay a synthetic tool exchange offline. Test a restart before the action and after the write. Race an edit with cancellation and verify the cancelled reminder stays cancelled. See the [implementation references](../PLAN.md#reuse-for-the-first-tool).
-- Compare a direct request, a quoted example, a question about reminders and an ambiguous time. Only the direct request should schedule anything. Test clock changes and a revoked grant.
-- Lose a tool response after the write, disconnect a device and restart. Read the ledger and both clients. Verify one effect per intended action and no automatic retry of an unknown outcome. Two intentional requests may have identical text.
-- Repeat with the other agent. Verify the thread, saved reminder and notification destination. No other agent may change it. Stop the model before delivery and verify the timer still fires.
-- Run `make check` and the separate [app checks](app.md). Keep fixtures offline. Use synthetic requests for the live check. Record tool calls, latency, tokens, saved state and delivery counts. Archive only the test threads.
+Make agent identities configurable. Add and rename a third agent without changing product code or moving another agent’s history, schedule, memory or access. Keep business workflows and public distribution on hold.
 
 ## Apple pilot regression checks
 
 - Use an isolated account and synthetic prompts. Record the server release, app build, device, OS and network. Keep invitations and private captures outside Git.
 - Run the [reply fixture](app.md#reproduce-the-ui-checks). Verify one finished bubble, no intermediate words, and no replay after reconnecting. Compare the saved answer with the final answer when the runtime also emits progress notes.
-- Back up the stopped server before upgrading. Upgrade the server and both clients before the first Sales message. Check that the original conversation and pending messages still belong to Chad.
 - Leave different drafts with each agent. Switch rapidly and restart. Hold a Sales turn open while Chad replies. Stop one and check the other. Tap a Sales alert from Chad and recover the matching message.
 - Give Chad and Sales different notes on the same topic. Check explicit recall for both agents, restart, change one note and check both again. Confirm that ordinary messages stay out of Hindsight and that an outage leaves local lookup available.
 - Create a reminder in Sales and leave Chad open. Close the apps, wait for delivery and tap the alert. Check both devices for one Sales reply. Verify pause, resume, cancel and restore without repeating a delivery.

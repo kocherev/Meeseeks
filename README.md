@@ -9,7 +9,7 @@ Terminal ────────────┘         │
                         Jobs & history
 ```
 
-**v0.0.8 private pilot** · One owner · Chad and Sales · Read-only tools
+**Private pilot** · One owner · Chad and Sales · Reminders in chat
 
 ## Try the terminal
 
@@ -22,9 +22,9 @@ target/debug/meeseeks start
 target/debug/meeseeks
 ```
 
-Use `/jobs` for recent work, `/show N` for a result and `/exit` to disconnect. Open Sales with `target/debug/meeseeks chat --agent sales`.
+Try “Remind me in ten minutes to stretch.” Use `/jobs` for recent work, `/show N` for a result and `/exit` to disconnect. Open Sales with `target/debug/meeseeks chat --agent sales`.
 
-[Search approved notes](docs/memory.md) · [Set a reminder](docs/scheduling.md)
+[Search approved notes](docs/memory.md) · [How reminders work](docs/scheduling.md)
 
 The [Apple app](docs/app.md) requires access to a private UI dependency. The terminal and server build independently.
 

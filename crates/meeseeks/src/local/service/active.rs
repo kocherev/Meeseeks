@@ -1,12 +1,14 @@
 //! A partial reply is transient. Only a ledger event can complete a job.
 use meeseeks_device::{FRAGMENT_LIMIT, Fragment};
 use std::io::{self, Write};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
 
 #[derive(Clone)]
 pub(super) struct Active {
     pub id: i64,
     pub cancel: watch::Sender<bool>,
+    binding: Arc<OnceLock<(String, String)>>,
     text: watch::Sender<String>,
     private_bytes: Option<usize>,
 }
@@ -18,11 +20,27 @@ impl Active {
             Self {
                 id,
                 cancel,
+                binding: Arc::default(),
                 text: watch::channel(String::new()).0,
                 private_bytes: None,
             },
             rx,
         )
+    }
+
+    pub fn bind(&self, thread: &str, turn: &str) {
+        self.binding
+            .set((thread.into(), turn.into()))
+            .expect("One turn per job");
+    }
+
+    pub fn accepts(&self, thread: &str, turn: &str) -> bool {
+        !self.cancel.is_closed()
+            && !*self.cancel.borrow()
+            && self
+                .binding
+                .get()
+                .is_some_and(|(t, u)| t == thread && u == turn)
     }
 
     // Apply the same byte bound without streaming an unverified structured answer.
