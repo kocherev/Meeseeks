@@ -87,11 +87,21 @@ impl Edit {
                 }
                 Some(excerpt.to_owned())
             }
-            _ => {
+            action => {
                 ensure!(
                     reason == Reason::Requested && self.input.excerpt.is_none(),
                     "Only the owner can request this action."
                 );
+                subject::verify(
+                    store,
+                    job,
+                    grant,
+                    &self.input.key,
+                    self.input.expected_revision,
+                    action,
+                    recipient,
+                )
+                .await?;
                 None
             }
         };

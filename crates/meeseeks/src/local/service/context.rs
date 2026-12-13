@@ -2,6 +2,7 @@
 mod history;
 mod intent;
 mod memory;
+mod subject;
 use super::*;
 use meeseeks::memory::{Action, Origin, Reason};
 use meeseeks_device::context::{Grant, Policy, Settings, VERSION};
