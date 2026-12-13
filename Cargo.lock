@@ -1552,6 +1552,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff 0.2.43",
+ "meeseeks-computer",
  "meeseeks-device",
  "meeseeks-notify",
  "rcgen",
@@ -1565,6 +1566,17 @@ dependencies = [
  "tokio-rustls",
  "turso",
  "uuid",
+]
+
+[[package]]
+name = "meeseeks-computer"
+version = "0.0.14"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

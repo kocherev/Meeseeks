@@ -1,3 +1,4 @@
+pub mod computer;
 #[cfg(unix)]
 pub mod connections;
 pub mod ledger;

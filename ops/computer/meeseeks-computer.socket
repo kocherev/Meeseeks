@@ -1,0 +1,18 @@
+[Unit]
+Description=Meeseeks single-use computer connections
+After=systemd-tmpfiles-setup.service
+ConditionPathIsDirectory=/run/meeseeks-computer
+
+[Socket]
+ListenStream=/run/meeseeks-computer/worker.sock
+Accept=yes
+SocketUser=root
+SocketGroup=meeseeks
+SocketMode=0660
+DirectoryMode=0700
+RemoveOnStop=yes
+Backlog=4
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target
