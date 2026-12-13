@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/meeseeks", "crates/replay", "crates/device", "crates/notify"]
+members = ["crates/meeseeks", "crates/replay", "crates/device", "crates/notify", "crates/computer"]
 resolver = "3"
