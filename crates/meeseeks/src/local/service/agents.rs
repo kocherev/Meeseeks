@@ -1,4 +1,5 @@
 //! The roster and the ledger share the service lock. A submit cannot slip past an archive.
+mod intent;
 use super::*;
 use meeseeks::{roster::Starter, skills};
 use meeseeks_device::roster::{Action, Receipt};
@@ -230,6 +231,26 @@ impl Service {
             return Ok(rejected(
                 "Ask the owner to name the new agent and one catalog skill in a single request. Do not retry without the requested skill.",
             ));
+        }
+        // A stale revision can only recover the exact saved receipt. Rechecking
+        // its name against the new roster would break recovery after a rename.
+        if expected == store.roster.revision && verb != "approve_soul" {
+            if !matches!(action, Action::Create { .. })
+                && !store
+                    .ledger
+                    .context_origin(job.id)
+                    .await
+                    .is_ok_and(|(_, grant)| grant.roster_revision == Some(expected))
+            {
+                return Ok(rejected(
+                    "The team may have changed. Review the current roster and send a fresh request from an updated device.",
+                ));
+            }
+            if initial.is_none() && !intent::allows(&job.prompt, &store.roster, &action) {
+                return Ok(rejected(
+                    "No change saved. Ask for one direct roster change with the agent's name and the intended change.",
+                ));
+            }
         }
         let starter = if let Some(skill) = initial.as_ref() {
             Some(self.starter(store, thread, turn, expected, skill).await?)

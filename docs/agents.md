@@ -15,13 +15,13 @@ Name the new agent and the exact bundled skill. A job description alone leaves t
 
 Once the agent appears, open Alex and ask “Which is cheaper, $17 plus a $3 fee or $19 all in?” Expect the second quote. Each agent keeps its own thread, queue, workspace, drafts, reminders and routines. Returning to Chad does not send Alex’s messages to Chad.
 
-Try one change per message.
+Try one change per message. Name the agent in the request. Core matches the action and name to the request and checks the original team revision before it changes an existing agent. If another device changed the team, review the list and send a new message. This protects an agent whose name was previously used by someone else. An older message without a team revision can still create a new agent without a skill. It cannot edit an existing specialist.
 
 - “Rename Alex to Lex and change the role to Supplier analyst.” The chat and its history stay together.
 - “Show Lex’s Soul.” The Soul is Markdown guidance for behavior, sources and limits. Keep credentials out. Writing a permission into a Soul cannot authorize it.
-- “Keep the rest of Lex’s Soul and add a rule to show all fees separately.” Ask for the previous version or undo the edit. Undo saves another revision. A new turn uses the updated instructions even on a resumed thread.
+- “Keep the rest of Lex’s Soul and add a rule to show all fees separately.” Ask for the previous version or say “Undo Lex’s last Soul edit.” Undo saves another revision. A new turn uses the updated instructions even on a resumed thread.
 - “Make Lex my main agent.” The new main agent manages the roster and opens by default. Pending specialist requests cannot gain management tools when that specialist becomes main.
-- “Archive Chad.” Choose another main agent first. Finish or cancel pending work. Core pauses routines, keeps history and holds offline messages for this agent. “Restore Chad” makes the chat available again. Review paused routines before resuming them.
+- “Archive Chad.” “Remove Chad” also archives the agent. Choose another main agent first. Finish or cancel pending work. Core pauses routines, keeps history and holds offline messages for this agent. “Restore Chad” makes the chat available again. Review paused routines before resuming them.
 
 A request to edit the main agent’s own Soul produces a preview. Review the full text. Send the exact approval shown, such as `Approve Soul 12`, as a separate message. The number refers to that proposal. It expires after 24 hours. If the roster changed, start a fresh proposal. Ignore an unwanted preview. No reply is required.
 

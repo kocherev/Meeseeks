@@ -1018,6 +1018,10 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
             &memory_turn
         } else if matches!(prompt, library::ADD | library::REMOVE | library::DISABLE) {
             "library-owner-change"
+        } else if prompt == roster_checks::CREATE {
+            "team-create"
+        } else if prompt == roster_checks::PROPOSE {
+            "team-propose"
         } else if prompt == roster_checks::STARTER {
             "team-starter"
         } else if prompt == "Approve Soul 2" {

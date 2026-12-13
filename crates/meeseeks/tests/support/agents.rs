@@ -154,7 +154,7 @@ pub(super) fn chat() {
         run(home, &["wait", &job["id"].to_string()]);
         job
     };
-    assert_eq!(say("team-create")["id"], 1);
+    assert_eq!(say(CREATE)["id"], 1);
     let roster = query(home, &["agents"]);
     assert_eq!(roster["revision"], 2);
     assert_eq!(roster["agents"].as_array().unwrap().len(), 2);
@@ -172,7 +172,7 @@ pub(super) fn chat() {
         401,
     );
     run(home, &["device", phone, "sync"]);
-    assert_eq!(say("team-propose")["id"], 2);
+    assert_eq!(say(PROPOSE)["id"], 2);
     say("team-unasked");
     assert_eq!(query(home, &["agents", "soul", "chad"])["revision"], 1);
     say("Approve Soul 2");
@@ -217,6 +217,8 @@ pub(super) fn chat() {
     );
 }
 
+pub(super) const CREATE: &str = "Create Alex to compare supplier quotes.";
+pub(super) const PROPOSE: &str = "Update your Soul to be concise.";
 pub(super) const STARTER: &str =
     "Create Alex to compare supplier quotes with the Quote Comparison skill in Pricing.";
 
