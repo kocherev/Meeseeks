@@ -24,6 +24,10 @@ reject ops/bundle "$(artifact meeseeks)" "$(artifact restart)" "$root/releases/f
 cp -R "$root/releases/first" "$root/releases/second"
 export MEESEEKS_HOME="$profile" MEESEEKS_HOST=127.0.0.1 SCENARIO=service
 unset MEESEEKS_APNS_CONFIG MEESEEKS_HINDSIGHT_CONFIG
+mkdir -m 700 "$root/scripts" "$root/scripts/chad"
+export MEESEEKS_SCRIPTS="$(cd "$root/scripts" && pwd -P)"
+printf '%s\n' '#!/bin/sh' 'echo tally' >"$MEESEEKS_SCRIPTS/chad/tally"
+chmod 700 "$MEESEEKS_SCRIPTS/chad/tally"
 export PATH="$root/current:$PATH"
 touch "$MEESEEKS_HOME/core.lock"
 maint="$root/releases/first/maint"
@@ -37,7 +41,7 @@ cp -R "$root/releases/second" "$root/releases/old"
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
 (
     cd "$root/releases/old"
-    printf '5\n' >PROFILE_FORMAT
+    printf '6\n' >PROFILE_FORMAT
     sha256sum meeseeks codex health maint meeseeks.service PROFILE_FORMAT >SHA256SUMS
 )
 reject "$maint" activate "$MEESEEKS_HOME" "$root" old
@@ -88,7 +92,9 @@ reminder='/remind daily 09:00 America/New_York Review notes'
 meeseeks submit --agent sales --id morning "$reminder" | jq -e '.id == 5 and .status == "complete"' >/dev/null
 meeseeks submit --id later brief | jq -e '.id == 6' >/dev/null
 [[ $(meeseeks wait 6) == "answered brief" ]]
-meeseeks status | jq -e '.reminders == {"enabled":2,"paused":0}' >/dev/null
+meeseeks submit --id script runtally | jq -e '.id == 7' >/dev/null
+[[ $(meeseeks wait 7) == "answered runtally" ]]
+meeseeks status | jq -e '.reminders == {"enabled":3,"paused":0}' >/dev/null
 meeseeks events >"$root/events"
 stop
 echo "Local control, pinned HTTPS, wrong-host rejection and busy-profile safeguards passed."
@@ -158,6 +164,8 @@ reject "$maint" activate "$MEESEEKS_HOME" "$root" second
 reject "$maint" activate "$MEESEEKS_HOME" "$root" ../first
 [[ $(readlink "$root/current") == releases/first ]]
 export MEESEEKS_HOME="$root/fresh/profile"
+unset MEESEEKS_SCRIPTS
+[[ $(sqlite3 "$MEESEEKS_HOME/core.db" 'SELECT count(*) FROM scheduled_scripts WHERE job=7 AND length(digest)=64') == 1 ]]
 # Ask the existing fake Codex to check for thread/resume on the next turn.
 touch "$MEESEEKS_HOME/sends" "$MEESEEKS_HOME/sends-sales"
 start "$port"
@@ -165,7 +173,7 @@ reject meeseeks device "$root/device" sync
 reject meeseeks join "$root/unused.meeseeks" "$root/late"
 meeseeks devices | jq -e 'all(.[]; .revoked)' >/dev/null
 meeseeks events | cmp - "$root/events"
-meeseeks status | jq -e '.reminders == {"enabled":0,"paused":2}' >/dev/null
+meeseeks status | jq -e '.reminders == {"enabled":0,"paused":3}' >/dev/null
 meeseeks submit --agent sales --id morning "$reminder" | jq -e '.id == 5 and .status == "complete"' >/dev/null
 meeseeks submit --id monday '/qualify demo' | jq -e '.id == 3 and .status == "complete"' >/dev/null
 meeseeks report 3 | cmp - "$root/qualified"
@@ -176,18 +184,19 @@ meeseeks submit --id first synthetic | jq -e '.id == 1 and .status == "complete"
 [[ $(meeseeks wait 1) == "answered synthetic" ]]
 meeseeks invite "$root/new.meeseeks" >/dev/null
 meeseeks join "$root/new.meeseeks" "$root/new-device" >/dev/null
-meeseeks device "$root/new-device" sync | jq -e '.cursor == 17' >/dev/null
-meeseeks device "$root/new-device" history | jq -e 'length == 3 and .[2].output == "answered synthetic\n" and (.[1].output | contains("No outreach sent.")) and .[0].output == "answered brief\n"' >/dev/null
+meeseeks device "$root/new-device" sync | jq -e '.cursor == 20' >/dev/null
+meeseeks device "$root/new-device" history | jq -e 'length == 4 and .[3].output == "answered synthetic\n" and (.[2].output | contains("No outreach sent.")) and .[1].output == "answered brief\n" and .[0].output == "answered runtally\n"' >/dev/null
 meeseeks device "$root/new-device" history --agent sales | jq -e 'length == 3 and .[2].output == "sales answered synthetic\n" and (.[1].output | contains("1 rejected")) and (.[0].output | contains("Reminder 5 set"))' >/dev/null
 [[ ! -s "$MEESEEKS_HOME/sends" && ! -s "$MEESEEKS_HOME/sends-sales" ]]
 meeseeks submit --id later brief | jq -e '.id == 6 and .status == "complete"' >/dev/null
-meeseeks submit --id second followup | jq -e '.id == 7' >/dev/null
-[[ $(meeseeks wait 7) == "answered followup" ]]
-meeseeks submit --agent sales --id more followup | jq -e '.id == 8' >/dev/null
-[[ $(meeseeks wait 8) == "sales answered followup" ]]
-meeseeks submit --agent sales --id restored-list '/remind list' | jq -e '.id == 9 and .status == "complete"' >/dev/null
-meeseeks wait 9 | grep -q '5 · Paused · .*Review notes'
-echo "Both the Sales reminder and Chad’s task stayed paused. Replaying the request created no new work."
+meeseeks submit --id script runtally | jq -e '.id == 7 and .status == "complete"' >/dev/null
+meeseeks submit --id second followup | jq -e '.id == 8' >/dev/null
+[[ $(meeseeks wait 8) == "answered followup" ]]
+meeseeks submit --agent sales --id more followup | jq -e '.id == 9' >/dev/null
+[[ $(meeseeks wait 9) == "sales answered followup" ]]
+meeseeks submit --agent sales --id restored-list '/remind list' | jq -e '.id == 10 and .status == "complete"' >/dev/null
+meeseeks wait 10 | grep -q '5 · Paused · .*Review notes'
+echo "The Sales reminder, Chad’s task and the approved script stayed paused. Replaying the request created no new work."
 [[ $(cat "$MEESEEKS_HOME/sends-sales") == followup ]]
 [[ $(cat "$MEESEEKS_HOME/sends") == followup ]]
 stop

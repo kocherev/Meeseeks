@@ -8,7 +8,9 @@ use turso::{Connection, Row};
 mod archive;
 mod reactions;
 mod reminders;
-pub use reminders::{ReminderAction, ReminderPoll, Reply as ReminderReply, Task};
+pub use reminders::{
+    ChatTools, ReminderAction, ReminderPoll, Reply as ReminderReply, ScriptApprovals, Task,
+};
 
 fn from_row(row: Row) -> Result<Job> {
     Ok(Job {
@@ -63,6 +65,10 @@ impl Ledger {
                 job INTEGER PRIMARY KEY REFERENCES jobs(id),
                 authority INTEGER NOT NULL REFERENCES reminder_actions(job),
                 run INTEGER UNIQUE REFERENCES jobs(id)
+            );
+            CREATE TABLE IF NOT EXISTS scheduled_scripts (
+                job INTEGER PRIMARY KEY REFERENCES scheduled_tasks(job),
+                digest TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS task_conditions (
                 job INTEGER PRIMARY KEY REFERENCES scheduled_tasks(job),

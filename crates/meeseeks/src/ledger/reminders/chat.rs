@@ -1,5 +1,8 @@
 //! Scope reminder access and the result of a change to one chat message.
-use super::{Agent, Job, Ledger, ReminderAction, Reply, apply, list, reminder};
+use super::{
+    Agent, ChatTools, Grant, Job, Ledger, ReminderAction, Reply, ScriptApprovals, apply, list,
+    reminder,
+};
 use anyhow::{Context, Result, ensure};
 use meeseeks_device::fingerprint;
 
@@ -12,7 +15,7 @@ impl Ledger {
         request: &str,
         prompt: &str,
         device: Option<&str>,
-        tasks: bool,
+        tools: ChatTools,
     ) -> Result<Job> {
         Self::validate_request(request)?;
         ensure!(reminder::chat(prompt), "Expected a chat message.");
@@ -21,7 +24,7 @@ impl Ledger {
         if inserted {
             tx.execute(
                 "INSERT INTO reminder_actions(job,device,tasks) VALUES(?1,?2,?3)",
-                (job.id, device, i64::from(tasks)),
+                (job.id, device, tools as i64),
             )
             .await?;
         }
@@ -30,24 +33,38 @@ impl Ledger {
     }
 
     /// None is the local owner. A missing grant is always an error.
-    pub async fn reminder_origin(&self, id: i64) -> Result<Option<String>> {
-        Ok(self
+    pub async fn reminder_origin(&self, id: i64) -> Result<(Option<String>, ChatTools)> {
+        let row = self
             .db
-            .query("SELECT device FROM reminder_actions WHERE job=?1", [id])
+            .query(
+                "SELECT device,tasks FROM reminder_actions WHERE job=?1",
+                [id],
+            )
             .await?
             .next()
             .await?
-            .context("This message has no reminder access.")?
-            .get(0)?)
+            .context("This message has no reminder access.")?;
+        Ok((row.get(0)?, ChatTools::from_level(row.get(1)?)))
     }
 
-    /// The call ID can change when Codex retries. Bind one successful change
-    /// to the source job and its validated arguments instead.
     pub async fn apply_reminder(
         &mut self,
         id: i64,
         action: &ReminderAction,
         now: i64,
+    ) -> Result<Reply> {
+        self.apply_with_scripts(id, action, now, &ScriptApprovals::new())
+            .await
+    }
+
+    /// The call ID can change when Codex retries. Bind one successful change
+    /// to the source job and its arguments, including the originally approved version.
+    pub async fn apply_with_scripts(
+        &mut self,
+        id: i64,
+        action: &ReminderAction,
+        now: i64,
+        scripts: &ScriptApprovals,
     ) -> Result<Reply> {
         let tx = self.db.unchecked_transaction().await?;
         let row = tx
@@ -61,7 +78,11 @@ impl Ledger {
             .await?
             .context("No active reminder request.")?;
         let agent = row.get::<String>(0)?;
-        let tasks = row.get::<i64>(3)? == 1;
+        let grant = Grant {
+            job: id,
+            tools: ChatTools::from_level(row.get(3)?),
+            scripts,
+        };
         let result = if matches!(action, ReminderAction::List {}) {
             // A lookup is quiet on paired devices and leaves any write receipt intact.
             tx.execute(
@@ -69,7 +90,7 @@ impl Ledger {
                 [id],
             )
             .await?;
-            Reply::Confirm(list(&tx, &agent, tasks).await?)
+            Reply::Confirm(list(&tx, &agent, &grant).await?)
         } else if let Some(saved) = row.get::<Option<String>>(1)? {
             if saved == fingerprint(&serde_json::to_string(action)?) {
                 Reply::Confirm(row.get(2)?)
@@ -79,7 +100,7 @@ impl Ledger {
                 )
             }
         } else {
-            let result = apply(&tx, id, &agent, action, now, tasks).await?;
+            let result = apply(&tx, &agent, action, now, &grant).await?;
             if let Reply::Confirm(receipt) = &result {
                 let digest = fingerprint(&serde_json::to_string(action)?);
                 let saved = tx

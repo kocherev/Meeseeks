@@ -1,5 +1,5 @@
 use anyhow::Result;
-use meeseeks::ledger::{Ledger, ReminderAction, ReminderPoll, ReminderReply};
+use meeseeks::ledger::{ChatTools, Ledger, ReminderAction, ReminderPoll, ReminderReply};
 use meeseeks_device::Agent;
 use serde_json::{Value, json};
 use turso::Builder;
@@ -14,7 +14,13 @@ async fn a_due_assignment_enters_the_right_queue_instead_of_echoing_the_prompt()
         let db = Builder::new_local(":memory:").build().await?;
         let mut ledger = Ledger::open(db.connect()?).await?;
         let grant = ledger
-            .accept_chat(agent, "request", "Summarize later", Some("phone"), true)
+            .accept_chat(
+                agent,
+                "request",
+                "Summarize later",
+                Some("phone"),
+                ChatTools::Tasks,
+            )
             .await?;
         let task = action(
             json!({"action":"task", "when":"in 1m", "message":"Summarize the latest decision."}),
@@ -63,7 +69,7 @@ async fn schedule(
     now: i64,
 ) -> Result<(i64, ReminderReply)> {
     let ask = ledger
-        .accept_chat(agent, key, key, Some("phone"), true)
+        .accept_chat(agent, key, key, Some("phone"), ChatTools::Tasks)
         .await?;
     assert_eq!(ledger.claim_for(agent).await?.unwrap().id, ask.id);
     let result = ledger.apply_reminder(ask.id, &action(value)?, now).await?;
@@ -78,9 +84,11 @@ async fn a_retry_or_legacy_message_never_gets_task_access() -> Result<()> {
     let agent = Agent::Chad;
     let request = json!({"action":"task","when":"in 1m","message":"Review the draft."});
     let old = ledger
-        .accept_chat(agent, "old", "old", Some("phone"), false)
+        .accept_chat(agent, "old", "old", Some("phone"), ChatTools::Reminders)
         .await?;
-    ledger.accept_chat(agent, "old", "old", None, true).await?;
+    ledger
+        .accept_chat(agent, "old", "old", None, ChatTools::Tasks)
+        .await?;
     ledger.claim_for(agent).await?;
     assert!(matches!(
         ledger
@@ -95,7 +103,9 @@ async fn a_retry_or_legacy_message_never_gets_task_access() -> Result<()> {
         ("resume", "resume"),
         ("cancel", "cancel"),
     ] {
-        let old = ledger.accept_chat(agent, key, key, None, false).await?;
+        let old = ledger
+            .accept_chat(agent, key, key, None, ChatTools::Reminders)
+            .await?;
         ledger.claim_for(agent).await?;
         assert!(matches!(
             ledger
@@ -175,21 +185,35 @@ async fn editing_or_cancelling_a_waiting_task_prevents_stale_execution() -> Resu
         67000,
     )
     .await?;
+    // The deadline can pass while the agent reads the owner's cancellation.
+    let request = ledger
+        .accept_chat(
+            agent,
+            "cancel",
+            "Cancel the review",
+            Some("phone"),
+            ChatTools::Tasks,
+        )
+        .await?;
+    assert_eq!(ledger.claim_for(agent).await?.unwrap().id, request.id);
     assert_eq!(
         ledger.poll_reminders(123000).await?,
         ReminderPoll::Queued(agent)
     );
     let job = ledger.recent(1).await?.pop().unwrap();
     assert!(job.prompt.contains("Check new draft"));
-    let (_, cancel) = schedule(
-        &mut ledger,
-        agent,
-        "cancel",
-        json!({"action":"cancel","id":id}),
-        124000,
-    )
-    .await?;
+    let cancel = ledger
+        .apply_reminder(request.id, &ReminderAction::Cancel { id }, 124000)
+        .await?;
     assert!(matches!(cancel, ReminderReply::Confirm(_)));
+    ledger.finish(request.id, "complete", "Cancelled").await?;
+    let events = ledger.changes(0).await?.changes;
+    let timeline = events
+        .iter()
+        .filter(|e| e.job.id == job.id)
+        .map(|e| (e.job.status.as_str(), e.hidden))
+        .collect::<Vec<_>>();
+    assert_eq!(timeline, [("queued", false), ("complete", true)]);
     assert!(ledger.claim_for(agent).await?.is_none());
     assert_eq!(ledger.reminder_counts().await?, (0, 0));
     Ok(())
@@ -414,7 +438,13 @@ async fn upgrading_pending_reminder_calls_cannot_grant_future_work() -> Result<(
     drop(ledger);
     let mut ledger = Ledger::open(conn).await?;
     let existing = ledger
-        .accept_chat(Agent::Chad, "legacy", "Make a report.", None, true)
+        .accept_chat(
+            Agent::Chad,
+            "legacy",
+            "Make a report.",
+            None,
+            ChatTools::Tasks,
+        )
         .await?;
     assert_eq!(ledger.claim().await?.unwrap().id, existing.id);
     let task = action(json!({"action":"task","when":"in 1m","message":"Write a report."}))?;
@@ -506,5 +536,194 @@ async fn conditional_tasks_keep_their_rule_through_list_edit_and_restart() -> Re
         ledger.poll_reminders(121_000).await?,
         ReminderPoll::Queued(agent)
     );
+    Ok(())
+}
+#[tokio::test]
+async fn a_script_request_can_only_name_an_approved_program() -> Result<()> {
+    let input = json!({"action":"script","script":"tally","when":"in 1m"});
+    let request = action(input.clone())?;
+    for key in [
+        "approval", "digest", "agent", "args", "command", "message", "path", "env", "only_if",
+    ] {
+        let mut injected = input.clone();
+        injected[key] = json!("other");
+        assert!(action(injected).is_err(), "unexpected key {key}");
+    }
+    let db = Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let agent = Agent::Chad;
+    let old = ledger
+        .accept_chat(agent, "legacy", "Run tally", None, ChatTools::Tasks)
+        .await?;
+    let replay = ledger
+        .accept_chat(
+            agent,
+            "legacy",
+            "Run tally",
+            Some("phone"),
+            ChatTools::Scripts,
+        )
+        .await?;
+    assert_eq!(old.id, replay.id);
+    assert_eq!(
+        ledger.reminder_origin(old.id).await?,
+        (None, ChatTools::Tasks)
+    );
+    ledger.claim_for(agent).await?;
+    let approved = meeseeks::ledger::ScriptApprovals::from([("tally".into(), "pinned".into())]);
+    assert!(matches!(
+        ledger
+            .apply_with_scripts(old.id, &request, 1000, &approved)
+            .await?,
+        ReminderReply::Reject(_)
+    ));
+    assert_eq!(ledger.reminder_counts().await?, (0, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn script_permissions_and_pinned_bytes_survive_edits_and_retries() -> Result<()> {
+    use ChatTools::{Scripts, Tasks};
+    let db = Builder::new_local(":memory:").build().await?;
+    let mut ledger = Ledger::open(db.connect()?).await?;
+    let agent = Agent::Sales;
+    let script = action(json!({"action":"script","script":"tally","when":"in 1m"}))?;
+    let grant = ledger
+        .accept_chat(agent, "set", "Run tally", Some("phone"), Scripts)
+        .await?;
+    let id = grant.id;
+    assert_eq!(ledger.claim_for(agent).await?.unwrap().id, id);
+    assert!(matches!(
+        ledger.apply_reminder(id, &script, 1000).await?,
+        ReminderReply::Reject(_)
+    ));
+    let approved = meeseeks::ledger::ScriptApprovals::from([("tally".into(), "pinned".into())]);
+    let replacement =
+        meeseeks::ledger::ScriptApprovals::from([("tally".into(), "replacement".into())]);
+    let first = ledger
+        .apply_with_scripts(id, &script, 1000, &approved)
+        .await?;
+    assert!(matches!(&first,ReminderReply::Confirm(s) if s.contains("Script")));
+    assert_eq!(
+        ledger
+            .apply_with_scripts(id, &script, 2000, &replacement)
+            .await?,
+        first
+    );
+    ledger.finish(id, "complete", "Scheduled").await?;
+    for (key, access, owner, op, ok) in [
+        (
+            "old",
+            Tasks,
+            agent,
+            json!({"action":"cancel","id":id}),
+            false,
+        ),
+        (
+            "other",
+            Scripts,
+            Agent::Chad,
+            json!({"action":"pause","id":id}),
+            false,
+        ),
+        (
+            "edit",
+            Scripts,
+            agent,
+            json!({"action":"update","id":id,"message":"other"}),
+            false,
+        ),
+        (
+            "change",
+            Scripts,
+            agent,
+            json!({"action":"update","id":id,"only_if":"always"}),
+            false,
+        ),
+        (
+            "stop",
+            Scripts,
+            agent,
+            json!({"action":"pause","id":id}),
+            true,
+        ),
+        (
+            "move",
+            Scripts,
+            agent,
+            json!({"action":"update","id":id,"when":"in 2m"}),
+            true,
+        ),
+        (
+            "missing",
+            Scripts,
+            agent,
+            json!({"action":"resume","id":id}),
+            false,
+        ),
+        (
+            "changed",
+            Scripts,
+            agent,
+            json!({"action":"resume","id":id}),
+            false,
+        ),
+        (
+            "start",
+            Scripts,
+            agent,
+            json!({"action":"resume","id":id}),
+            true,
+        ),
+    ] {
+        let ask = ledger
+            .accept_chat(owner, key, key, Some("mac"), access)
+            .await?;
+        ledger.claim_for(owner).await?;
+        let list = ledger
+            .apply_reminder(ask.id, &ReminderAction::List {}, 2000)
+            .await?;
+        assert_eq!(
+            matches!(list, ReminderReply::Confirm(s) if s.contains("tally")),
+            access == Scripts && owner == agent
+        );
+        let op = action(op)?;
+        let result = match key {
+            "start" => {
+                ledger
+                    .apply_with_scripts(ask.id, &op, 2000, &approved)
+                    .await?
+            }
+            "changed" => {
+                ledger
+                    .apply_with_scripts(ask.id, &op, 2000, &replacement)
+                    .await?
+            }
+            _ => ledger.apply_reminder(ask.id, &op, 2000).await?,
+        };
+        assert_eq!(matches!(result, ReminderReply::Confirm(_)), ok, "{key}");
+        ledger.finish(ask.id, "complete", "Checked").await?;
+    }
+    assert_eq!(
+        ledger.poll_reminders(61000).await?,
+        ReminderPoll::WaitUntil(Some(122000))
+    );
+    assert_eq!(
+        ledger.poll_reminders(122000).await?,
+        ReminderPoll::Queued(agent)
+    );
+    let run = ledger.claim_for(agent).await?.unwrap();
+    let task = ledger.task(run.id).await?.unwrap();
+    assert_eq!(task.device.as_deref(), Some("mac"));
+    let program = task.script.as_ref().unwrap();
+    assert_eq!(
+        (program.name.as_str(), program.digest.as_str()),
+        ("tally", "pinned")
+    );
+    ledger
+        .finish_task(run.id, &task, "complete", "\n".into())
+        .await?;
+    assert!(ledger.changes(0).await?.changes.last().unwrap().hidden);
+    assert_eq!(ledger.reminder_counts().await?, (0, 0));
     Ok(())
 }

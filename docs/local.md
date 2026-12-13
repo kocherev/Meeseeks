@@ -97,7 +97,7 @@ By default, Meeseeks creates `~/.meeseeks`. Set `MEESEEKS_HOME` to a private dir
 
 Use the same Meeseeks home, Codex home and ChatGPT account each time. A failed resume leaves the saved ID intact and stops before sending the message. Check those settings and restore missing Codex history before trying again. The ID alone cannot recover lost history. After a disconnect, check what Codex received before resending. Meeseeks never retries a message on its own.
 
-Meeseeks requests a read-only workspace, disables shell commands, web search, the sleep tool and inherited integrations, and declines interactive approvals. The service verifies one private MCP server with one allowed tool, `reminders`. Direct mode and isolated note selection allow no MCP tools. Reserve the MCP name `meeseeks` for Core. Codex still uses its local account and can load global instructions. The workspace alone cannot isolate the process from the rest of the computer. Keep credentials and private company data out of this development build.
+Meeseeks requests a read-only workspace, disables shell commands, web search, the sleep tool and inherited integrations, and declines interactive approvals. The service verifies one private MCP server with one allowed tool, `reminders`. It manages schedules. [Approved scripts](scheduling.md#approved-scripts) are optional. Core checks the owner’s files and runs them outside the model. Direct mode and isolated note selection allow no MCP tools. Reserve the MCP name `meeseeks` for Core. Codex still uses its local account and can load global instructions. The workspace alone cannot isolate the process from the rest of the computer. Keep credentials and private company data out of this development build.
 
 ## Verify offline
 

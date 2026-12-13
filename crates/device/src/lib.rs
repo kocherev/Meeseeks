@@ -149,6 +149,8 @@ pub enum Request {
         reminder_tools: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         task_tools: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        script_tools: bool,
         #[serde(default, skip_serializing_if = "Agent::is_default")]
         agent: Agent,
         request: String,
@@ -235,7 +237,7 @@ impl Request {
         prompt: String,
         image: Option<String>,
     ) -> Self {
-        Self::queued(agent, request, prompt, image, true, reminder::SCHEDULES)
+        Self::queued(agent, request, prompt, image, true, reminder::PROGRAMS)
     }
 
     fn queued(
@@ -246,7 +248,10 @@ impl Request {
         allow_lookup: bool,
         grant: i64,
     ) -> Self {
-        let allow_reminder = matches!(grant, reminder::MESSAGES | reminder::SCHEDULES);
+        let allow_reminder = matches!(
+            grant,
+            reminder::MESSAGES | reminder::SCHEDULES | reminder::PROGRAMS
+        );
         let chat = image.is_none() && reminder::chat(&prompt);
         // Unknown fields also protect a client if the server rolls back after sync.
         Self::Submit {
@@ -254,7 +259,8 @@ impl Request {
             archive_review: batch::retired(&prompt),
             reminder: reminder::body(&prompt).map(|_| allow_reminder),
             reminder_tools: allow_reminder && chat,
-            task_tools: grant == reminder::SCHEDULES && chat,
+            task_tools: matches!(grant, reminder::SCHEDULES | reminder::PROGRAMS) && chat,
+            script_tools: grant == reminder::PROGRAMS && chat,
             agent,
             request,
             prompt,

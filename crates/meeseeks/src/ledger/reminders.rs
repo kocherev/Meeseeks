@@ -20,6 +20,34 @@ pub enum ReminderPoll {
     WaitUntil(Option<i64>),
 }
 
+/// The on-disk levels preserve the permissions of messages accepted before an upgrade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub enum ChatTools {
+    Reminders = 0,
+    Tasks = 1,
+    Scripts = 2,
+}
+
+impl ChatTools {
+    fn from_level(value: i64) -> Self {
+        match value {
+            2 => Self::Scripts,
+            1 => Self::Tasks,
+            _ => Self::Reminders,
+        }
+    }
+}
+
+/// File names and hashes come from the owner’s directory, never from tool arguments.
+pub type ScriptApprovals = std::collections::BTreeMap<String, String>;
+
+struct Grant<'a> {
+    job: i64,
+    tools: ChatTools,
+    scripts: &'a ScriptApprovals,
+}
+
 /// One schedule change per message. A lookup leaves the schedule unchanged.
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
@@ -28,6 +56,10 @@ pub enum ReminderAction {
     Create {
         when: String,
         message: String,
+    },
+    Script {
+        when: String,
+        script: String,
     },
     Task {
         when: String,
@@ -107,7 +139,18 @@ impl Ledger {
                     "" | "help" => Reply::Confirm(HELP.to_owned()),
                     _ => match ReminderAction::legacy(body) {
                         Ok(action) => {
-                            apply(&tx, job.id, job.agent.id(), &action, now, false).await?
+                            apply(
+                                &tx,
+                                job.agent.id(),
+                                &action,
+                                now,
+                                &Grant {
+                                    job: job.id,
+                                    tools: ChatTools::Reminders,
+                                    scripts: &ScriptApprovals::new(),
+                                },
+                            )
+                            .await?
                         }
                         Err(reason) => Reply::Reject(reason),
                     },
@@ -145,9 +188,10 @@ impl Ledger {
         let tx = self.db.unchecked_transaction().await?;
         let row = tx
             .query(
-                "SELECT r.job,r.due,r.rule,r.message,j.agent,t.authority
+                "SELECT r.job,r.due,r.rule,r.message,j.agent,t.authority,p.job IS NOT NULL
              FROM reminders r JOIN jobs j ON j.id=r.job
              LEFT JOIN scheduled_tasks t ON t.job=r.job
+             LEFT JOIN scheduled_scripts p ON p.job=t.job
              LEFT JOIN jobs run ON run.id=t.run
              WHERE r.paused=0 AND (run.id IS NULL OR run.status NOT IN ('queued','running'))
              ORDER BY r.due,r.job LIMIT 1",
@@ -186,7 +230,8 @@ impl Ledger {
                 .await?;
         }
         if let Some(authority) = authority {
-            tasks::queue(&tx, &agent, id, authority, due, &text).await?;
+            let script = row.get::<i64>(6)? == 1;
+            tasks::queue(&tx, &agent, id, authority, due, &text, script).await?;
             tx.commit().await?;
             return Ok(ReminderPoll::Queued(agent.parse()?));
         }
@@ -210,19 +255,30 @@ impl Ledger {
 
 async fn apply(
     db: &Connection,
-    id: i64,
     agent: &str,
     action: &ReminderAction,
     now: i64,
-    tasks: bool,
+    grant: &Grant<'_>,
 ) -> Result<Reply> {
     use ReminderAction::*;
+    let id = grant.job;
     match action {
-        List {} => list(db, agent, tasks).await.map(Reply::Confirm),
+        List {} => list(db, agent, grant).await.map(Reply::Confirm),
         Create { when, message } => {
             create(db, id, agent, when, message, now, Delivery::Message).await
         }
-        Task { .. } if !tasks => Ok(Reply::Reject(
+        Script { .. } if grant.tools != ChatTools::Scripts => Ok(Reply::Reject(
+            "Use an updated app to schedule an approved script.",
+        )),
+        Script { when, script } => match grant.scripts.get(script) {
+            None => Ok(Reply::Reject(
+                "That script isn’t approved here. Check the list for this chat.",
+            )),
+            Some(digest) => {
+                create(db, id, agent, when, script, now, Delivery::Script(digest)).await
+            }
+        },
+        Task { .. } if grant.tools == ChatTools::Reminders => Ok(Reply::Reject(
             "Send a new message from an updated app to schedule work.",
         )),
         Task {
@@ -244,13 +300,14 @@ async fn apply(
         Update { id: target, .. }
         | Pause { id: target }
         | Resume { id: target }
-        | Cancel { id: target } => edit(db, agent, action, *target, now, tasks.then_some(id)).await,
+        | Cancel { id: target } => edit(db, agent, action, *target, now, grant).await,
     }
 }
 
 enum Delivery<'a> {
     Message,
     Turn(Option<&'a str>),
+    Script(&'a str),
 }
 
 async fn create(
@@ -289,14 +346,24 @@ async fn create(
         (id, spec.due, spec.repeat, spec.text),
     )
     .await?;
+    if !matches!(delivery, Delivery::Message) {
+        db.execute(
+            "INSERT INTO scheduled_tasks(job,authority) VALUES(?1,?1)",
+            [id],
+        )
+        .await?;
+    }
     let kind = match delivery {
         Delivery::Message => "Reminder",
-        Delivery::Turn(condition) => {
+        Delivery::Script(digest) => {
             db.execute(
-                "INSERT INTO scheduled_tasks(job,authority) VALUES(?1,?1)",
-                [id],
+                "INSERT INTO scheduled_scripts(job,digest) VALUES(?1,?2)",
+                (id, digest),
             )
             .await?;
+            "Script"
+        }
+        Delivery::Turn(condition) => {
             if let Some(condition) = condition {
                 tasks::set_condition(db, id, condition).await?;
             }
@@ -309,14 +376,17 @@ async fn create(
     )))
 }
 
-async fn list(db: &Connection, agent: &str, tasks: bool) -> Result<String> {
+async fn list(db: &Connection, agent: &str, grant: &Grant<'_>) -> Result<String> {
+    let tools = grant.tools;
     let mut rows = db
         .query(
-            "SELECT r.job,r.due,r.rule,r.message,r.paused,t.job IS NOT NULL,c.only_if
+            "SELECT r.job,r.due,r.rule,r.message,r.paused,t.job IS NOT NULL,c.only_if,p.digest
              FROM reminders r JOIN jobs j ON j.id=r.job LEFT JOIN scheduled_tasks t ON t.job=r.job
              LEFT JOIN task_conditions c ON c.job=r.job
-             WHERE j.agent=?1 AND (?2=1 OR t.job IS NULL) ORDER BY r.paused,r.due,r.job",
-            (agent, i64::from(tasks)),
+             LEFT JOIN scheduled_scripts p ON p.job=r.job
+             WHERE j.agent=?1 AND (?2>=1 OR t.job IS NULL) AND (?2=2 OR p.job IS NULL)
+             ORDER BY r.paused,r.due,r.job",
+            (agent, tools as i64),
         )
         .await?;
     let mut lines = Vec::new();
@@ -329,7 +399,13 @@ async fn list(db: &Connection, agent: &str, tasks: bool) -> Result<String> {
         } else {
             ""
         };
-        let kind = if row.get::<i64>(5)? == 1 {
+        let kind = if let Some(digest) = row.get::<Option<String>>(7)? {
+            if grant.scripts.get(&text) == Some(&digest) {
+                "Script · "
+            } else {
+                "Script unavailable · "
+            }
+        } else if row.get::<i64>(5)? == 1 {
             "Task · "
         } else {
             ""
@@ -340,16 +416,26 @@ async fn list(db: &Connection, agent: &str, tasks: bool) -> Result<String> {
         }
         lines.push(line);
     }
-    Ok(if lines.is_empty() {
-        if tasks {
-            "No schedules in this chat."
-        } else {
-            "No reminders in this chat."
-        }
-        .to_owned()
-    } else {
-        lines.join("\n\n")
-    })
+    if lines.is_empty() {
+        lines.push(
+            if tools != ChatTools::Reminders {
+                "No schedules in this chat."
+            } else {
+                "No reminders in this chat."
+            }
+            .to_owned(),
+        );
+    }
+    if tools == ChatTools::Scripts && !grant.scripts.is_empty() {
+        let names = grant
+            .scripts
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("Approved scripts here · {names}"));
+    }
+    Ok(lines.join("\n\n"))
 }
 
 async fn edit(
@@ -358,15 +444,16 @@ async fn edit(
     action: &ReminderAction,
     id: i64,
     now: i64,
-    authority: Option<i64>,
+    grant: &Grant<'_>,
 ) -> Result<Reply> {
     use ReminderAction::*;
     let row = db
         .query(
-            "SELECT r.due,r.rule,r.paused,r.message,t.job IS NOT NULL
+            "SELECT r.due,r.rule,r.paused,r.message,t.job IS NOT NULL,p.digest
              FROM reminders r JOIN jobs j ON j.id=r.job LEFT JOIN scheduled_tasks t ON t.job=r.job
-             WHERE r.job=?1 AND j.agent=?2 AND (t.job IS NULL OR ?3 IS NOT NULL)",
-            (id, agent, authority),
+             LEFT JOIN scheduled_scripts p ON p.job=r.job
+             WHERE r.job=?1 AND j.agent=?2 AND (?3>=1 OR t.job IS NULL) AND (?3=2 OR p.job IS NULL)",
+            (id, agent, grant.tools as i64),
         )
         .await?
         .next()
@@ -376,7 +463,15 @@ async fn edit(
     };
     let paused = row.get::<i64>(2)? == 1;
     let task = row.get::<i64>(4)? == 1;
-    let kind = if task { "task" } else { "reminder" };
+    let digest = row.get::<Option<String>>(5)?;
+    let script = digest.is_some();
+    let (kind, label) = if script {
+        ("script", "Script")
+    } else if task {
+        ("task", "Task")
+    } else {
+        ("reminder", "Reminder")
+    };
     let receipt = match action {
         Update {
             when,
@@ -384,6 +479,11 @@ async fn edit(
             only_if,
             ..
         } => {
+            if script && (message.is_some() || only_if.is_some()) {
+                return Ok(Reply::Reject(
+                    "You can change when a script runs. Schedule a new script to change what it does.",
+                ));
+            }
             if let Some(condition) = only_if
                 && (!task || (!condition.is_empty() && !schedule::valid_text(condition)))
             {
@@ -428,8 +528,15 @@ async fn edit(
                 .await?;
             format!("Paused {kind} {id}.")
         }
-        List {} | Create { .. } | Task { .. } => unreachable!(),
+        List {} | Create { .. } | Task { .. } | Script { .. } => unreachable!(),
         Resume { .. } => {
+            if let Some(digest) = digest
+                && grant.scripts.get(&row.get::<String>(3)?) != Some(&digest)
+            {
+                return Ok(Reply::Reject(
+                    "The approved script is missing or changed. Restore the original file or schedule a new one.",
+                ));
+            }
             let rule: Option<String> = row.get(1)?;
             let mut due: i64 = row.get(0)?;
             if paused {
@@ -449,7 +556,6 @@ async fn edit(
                 )
                 .await?;
             }
-            let label = if task { "Task" } else { "Reminder" };
             format!(
                 "{label} {id} is on · {}",
                 schedule::display(due, rule.as_deref())
@@ -469,7 +575,7 @@ async fn edit(
         if matches!(action, Update { .. }) || (paused && matches!(action, Resume { .. })) {
             db.execute(
                 "UPDATE scheduled_tasks SET authority=?1 WHERE job=?2",
-                (authority, id),
+                (grant.job, id),
             )
             .await?;
         }

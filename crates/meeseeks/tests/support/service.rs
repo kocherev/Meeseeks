@@ -27,6 +27,7 @@ fn cli(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_meeseeks"));
     cmd.env_remove("MEESEEKS_APNS_CONFIG")
         .env_remove("MEESEEKS_HINDSIGHT_CONFIG")
+        .env_remove("MEESEEKS_SCRIPTS")
         .env("MEESEEKS_HOME", home)
         .env("SCENARIO", "service")
         .env("PATH", home)
@@ -51,7 +52,11 @@ fn serve(home: &Path) -> Server {
 }
 
 fn service_with(home: &Path, args: &[&str]) -> Server {
-    let mut server = Server(cli(home).args(args).spawn().unwrap());
+    start(home, cli(home).args(args))
+}
+
+fn start(home: &Path, cmd: &mut Command) -> Server {
+    let mut server = Server(cmd.spawn().unwrap());
     until(|| {
         assert!(
             server.0.try_wait().unwrap().is_none(),
@@ -703,6 +708,7 @@ fn agents() {
 pub fn check() {
     reminders::conversation();
     reminders::tasks();
+    reminders::scripts();
     reminders::check();
     search::check();
     memory::check();
@@ -1007,7 +1013,7 @@ pub fn turns(mut lines: impl Iterator<Item = std::io::Result<String>>, thread: &
         );
         if matches!(
             text,
-            "stretch" | "revoked" | "legacy-chat" | "brief" | "weeklycheck" | "result"
+            "stretch" | "revoked" | "legacy-chat" | "brief" | "weeklycheck" | "result" | "runtally"
         ) {
             if text == "revoked" {
                 fs::write(home.join("ready"), b"").unwrap();

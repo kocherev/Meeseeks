@@ -6,6 +6,7 @@ pub const TASK: &str = "reminder:task:";
 // Stored in the existing outbox column. Zero and one predate scheduled work.
 pub(crate) const MESSAGES: i64 = 1;
 pub(crate) const SCHEDULES: i64 = 2;
+pub(crate) const PROGRAMS: i64 = 3;
 pub const LEGACY: &str = "Update Meeseeks and send this reminder again.";
 pub const INVALID: &str = "Use /remind in 10m followed by a short message. Leave out attachments.";
 pub const PAST: &str = "That time has passed. Choose a future time.";

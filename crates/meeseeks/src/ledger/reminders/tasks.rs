@@ -3,11 +3,17 @@
 use super::{Connection, Ledger, Result};
 use anyhow::ensure;
 
+pub struct Script {
+    pub name: String,
+    pub digest: String,
+}
+
 pub struct Task {
     pub schedule: i64,
     pub device: Option<String>,
     pub held: bool,
     pub only_if: Option<String>,
+    pub script: Option<Script>,
 }
 
 impl Ledger {
@@ -15,13 +21,16 @@ impl Ledger {
         let Some(row) = self
             .db
             .query(
-                "SELECT t.job, a.device, r.paused,c.only_if FROM scheduled_tasks t
+                "SELECT t.job,a.device,r.paused,c.only_if,r.message,p.digest FROM scheduled_tasks t
+             LEFT JOIN scheduled_scripts p ON p.job=t.job
              LEFT JOIN task_conditions c ON c.job=t.job
              JOIN reminders r ON t.job=r.job
-             JOIN reminder_actions a ON a.job=t.authority AND a.tasks=1
+             JOIN reminder_actions a ON a.job=t.authority AND a.tasks IN (1,2)
              JOIN jobs source ON source.id=a.job
              JOIN jobs current ON current.id=t.run AND current.agent=source.agent
-             WHERE t.run=?1 AND current.status='running'",
+             WHERE t.run=?1 AND current.status='running'
+             AND (p.job IS NULL OR a.tasks=2)
+             AND (p.job IS NOT NULL) = (current.request GLOB 'reminder:task:script:*')",
                 [run],
             )
             .await?
@@ -35,6 +44,13 @@ impl Ledger {
             device: row.get(1)?,
             held: row.get::<i64>(2)? == 1,
             only_if: row.get(3)?,
+            script: match row.get::<Option<String>>(5)? {
+                Some(digest) => Some(Script {
+                    name: row.get(4)?,
+                    digest,
+                }),
+                None => None,
+            },
         }))
     }
 
@@ -48,7 +64,11 @@ impl Ledger {
         mut output: String,
     ) -> Result<()> {
         if status == "complete" {
-            let quiet = task.only_if.is_some() && output.trim() == "NO_UPDATE";
+            let quiet = if task.script.is_some() {
+                output.trim().is_empty()
+            } else {
+                task.only_if.is_some() && output.trim() == "NO_UPDATE"
+            };
             if quiet && !task.held {
                 let tx = self.db.unchecked_transaction().await?;
                 quiet_result(&tx, run, "No update.").await?;
@@ -110,12 +130,21 @@ pub(super) async fn queue(
     authority: i64,
     due: i64,
     text: &str,
+    script: bool,
 ) -> Result<()> {
-    let request = format!("{}{schedule}:{authority}:{due}", super::reminder::TASK);
+    let (prefix, description) = if script {
+        ("script:", format!("Approved script {text}"))
+    } else {
+        ("", prompt(schedule, text))
+    };
+    let request = format!(
+        "{}{prefix}{schedule}:{authority}:{due}",
+        super::reminder::TASK
+    );
     db.execute(
         "INSERT INTO jobs(request,agent,prompt,status) VALUES(?1,?2,?3,'queued')
          ON CONFLICT(request) DO NOTHING",
-        (request.as_str(), agent, prompt(schedule, text)),
+        (request.as_str(), agent, description),
     )
     .await?;
     db.execute(

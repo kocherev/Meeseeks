@@ -38,16 +38,17 @@ impl ServerHandler for Reminders {
         let schema = json!({
             "type":"object","required":["action"],"additionalProperties":false,
             "properties":{
-                "action":{"type":"string","enum":["list","create","task","update","pause","resume","cancel"]},
+                "action":{"type":"string","enum":["list","create","task","script","update","pause","resume","cancel"]},
                 "id":{"type":"integer","minimum":1,"description":"Required for changes to an existing schedule."},
-                "when":{"type":"string","description":"in 10m (s/m/h/d), at <RFC3339 with offset>, every 15m (minimum 1m), daily, weekdays or mon..sun followed by HH:MM and IANA zone, or cron <5 fields> <IANA zone>. Required for create and task."},
+                "when":{"type":"string","description":"in 10m (s/m/h/d), at <RFC3339 with offset>, every 15m (minimum 1m), daily, weekdays or mon..sun followed by HH:MM and IANA zone, or cron <5 fields> <IANA zone>. Required for create, task and script."},
+                "script":{"type":"string","description":"Only for script. Use an approved name from list. No paths, code or arguments."},
                 "only_if":{"type":"string","description":"For a conditional task, say when to notify. Omit for routine reports. Update with an empty string to notify every run."},
                 "message":{"type":"string","description":"For create, text to deliver. For task, work to perform at execution. One line, up to 512 bytes."}
             }
         });
         Ok(ListToolsResult::with_all_items(vec![Tool::new(
             "reminders",
-            "Manage schedules in this chat. Create delivers saved text. Task runs the agent later. List shows the clock, zone and IDs. Update only changed fields. One change per message.",
+            "Manage schedules in this chat. Create delivers saved text. Task runs the agent later. Script runs an approved program. List shows the clock, zone, IDs and approved names. Update only changed fields. One change per message.",
             schema.as_object().unwrap().clone(),
         )]))
     }

@@ -4,7 +4,7 @@ use crate::{
     state::State,
     turn,
 };
-use meeseeks::ledger::{Job, Ledger, ReminderAction, ReminderPoll, ReminderReply, Task};
+use meeseeks::ledger::{ChatTools, Job, Ledger, ReminderAction, ReminderPoll, ReminderReply, Task};
 use meeseeks::memory::Notebook;
 use meeseeks_device::{Agent, batch};
 use serde::Deserialize;
@@ -23,6 +23,7 @@ mod gateway;
 mod invitations;
 mod notes;
 mod push;
+mod scripts;
 use gateway::Devices;
 
 struct Store {
@@ -71,6 +72,7 @@ impl Store {
 }
 
 struct Service {
+    scripts: scripts::Scripts,
     hindsight: Option<hindsight::Client>,
     indexing: Mutex<()>,
     endpoint: Option<Endpoint>,
@@ -153,7 +155,14 @@ pub async fn serve(home: &Path, network: Option<(std::net::SocketAddr, String)>)
             })
             .ok()
     });
+    let scripts =
+        scripts::Scripts::open(std::env::var_os("MEESEEKS_SCRIPTS").map(Into::into), home)
+            .unwrap_or_else(|_| {
+                eprintln!("Check the private scripts directory. Scheduled scripts are disabled.");
+                scripts::Scripts::default()
+            });
     let service = Arc::new(Service {
+        scripts,
         hindsight,
         indexing: Mutex::new(()),
         endpoint: https.as_ref().map(|listener| Endpoint {
@@ -422,6 +431,7 @@ impl Service {
                     reminder,
                     reminder_tools,
                     task_tools,
+                    script_tools,
                 } => {
                     use meeseeks_device::recall::{question, valid_question};
                     ensure!(
@@ -445,14 +455,21 @@ impl Service {
                     );
                     ensure!(prompt.len() < REQUEST_LIMIT, "Message too large.");
                     ensure!(
-                        !task_tools || *reminder_tools,
+                        (!task_tools || *reminder_tools) && (!script_tools || *task_tools),
                         "Tasks require an updated chat."
                     );
                     let job = if *reminder_tools {
                         ensure!(image.is_none(), "Reminder tools require plain text.");
+                        let tools = if *script_tools {
+                            ChatTools::Scripts
+                        } else if *task_tools {
+                            ChatTools::Tasks
+                        } else {
+                            ChatTools::Reminders
+                        };
                         store
                             .ledger
-                            .accept_chat(*agent, request, prompt, device, *task_tools)
+                            .accept_chat(*agent, request, prompt, device, tools)
                             .await?
                     } else if *reminder == Some(true) {
                         let job = store
@@ -495,27 +512,51 @@ impl Service {
                     turn,
                     arguments,
                 } => {
-                    let id = store
+                    let (agent, id) = store
                         .active
-                        .values()
-                        .find(|a| a.accepts(thread, turn))
-                        .context("This turn cannot use reminders.")?
-                        .id;
-                    if let Some(origin) = store.ledger.reminder_origin(id).await? {
+                        .iter()
+                        .find(|(_, a)| a.accepts(thread, turn))
+                        .map(|(&agent, a)| (agent, a.id))
+                        .context("This turn cannot use reminders.")?;
+                    let (origin, access) = store.ledger.reminder_origin(id).await?;
+                    let Ok(action) = ReminderAction::deserialize(arguments) else {
+                        return Ok(
+                            json!({"ok":false,"message":"Check the fields for this schedule."}),
+                        );
+                    };
+                    let scripts = if access == ChatTools::Scripts
+                        && self.scripts.configured()
+                        && matches!(
+                            action,
+                            ReminderAction::Script { .. }
+                                | ReminderAction::List {}
+                                | ReminderAction::Resume { .. }
+                        ) {
+                        drop(store);
+                        let approved = self.scripts.approvals(agent).await;
+                        store = self.store.lock().await;
+                        ensure!(
+                            store.stopping.is_none()
+                                && store
+                                    .active
+                                    .get(&agent)
+                                    .is_some_and(|a| a.id == id && a.accepts(thread, turn)),
+                            "This turn has ended."
+                        );
+                        approved
+                    } else {
+                        Default::default()
+                    };
+                    if let Some(origin) = origin {
                         ensure!(
                             store.devices.active(&origin).await?,
                             "This device is no longer paired."
                         );
                     }
-                    let Ok(action) = ReminderAction::deserialize(arguments) else {
-                        return Ok(
-                            json!({"ok":false,"message":"Check the fields for this reminder action."}),
-                        );
-                    };
                     let now = jiff::Timestamp::now();
                     let result = store
                         .ledger
-                        .apply_reminder(id, &action, now.as_millisecond())
+                        .apply_with_scripts(id, &action, now.as_millisecond(), &scripts)
                         .await?;
                     if !matches!(action, ReminderAction::List {})
                         && matches!(result, ReminderReply::Confirm(_))
@@ -679,46 +720,54 @@ impl Service {
             drop(store);
             self.changed.send_replace(());
             let mut selected = None;
-            let (mut status, mut output) = match self.prepare_chat(&job).await? {
-                notes::Prepared::Missing(detail) => {
-                    if *cancel.borrow() {
-                        ("failed", "Stopped by you.".to_owned())
-                    } else {
-                        ("failed", detail.to_owned())
+            let (mut status, mut output) = if let Some(script) =
+                task.as_ref().and_then(|t| t.script.as_ref())
+            {
+                self.scripts
+                    .run(agent, &script.name, &script.digest, cancel)
+                    .await
+            } else {
+                match self.prepare_chat(&job).await? {
+                    notes::Prepared::Missing(detail) => {
+                        if *cancel.borrow() {
+                            ("failed", "Stopped by you.".to_owned())
+                        } else {
+                            ("failed", detail.to_owned())
+                        }
                     }
-                }
-                notes::Prepared::Selection(selection) => {
-                    let (text, schema) = selection.input();
-                    selected = Some(selection);
-                    let input = Input {
-                        text: &text,
-                        image: None,
-                        schema: Some(&schema),
-                    };
-                    self.execute(&mut state, runtime, input, active, cancel)
-                        .await
-                }
-                notes::Prepared::Prompt(mut question) => {
-                    if let Some(condition) = task.as_ref().and_then(|t| t.only_if.as_ref()) {
-                        question.to_mut().push_str(&format!(
+                    notes::Prepared::Selection(selection) => {
+                        let (text, schema) = selection.input();
+                        selected = Some(selection);
+                        let input = Input {
+                            text: &text,
+                            image: None,
+                            schema: Some(&schema),
+                        };
+                        self.execute(&mut state, runtime, input, active, cancel)
+                            .await
+                    }
+                    notes::Prepared::Prompt(mut question) => {
+                        if let Some(condition) = task.as_ref().and_then(|t| t.only_if.as_ref()) {
+                            question.to_mut().push_str(&format!(
                             "\nOnly notify if {condition}\nIf the condition is false, reply with exactly NO_UPDATE. If you cannot check, explain why."
                         ));
-                    }
-                    let input = Input {
-                        text: &question,
-                        image: image.as_deref(),
-                        schema: None,
-                    };
-                    let turn = self.execute(&mut state, runtime, input, active, cancel);
-                    if task.is_none() {
-                        turn.await
-                    } else if let Ok(result) = timeout(Duration::from_secs(300), turn).await {
-                        result
-                    } else {
-                        if let Some(stalled) = runtime.take() {
-                            let _ = stalled.shutdown().await;
                         }
-                        ("attention","The task took over five minutes. Check the result before trying again.".into())
+                        let input = Input {
+                            text: &question,
+                            image: image.as_deref(),
+                            schema: None,
+                        };
+                        let turn = self.execute(&mut state, runtime, input, active, cancel);
+                        if task.is_none() {
+                            turn.await
+                        } else if let Ok(result) = timeout(Duration::from_secs(300), turn).await {
+                            result
+                        } else {
+                            if let Some(stalled) = runtime.take() {
+                                let _ = stalled.shutdown().await;
+                            }
+                            ("attention","The task took over five minutes. Check the result before trying again.".into())
+                        }
                     }
                 }
             };

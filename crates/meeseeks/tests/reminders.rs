@@ -1,7 +1,7 @@
 use anyhow::Result;
 use jiff::Timestamp;
 use meeseeks::ledger::{
-    Ledger,
+    ChatTools, Ledger,
     ReminderPoll::{Delivered, WaitUntil},
 };
 use meeseeks_device::{
@@ -235,7 +235,7 @@ async fn only_the_original_live_message_can_change_a_schedule() -> Result<()> {
     };
     ledger.accept("legacy", ask).await?;
     let old = ledger
-        .accept_chat(Chad, "legacy", ask, Some("phone"), false)
+        .accept_chat(Chad, "legacy", ask, Some("phone"), ChatTools::Reminders)
         .await?;
     ledger.claim().await?;
     assert!(ledger.reminder_origin(old.id).await.is_err());
@@ -244,13 +244,18 @@ async fn only_the_original_live_message_can_change_a_schedule() -> Result<()> {
     assert_eq!(ledger.get(old.id).await?.unwrap().status, "attention");
 
     let job = ledger
-        .accept_chat(Chad, "new", ask, Some("phone"), false)
+        .accept_chat(Chad, "new", ask, Some("phone"), ChatTools::Reminders)
         .await?;
     let id = job.id;
-    ledger.accept_chat(Chad, "new", ask, None, false).await?;
+    ledger
+        .accept_chat(Chad, "new", ask, None, ChatTools::Reminders)
+        .await?;
     assert!(ledger.apply_reminder(id, &create, 1000).await.is_err());
     ledger.claim().await?;
-    assert_eq!(ledger.reminder_origin(id).await?.as_deref(), Some("phone"));
+    assert_eq!(
+        ledger.reminder_origin(id).await?.0.as_deref(),
+        Some("phone")
+    );
     let Confirm(receipt) = ledger.apply_reminder(id, &create, 1000).await? else {
         panic!()
     };
@@ -286,7 +291,13 @@ async fn a_lost_receipt_never_leaves_an_unreported_schedule() -> Result<()> {
     let db = Builder::new_local(":memory:").build().await?;
     let mut ledger = Ledger::open(db.connect()?).await?;
     let job = ledger
-        .accept_chat(Chad, "save", "Remind me in ten minutes", None, false)
+        .accept_chat(
+            Chad,
+            "save",
+            "Remind me in ten minutes",
+            None,
+            ChatTools::Reminders,
+        )
         .await?;
     let id = job.id;
     ledger.claim().await?;
@@ -323,7 +334,13 @@ async fn edits_respect_chat_ownership_and_cannot_resurrect_a_cancelled_timer() -
         .await?
         .id;
     let job = ledger
-        .accept_chat(Chad, "foreign", "Move that to Friday", None, false)
+        .accept_chat(
+            Chad,
+            "foreign",
+            "Move that to Friday",
+            None,
+            ChatTools::Reminders,
+        )
         .await?
         .id;
     ledger.claim().await?;
@@ -347,7 +364,7 @@ async fn edits_respect_chat_ownership_and_cannot_resurrect_a_cancelled_timer() -
         ("resume", Resume { id }, (1, 0)),
     ] {
         let edit = ledger
-            .accept_chat(Sales, request, request, None, false)
+            .accept_chat(Sales, request, request, None, ChatTools::Reminders)
             .await?
             .id;
         ledger.claim_for(Sales).await?;
@@ -360,7 +377,7 @@ async fn edits_respect_chat_ownership_and_cannot_resurrect_a_cancelled_timer() -
     }
     assert_eq!(ledger.poll_reminders(11).await?, WaitUntil(Some(60_010)));
     let late = ledger
-        .accept_chat(Sales, "late", "Move it", None, false)
+        .accept_chat(Sales, "late", "Move it", None, ChatTools::Reminders)
         .await?
         .id;
     ledger.claim_for(Sales).await?;
