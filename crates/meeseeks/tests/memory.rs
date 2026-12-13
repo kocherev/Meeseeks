@@ -385,3 +385,26 @@ async fn both_agents_keep_room_for_shared_results_after_local_validation() -> Re
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn reserving_banks_does_not_publish_notes_or_enable_search() -> Result<()> {
+    let db = database().await?;
+    let mut notes = Notebook::open(db.connect()?).await?;
+    notes.set("sales", "region", 0, Some("Private")).await?;
+    let ids = notes.reserve_banks("server").await?;
+    drop(notes);
+    let mut notes = Notebook::open(db.connect()?).await?;
+    assert_eq!(ids, notes.reserve_banks("server").await?);
+    assert_eq!(ids.len(), Agent::ALL.len() + 1);
+    let other = notes.reserve_banks("replacement").await?;
+    assert!(other.iter().all(|id| !ids.contains(id)));
+    for (agent, id) in Agent::ALL.into_iter().zip(&ids) {
+        assert!(id.ends_with(&format!("-{}", agent.id())));
+        assert_eq!(notes.banks(agent, "server").await?, [None, None]);
+    }
+    assert!(ids.last().unwrap().ends_with("-company"));
+    let intent = notes.approve_index("sales", "region", 1, "server").await?;
+    assert!(ids.contains(&intent.bank));
+    assert!(!intent.indexed);
+    Ok(())
+}
