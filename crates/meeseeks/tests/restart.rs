@@ -10,7 +10,23 @@ use tempfile::tempdir;
 #[path = "support/service.rs"]
 mod service;
 
+fn binary() -> std::path::PathBuf {
+    // Both the recovery drill and a guest restart test stage sibling binaries.
+    let me = env::current_exe().unwrap().canonicalize().unwrap();
+    if matches!(me.file_name().unwrap().to_str(), Some("codex" | "restart")) {
+        me.with_file_name("meeseeks")
+    } else {
+        env!("CARGO_BIN_EXE_meeseeks").into()
+    }
+}
+
 fn main() {
+    #[cfg(unix)]
+    match env::args().nth(1).as_deref() {
+        Some("--verify-computer") => return service::computer::check(true),
+        Some("--verify-no-computer") => return service::computer::check(false),
+        _ => (),
+    }
     if env::args().nth(1).as_deref() == Some("login") {
         check_home();
         return;
@@ -27,7 +43,7 @@ fn main() {
         std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(env::current_exe().unwrap(), &runtime).unwrap();
         assert!(
-            Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+            Command::new(binary())
                 .env("MEESEEKS_HOME", home)
                 .env("PATH", home)
                 .env("CODEX_HOME", home.join("personal"))
@@ -45,7 +61,7 @@ fn main() {
     #[cfg(unix)]
     service::check();
     let run = |case: &str, message: &str, success: bool| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_meeseeks"))
+        let mut child = Command::new(binary())
             .env("MEESEEKS_HOME", home)
             .env("PATH", home)
             .env("SCENARIO", case)
@@ -345,27 +361,19 @@ fn server() {
     let mut servers = vec![json!({"runtimeStatus":"disabled"})];
     let tools = &params["config"]["mcp_servers"]["meeseeks"];
     if case == "service" && !ephemeral {
-        // The recovery drill runs both binaries from a newly installed bundle.
-        let me = env::current_exe().unwrap().canonicalize().unwrap();
-        let binary = if me.file_name().unwrap() == "codex" {
-            me.with_file_name("meeseeks")
-        } else {
-            Path::new(env!("CARGO_BIN_EXE_meeseeks"))
-                .canonicalize()
-                .unwrap()
-        };
         assert_eq!(
             Path::new(tools["command"].as_str().unwrap())
                 .canonicalize()
                 .unwrap(),
-            binary
+            binary().canonicalize().unwrap()
         );
         assert_eq!(tools["env"]["MEESEEKS_HOME"], home.to_str().unwrap());
         assert_eq!(tools["required"], true);
-        let mut allowed = json!({"reminders":{"name":"reminders"},"memory":{"name":"memory"},"history":{"name":"history"},"library":{"name":"library"}});
+        let mut allowed = json!({"reminders":{"name":"reminders"},"memory":{"name":"memory"},"history":{"name":"history"},"library":{"name":"library"},"computer":{"name":"computer"}});
         assert!(instructions.contains("mcp__meeseeks__memory"));
         assert!(instructions.contains("mcp__meeseeks__history"));
         assert!(instructions.contains("mcp__meeseeks__library"));
+        assert!(instructions.contains("mcp__meeseeks__computer"));
         assert_eq!(
             instructions.contains("mcp__meeseeks__agents"),
             expected_main
@@ -373,7 +381,7 @@ fn server() {
         if expected_main {
             assert_eq!(
                 tools["tools"],
-                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"library":{"approval_mode":"approve"},"delegate":{"approval_mode":"approve"}})
+                json!({"reminders":{"approval_mode":"approve"},"agents":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"library":{"approval_mode":"approve"},"delegate":{"approval_mode":"approve"},"computer":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["owner-mcp"]));
             assert_eq!(
@@ -384,7 +392,8 @@ fn server() {
                     "memory",
                     "history",
                     "delegate",
-                    "library"
+                    "library",
+                    "computer"
                 ])
             );
             allowed["agents"] = json!({"name":"agents"});
@@ -393,13 +402,13 @@ fn server() {
         } else {
             assert_eq!(
                 tools["tools"],
-                json!({"reminders":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"library":{"approval_mode":"approve"}})
+                json!({"reminders":{"approval_mode":"approve"},"memory":{"approval_mode":"approve"},"history":{"approval_mode":"approve"},"library":{"approval_mode":"approve"},"computer":{"approval_mode":"approve"}})
             );
             assert_eq!(tools["args"], json!(["reminder-mcp"]));
             assert!(!instructions.contains("mcp__meeseeks__delegate"));
             assert_eq!(
                 tools["enabled_tools"],
-                json!(["reminders", "memory", "history", "library"])
+                json!(["reminders", "memory", "history", "library", "computer"])
             );
         }
         servers.push(json!({"name":"meeseeks","runtimeStatus":"connected","tools":allowed}));
