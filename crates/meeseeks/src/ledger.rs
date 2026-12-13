@@ -6,6 +6,7 @@ pub use meeseeks_device::{Event, Job};
 use turso::{Connection, Row};
 
 mod archive;
+pub mod delegation;
 mod reactions;
 mod reminders;
 pub use reminders::{
@@ -145,6 +146,7 @@ impl Ledger {
             (),
         )
         .await?;
+        delegation::install(&db).await?;
         Ok(Self { db })
     }
 
@@ -152,7 +154,8 @@ impl Ledger {
         ensure!(!request.trim().is_empty(), "Missing request ID.");
         ensure!(
             !request.starts_with(meeseeks_device::batch::SALES_REQUEST)
-                && !request.starts_with(meeseeks_device::reminder::DELIVERY),
+                && !request.starts_with(meeseeks_device::reminder::DELIVERY)
+                && !request.starts_with(delegation::PREFIX),
             "Reserved request ID."
         );
         Ok(())
@@ -335,10 +338,13 @@ impl Ledger {
             .query(
                 "UPDATE jobs SET status='running'
                  WHERE id=(SELECT j.id FROM jobs j WHERE j.agent=?1 AND j.status='queued'
+                     AND (j.request NOT GLOB 'delegation:*' OR j.id IN (
+                        SELECT coalesce(d.review,d.peer) FROM delegations d
+                        JOIN jobs s ON s.id=d.source WHERE d.due>?2 AND s.status='complete'))
                      ORDER BY (j.request GLOB 'reminder:task:*'), j.id LIMIT 1)
                  AND NOT EXISTS (SELECT 1 FROM jobs WHERE agent=?1 AND status='running')
                  RETURNING id,request,prompt,status,output,image IS NOT NULL,agent",
-                [agent.id()],
+                (agent.id(), jiff::Timestamp::now().as_millisecond()),
             )
             .await?;
         let job = rows.next().await?.map(from_row).transpose()?;
@@ -354,13 +360,14 @@ impl Ledger {
             matches!(status, "complete" | "failed" | "attention"),
             "Invalid final status."
         );
-        if status != "complete" && self.recover_receipts(Some(id)).await? {
+        if status != "complete" && self.recover_owner_actions(Some(id)).await? {
             return Ok(());
         }
         let updated = self
             .db
             .execute(
-                "UPDATE jobs SET status=?1, output=?2 WHERE id=?3 AND status='running'",
+                "UPDATE jobs SET status=?1, output=?2 WHERE id=?3 AND status='running'
+                     AND request NOT GLOB 'delegation:*'",
                 (status, output, id),
             )
             .await?;
@@ -371,13 +378,15 @@ impl Ledger {
     /// Run once at startup under the profile lock, before starting any new work.
     pub async fn recover(&mut self) -> Result<()> {
         self.hold_reviews().await?;
-        self.recover_receipts(None).await?;
+        self.recover_owner_actions(None).await?;
         // The same trigger holds the series on a crash, device loss or manual stop.
         self.db
             .execute(
                 "UPDATE jobs SET status='attention', output=?1 WHERE status='running'",
                 ["Work interrupted. Check the original conversation before retrying."],
             )
+            .await?;
+        self.reconcile_delegations(jiff::Timestamp::now().as_millisecond())
             .await?;
         Ok(())
     }
