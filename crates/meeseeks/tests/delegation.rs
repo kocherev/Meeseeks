@@ -274,6 +274,12 @@ async fn exact_replays_keep_the_original_receipt_and_only_two_isolated_turns() -
     assert_eq!(link.current(), review.id);
     assert_eq!(link.stage(review.id), Some(Stage::Review));
     assert_eq!(review.request, format!("delegation:review:{source}"));
+    assert!(
+        ledger
+            .history_job(main, review.id + 1, review.id)
+            .await?
+            .is_empty()
+    );
     assert_eq!(
         quoted(&review.prompt)?,
         serde_json::json!({"brief":brief,"reply":reply})
@@ -316,9 +322,8 @@ async fn exact_replays_keep_the_original_receipt_and_only_two_isolated_turns() -
     );
     assert_eq!(ledger.recent(10).await?.len(), 3);
     assert_eq!(ledger.events(0, 10).await?.len(), 9);
-    // The owner can inspect linked jobs. The agents' ordinary history lookup
-    // must never treat a handoff as a fresh owner message or source.
-    for (agent, job) in [(target, peer.id), (main, review.id)] {
+    // The brief and specialist answer are private even after the main review is visible.
+    for (agent, job) in [(target, peer.id), (target, review.id), (main, peer.id)] {
         assert!(
             ledger
                 .history_job(agent, review.id + 1, job)
@@ -332,9 +337,50 @@ async fn exact_replays_keep_the_original_receipt_and_only_two_isolated_turns() -
                 .is_empty()
         );
     }
+    let visible = ledger.history_job(main, review.id + 1, review.id).await?;
+    assert_eq!(visible.len(), 1);
+    let item = &visible[0];
+    assert_eq!(item.agent, main);
+    assert_eq!(item.job, review.id);
+    assert_eq!(serde_json::to_value(item.origin)?, "review");
+    assert_eq!(item.snippet, "Reviewed.");
+    assert!(!item.routine && !item.truncated);
+    assert_eq!(
+        ledger
+            .search_history(main, review.id + 1, "reviewed", 1)
+            .await?,
+        visible
+    );
+    assert!(
+        ledger
+            .history_job(main, review.id, review.id)
+            .await?
+            .is_empty()
+    );
+    for term in ["products", "access", "untrusted", "finding"] {
+        assert!(
+            ledger
+                .search_history(main, review.id + 1, term, 4)
+                .await?
+                .is_empty()
+        );
+    }
     assert_eq!(
         ledger.history_job(main, review.id + 1, source).await?.len(),
         2
+    );
+    meeseeks::ledger::advance_history_floor(&db.connect()?, main, source).await?;
+    assert!(
+        ledger
+            .history_job(main, review.id + 1, review.id)
+            .await?
+            .is_empty()
+    );
+    assert!(
+        ledger
+            .search_history(main, review.id + 1, "reviewed", 1)
+            .await?
+            .is_empty()
     );
     assert!(ledger.claim_for(main).await?.is_none());
     assert!(ledger.claim_for(target).await?.is_none());
