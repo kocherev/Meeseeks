@@ -240,6 +240,9 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, prompt: &str, sales:
             assert_eq!(receipt["agent"], "sales");
             assert_eq!(receipt["actor"], "chad");
             assert_eq!(receipt["revision"], 1);
+            deny(call(&wrong));
+            deny(call(&catalog));
+            assert_eq!(parse(call(&add)), receipt);
             deny(call(
                 &json!({"action":"connection","expected_revision":1,"change":{"agent":"sales","id":"prices","enabled":false}}),
             ));
@@ -313,11 +316,15 @@ pub(super) fn invoke(home: &Path, thread: &str, turn: &str, prompt: &str, sales:
         DISABLE => {
             let data = parse(call(&json!({"action":"connections","agent":"sales"})));
             assert_eq!(data["approvals"][0]["enabled"], true);
-            let receipt = parse(call(
-                &json!({"action":"connection","expected_revision":data["revision"],
-                "change":{"agent":"sales","id":"prices","enabled":false}}),
-            ));
+            let disable = json!({"action":"connection","expected_revision":data["revision"],
+                "change":{"agent":"sales","id":"prices","enabled":false}});
+            let receipt = parse(call(&disable));
             assert_eq!(receipt["enabled"], false);
+            let mut enable = disable.clone();
+            enable["change"]["enabled"] = json!(true);
+            deny(call(&enable));
+            deny(call(&list));
+            assert_eq!(parse(call(&disable)), receipt);
         }
         REMOVE => {
             let response = parse(call(&json!({"action":"skill","expected_revision":1,

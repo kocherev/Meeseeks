@@ -50,6 +50,7 @@ Read the receipt or list again before the next change. Give each new decision a 
 - Removing a skill from one agent preserves the other assignments. Uninstall requires zero assignments, including disabled ones. This removes the instruction body. The source and digest remain reserved to prevent replacement under the same name.
 - A specialist can list its available titles, groups, editions and descriptions. Read the instruction body only on demand. Check the current roster, the enabled assignment, its exact version, integrity and every required capability again. A skill cannot grant access. An archived agent cannot use skills.
 - A write needs a unique request ID and expected revision. Retry the same change with both original values after a lost response. Read the current snapshot before a different change. The audit holds receipts without instructions.
+- During an active chat turn, the main agent can recover a lost skill or connection receipt by repeating the exact call. The receipt expires when the turn ends or access changes. The retry cannot read the library or make another change.
 - One profile can hold 128 installed editions. Each agent can have 32 assignments. Group names use up to 48 UTF-8 bytes. A body has a 16 KiB file limit.
 
 ## Admit an edition
